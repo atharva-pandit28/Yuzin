@@ -1,0 +1,8 @@
+{
+  "name": "Yuzin",
+  "description": "Your personal AI friend: witty, thoughtful, candid, and learning as you chat with natural voice, evolving memory, and custom personality.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

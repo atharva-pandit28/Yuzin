@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Yuzin</string>
+    <string name="app_tagline">Your Personal AI Friend</string>
+    
+    <!-- Navigation & Tabs -->
+    <string name="nav_chat">Chat</string>
+    <string name="nav_memories">Memories</string>
+    <string name="nav_personality">Personality</string>
+    <string name="nav_voice_language">Voice &amp; Language</string>
+    <string name="nav_history">History</string>
+    <string name="nav_privacy">Privacy</string>
+
+    <!-- State Labels -->
+    <string name="state_idle">Idle</string>
+    <string name="state_listening">Listening…</string>
+    <string name="state_thinking">Thinking…</string>
+    <string name="state_speaking">Speaking…</string>
+    <string name="state_error">Trouble connecting</string>
+
+    <!-- Actions & Prompts -->
+    <string name="chat_input_placeholder">Say or ask anything…</string>
+    <string name="btn_send">Send</string>
+    <string name="btn_mic">Voice input</string>
+    <string name="btn_stop_speaking">Interrupt</string>
+    <string name="btn_clear_chat">Clear conversation</string>
+</resources>
