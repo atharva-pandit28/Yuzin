@@ -33,6 +33,18 @@ interface MemoryDao {
     @Query("SELECT * FROM memories WHERE content LIKE '%' || :query || '%' OR category LIKE '%' || :query || '%' ORDER BY timestamp DESC")
     fun searchMemories(query: String): Flow<List<MemoryItem>>
 
+    @Query("SELECT * FROM memories WHERE layer = :layer ORDER BY timestamp DESC")
+    fun getMemoriesByLayer(layer: String): Flow<List<MemoryItem>>
+
+    @Query("SELECT * FROM memories WHERE layer = :layer ORDER BY timestamp DESC")
+    suspend fun getMemoriesByLayerSync(layer: String): List<MemoryItem>
+
+    @Query("SELECT * FROM memories WHERE id = :id LIMIT 1")
+    suspend fun getMemoryById(id: Long): MemoryItem?
+
+    @Query("UPDATE memories SET lastAccessedAt = :time WHERE id = :id")
+    suspend fun updateLastAccessed(id: Long, time: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMemory(memory: MemoryItem): Long
 

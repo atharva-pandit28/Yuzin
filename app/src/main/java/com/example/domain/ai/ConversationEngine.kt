@@ -12,9 +12,13 @@ import com.example.domain.research.ResearchResult
 import com.example.domain.research.ResearchSource
 import com.example.domain.research.ResearchStatus
 
+import com.example.domain.memory.ContextualMemoryRetriever
+import com.example.data.model.MemoryLayer
+
 data class AiResponse(
     val replyText: String,
     val extractedMemory: Pair<String, String>? = null, // Category to Content
+    val extractedLayer: String = MemoryLayer.SEMANTIC.name,
     val isLiveGemini: Boolean = true,
     val note: String? = null,
     val isResearched: Boolean = false,
@@ -43,7 +47,18 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
         researchMode: ResearchMode = ResearchMode.AUTO
     ): AiResponse {
         val isDistress = PersonalityPromptBuilder.isDistressContext(userMessage)
-        val systemPrompt = buildSystemPrompt(profile, personality, memories, isDistress)
+
+        // Contextually retrieve only relevant memories to prevent negative injection
+        val contextualMemories = if (profile.memoryEnabled && memories.isNotEmpty()) {
+            ContextualMemoryRetriever.retrieveRelevant(
+                userPrompt = userMessage,
+                allMemories = memories
+            )
+        } else {
+            emptyList()
+        }
+
+        val systemPrompt = buildSystemPrompt(profile, personality, contextualMemories, isDistress)
         val historyPairs = recentMessages.takeLast(8).map {
             (if (it.sender == "user") "user" else "model") to it.text
         }
@@ -63,7 +78,7 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
                 val output = result.getOrNull()
                 val rawText = output?.text.orEmpty()
                 val sources = output?.sources ?: emptyList()
-                val isGrounded = output?.isGrounded == true
+                val isGrounded = output?.isGrounded == true && sources.isNotEmpty()
 
                 return parseRawAiReply(
                     rawText = rawText,
@@ -81,7 +96,7 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
             userMessage = userMessage,
             profile = profile,
             personality = personality,
-            memories = memories,
+            memories = contextualMemories,
             isDistress = isDistress,
             shouldSearch = shouldSearch
         )
@@ -95,22 +110,41 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
         researchQuery: String = "",
         researchStatus: ResearchStatus = ResearchStatus.NOT_ATTEMPTED
     ): AiResponse {
-        val memoryRegex = Regex("""\[MEMORY:\s*([^\|]+)\|\s*([^\]]+)\]""", RegexOption.IGNORE_CASE)
-        val match = memoryRegex.find(rawText)
+        val threePartRegex = Regex("""\[MEMORY:\s*([^\|]+)\|\s*([^\|]+)\|\s*([^\]]+)\]""", RegexOption.IGNORE_CASE)
+        val twoPartRegex = Regex("""\[MEMORY:\s*([^\|]+)\|\s*([^\]]+)\]""", RegexOption.IGNORE_CASE)
 
         var cleanText = rawText
         var extractedMemory: Pair<String, String>? = null
+        var extractedLayer: String = MemoryLayer.SEMANTIC.name
 
-        if (match != null) {
-            val category = match.groupValues[1].trim()
-            val content = match.groupValues[2].trim()
+        val match3 = threePartRegex.find(rawText)
+        if (match3 != null) {
+            val rawLayer = match3.groupValues[1].trim()
+            val category = match3.groupValues[2].trim()
+            val content = match3.groupValues[3].trim()
+            extractedLayer = MemoryLayer.fromString(rawLayer).name
             extractedMemory = category to content
-            cleanText = rawText.replace(match.value, "").trim()
+            cleanText = rawText.replace(match3.value, "").trim()
+        } else {
+            val match2 = twoPartRegex.find(rawText)
+            if (match2 != null) {
+                val category = match2.groupValues[1].trim()
+                val content = match2.groupValues[2].trim()
+                extractedMemory = category to content
+                extractedLayer = when {
+                    category.equals("Project", true) || category.equals("Goal", true) -> MemoryLayer.PROJECT.name
+                    category.equals("Style", true) || category.equals("Language", true) -> MemoryLayer.INTERACTION.name
+                    category.equals("Milestone", true) || category.equals("Event", true) -> MemoryLayer.EPISODIC.name
+                    else -> MemoryLayer.SEMANTIC.name
+                }
+                cleanText = rawText.replace(match2.value, "").trim()
+            }
         }
 
         return AiResponse(
             replyText = cleanText,
             extractedMemory = extractedMemory,
+            extractedLayer = extractedLayer,
             isLiveGemini = isLive,
             isResearched = isResearched,
             sources = sources,
@@ -277,11 +311,19 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
             extracted = "Preference" to userMessage.take(80)
         }
 
+        val researchStatus = if (shouldSearch) ResearchStatus.UNAVAILABLE else ResearchStatus.NOT_ATTEMPTED
+        val researchDisclaimer = if (shouldSearch) {
+            "\n\n[Note: Live web search is unconfigured or unavailable. This response is drawn from internal model knowledge without live external verification.]"
+        } else ""
+
         return AiResponse(
-            replyText = response,
+            replyText = response + researchDisclaimer,
             extractedMemory = extracted,
             isLiveGemini = false,
-            note = if (!geminiApiService.hasValidApiKey()) "Add your GEMINI_API_KEY in AI Studio Secrets for live full-scale Gemini reasoning" else null
+            note = if (!geminiApiService.hasValidApiKey()) "Firebase AI Logic unconfigured; running in local personality mode" else null,
+            isResearched = false,
+            researchQuery = if (shouldSearch) userMessage else "",
+            researchStatus = researchStatus
         )
     }
 }

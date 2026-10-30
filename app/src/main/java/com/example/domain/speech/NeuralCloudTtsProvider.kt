@@ -65,7 +65,7 @@ class NeuralCloudTtsProvider(
         onError: ((String) -> Unit)?
     ) {
         val apiKey = apiKeyProvider().trim()
-        if (apiKey.isEmpty() || apiKey == "MY_GEMINI_API_KEY" || apiKey == "MY_GOOGLE_CLOUD_TTS_API_KEY") {
+        if (apiKey.isEmpty() || apiKey == "MY_GOOGLE_CLOUD_TTS_API_KEY") {
             onError?.invoke("No Google Cloud TTS key configured. Using device speech.")
             return
         }

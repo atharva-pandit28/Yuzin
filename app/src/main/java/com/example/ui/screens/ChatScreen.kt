@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -52,7 +54,8 @@ fun ChatScreen(
     onNavigateToPersonality: () -> Unit,
     onNavigateToVoice: () -> Unit,
     onNavigateToHistory: () -> Unit,
-    onNavigateToPrivacy: () -> Unit
+    onNavigateToPrivacy: () -> Unit,
+    onNavigateToActions: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -105,9 +108,20 @@ fun ChatScreen(
             ChatTopBar(
                 nickname = profile.aiNickname.ifBlank { "Yuzin" },
                 presetName = profile.currentPresetName,
+                researchMode = profile.researchMode,
+                onToggleResearchMode = {
+                    val next = when (profile.researchMode) {
+                        "AUTO" -> "ALWAYS"
+                        "ALWAYS" -> "OFF"
+                        else -> "AUTO"
+                    }
+                    viewModel.setResearchMode(next)
+                    Toast.makeText(context, "Research Mode: $next", Toast.LENGTH_SHORT).show()
+                },
                 onNewChat = { viewModel.startNewChat() },
                 onNavigateToHistory = onNavigateToHistory,
-                onNavigateToPersonality = onNavigateToPersonality
+                onNavigateToPersonality = onNavigateToPersonality,
+                onNavigateToActions = onNavigateToActions
             )
         },
         bottomBar = {
@@ -192,6 +206,43 @@ fun ChatScreen(
                 }
             }
 
+            // Pending Action Confirmation Card
+            val pendingAction by viewModel.pendingAction.collectAsState()
+            androidx.compose.animation.AnimatedVisibility(visible = pendingAction != null) {
+                pendingAction?.let { pending ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        colors = CardDefaults.cardColors(containerColor = YuzinSurface),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFBBF24))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.WarningAmber, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Confirmation Required", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(pending.confirmationMessage ?: pending.summary, color = YuzinTextPrimary, fontSize = 12.sp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { viewModel.cancelPendingAction() }) {
+                                    Text("Cancel", color = YuzinTextMuted, fontSize = 12.sp)
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Button(
+                                    onClick = { viewModel.confirmPendingAction() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = YuzinCyanPrimary, contentColor = Color(0xFF001F29))
+                                ) {
+                                    Text("Confirm", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Compact Orb Hero Bar & State Pill
             Box(
                 modifier = Modifier
@@ -265,9 +316,12 @@ fun ChatScreen(
 private fun ChatTopBar(
     nickname: String,
     presetName: String,
+    researchMode: String,
+    onToggleResearchMode: () -> Unit,
     onNewChat: () -> Unit,
     onNavigateToHistory: () -> Unit,
-    onNavigateToPersonality: () -> Unit
+    onNavigateToPersonality: () -> Unit,
+    onNavigateToActions: () -> Unit = {}
 ) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = YuzinVoid),
@@ -300,6 +354,51 @@ private fun ChatTopBar(
             }
         },
         actions = {
+            // Phone Actions & Tools Button
+            IconButton(
+                onClick = onNavigateToActions,
+                modifier = Modifier.testTag("actions_tools_button")
+            ) {
+                Icon(Icons.Default.Bolt, contentDescription = "Phone Actions & Tools", tint = Color(0xFFFBBF24))
+            }
+
+            // Research Mode Toggle Chip
+            Surface(
+                color = when (researchMode) {
+                    "ALWAYS" -> YuzinCyanPrimary.copy(alpha = 0.2f)
+                    "OFF" -> YuzinSurface
+                    else -> YuzinSurfaceElevated
+                },
+                shape = RoundedCornerShape(8.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (researchMode == "ALWAYS") YuzinCyanPrimary else YuzinSurfaceBorder
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onToggleResearchMode() }
+                    .testTag("toggle_research_mode_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.TravelExplore,
+                        contentDescription = "Research Mode",
+                        tint = if (researchMode == "OFF") YuzinTextMuted else YuzinCyanPrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = researchMode,
+                        color = if (researchMode == "OFF") YuzinTextMuted else YuzinCyanPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
             IconButton(
                 onClick = onNewChat,
                 modifier = Modifier.testTag("new_chat_button")
@@ -325,11 +424,13 @@ private fun ChatTopBar(
 @Composable
 private fun QuickPromptChips(onChipClicked: (String) -> Unit) {
     val prompts = listOf(
+        "Explain quantum computing simply",
+        "How do mRNA vaccines work?",
+        "Is correlation causation?",
+        "What's the evidence for dark matter?",
         "Be honest with me",
         "Roast my idea",
         "Let's debate something deep",
-        "Stop arguing and just listen",
-        "What do you remember about me?",
         "Tell me a dark joke"
     )
 
@@ -397,7 +498,37 @@ private fun MessageBubble(
                 )
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
+            val bubbleContext = LocalContext.current
             Column {
+                // Research / Grounding Status Badge
+                if (!isUser && message.isResearched) {
+                    Row(
+                        modifier = Modifier
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(YuzinCyanPrimary.copy(alpha = 0.15f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Public, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(12.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("LIVE SEARCH GROUNDED", color = YuzinCyanPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else if (!isUser && message.researchStatus == "UNAVAILABLE") {
+                    Row(
+                        modifier = Modifier
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(YuzinSurfaceElevated)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Info, contentDescription = null, tint = YuzinTextMuted, modifier = Modifier.size(11.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("INTERNAL KNOWLEDGE (SEARCH UNCONFIGURED)", color = YuzinTextMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
                 Text(
                     text = message.text,
                     color = YuzinTextPrimary,
@@ -423,6 +554,72 @@ private fun MessageBubble(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
                         )
+                    }
+                }
+
+                // Sources & Evidence Cards
+                if (!isUser && message.researchSourcesJson.isNotBlank()) {
+                    val sources = remember(message.researchSourcesJson) {
+                        com.example.domain.research.ResearchSource.fromJsonArray(message.researchSourcesJson)
+                    }
+                    if (sources.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.TravelExplore, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                "Sources & Evidence (${sources.size})",
+                                color = YuzinCyanPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            sources.take(5).forEach { src ->
+                                Surface(
+                                    color = YuzinVoid.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, YuzinSurfaceBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            try {
+                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(src.url))
+                                                bubbleContext.startActivity(intent)
+                                            } catch (_: Exception) {
+                                                Toast.makeText(bubbleContext, src.url, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.Link, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(12.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = src.title,
+                                                color = YuzinTextPrimary,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            if (src.domain.isNotBlank()) {
+                                                Text(
+                                                    text = src.domain,
+                                                    color = YuzinTextMuted,
+                                                    fontSize = 9.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

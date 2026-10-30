@@ -14,10 +14,16 @@ class YuzinRepository(private val database: AppDatabase) {
     private val profileDao = database.userProfileDao()
     private val memoryDao = database.memoryDao()
     private val conversationDao = database.conversationDao()
+    private val noteDao = database.noteDao()
+    private val taskDao = database.taskDao()
+    private val actionHistoryDao = database.actionHistoryDao()
 
     val userProfile: Flow<UserProfile?> = profileDao.getUserProfile()
     val allMemories: Flow<List<MemoryItem>> = memoryDao.getAllMemories()
     val allSessions: Flow<List<ConversationSession>> = conversationDao.getAllSessions()
+    val allNotes: Flow<List<com.example.data.model.UserNote>> = noteDao.getAllNotes()
+    val allTasks: Flow<List<com.example.data.model.UserTask>> = taskDao.getAllTasks()
+    val allActionHistory: Flow<List<com.example.data.model.ActionHistoryItem>> = actionHistoryDao.getAllHistory()
 
     fun getMessagesForSession(sessionId: String): Flow<List<ConversationMessage>> {
         return conversationDao.getMessagesForSession(sessionId)
@@ -46,6 +52,10 @@ class YuzinRepository(private val database: AppDatabase) {
         }
     }
 
+    fun getMemoriesByLayer(layer: String): Flow<List<MemoryItem>> {
+        return memoryDao.getMemoriesByLayer(layer)
+    }
+
     suspend fun addMemory(memory: MemoryItem): Long {
         return withContext(Dispatchers.IO) {
             memoryDao.insertMemory(memory)
@@ -55,6 +65,12 @@ class YuzinRepository(private val database: AppDatabase) {
     suspend fun updateMemory(memory: MemoryItem) {
         withContext(Dispatchers.IO) {
             memoryDao.updateMemory(memory)
+        }
+    }
+
+    suspend fun touchMemory(id: Long) {
+        withContext(Dispatchers.IO) {
+            memoryDao.updateLastAccessed(id, System.currentTimeMillis())
         }
     }
 
@@ -74,7 +90,10 @@ class YuzinRepository(private val database: AppDatabase) {
         sessionId: String,
         sender: String,
         text: String,
-        memoryExtracted: String = ""
+        memoryExtracted: String = "",
+        isResearched: Boolean = false,
+        researchSourcesJson: String = "",
+        researchStatus: String = "NOT_ATTEMPTED"
     ): Long {
         return withContext(Dispatchers.IO) {
             val msgId = conversationDao.insertMessage(
@@ -82,7 +101,10 @@ class YuzinRepository(private val database: AppDatabase) {
                     sessionId = sessionId,
                     sender = sender,
                     text = text,
-                    memoryExtracted = memoryExtracted
+                    memoryExtracted = memoryExtracted,
+                    isResearched = isResearched,
+                    researchSourcesJson = researchSourcesJson,
+                    researchStatus = researchStatus
                 )
             )
             // Update session timestamp & auto-generate title if default
@@ -146,6 +168,90 @@ class YuzinRepository(private val database: AppDatabase) {
     suspend fun getRecentMessagesSync(sessionId: String): List<ConversationMessage> {
         return withContext(Dispatchers.IO) {
             conversationDao.getMessagesForSessionSync(sessionId)
+        }
+    }
+
+    // Notes
+    suspend fun addNote(title: String, content: String): Long {
+        return withContext(Dispatchers.IO) {
+            noteDao.insertNote(
+                com.example.data.model.UserNote(
+                    title = title.ifBlank { "Untitled Note" },
+                    content = content
+                )
+            )
+        }
+    }
+
+    suspend fun updateNote(note: com.example.data.model.UserNote) {
+        withContext(Dispatchers.IO) {
+            noteDao.updateNote(note.copy(updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    suspend fun deleteNote(id: Long) {
+        withContext(Dispatchers.IO) {
+            noteDao.deleteNoteById(id)
+        }
+    }
+
+    suspend fun clearAllNotes() {
+        withContext(Dispatchers.IO) {
+            noteDao.clearAllNotes()
+        }
+    }
+
+    // Tasks
+    suspend fun addTask(title: String): Long {
+        return withContext(Dispatchers.IO) {
+            taskDao.insertTask(
+                com.example.data.model.UserTask(
+                    title = title
+                )
+            )
+        }
+    }
+
+    suspend fun updateTaskStatus(id: Long, completed: Boolean) {
+        withContext(Dispatchers.IO) {
+            taskDao.updateTaskStatus(id, completed)
+        }
+    }
+
+    suspend fun deleteTask(id: Long) {
+        withContext(Dispatchers.IO) {
+            taskDao.deleteTaskById(id)
+        }
+    }
+
+    suspend fun clearAllTasks() {
+        withContext(Dispatchers.IO) {
+            taskDao.clearAllTasks()
+        }
+    }
+
+    // Action History
+    suspend fun recordAction(item: com.example.data.model.ActionHistoryItem) {
+        withContext(Dispatchers.IO) {
+            actionHistoryDao.insertHistory(item)
+        }
+    }
+
+    suspend fun updateActionStatus(id: String, status: String, resultMessage: String) {
+        withContext(Dispatchers.IO) {
+            actionHistoryDao.updateStatus(id, status, resultMessage)
+        }
+    }
+
+    suspend fun deleteAction(id: String) {
+        withContext(Dispatchers.IO) {
+            actionHistoryDao.deleteHistoryById(id)
+        }
+    }
+
+    suspend fun clearActionHistory() {
+        withContext(Dispatchers.IO) {
+            actionHistoryDao.clearAllHistory()
         }
     }
 }

@@ -29,23 +29,77 @@ object PersonalityPromptBuilder {
         val userName = profile.userName.ifBlank { "Friend" }
         val yuzinName = profile.aiNickname.ifBlank { "Yuzin" }
 
-        // Partition memories into explicit vs inferred
+        // Format layered memories: Project, Semantic, Episodic, Interaction
         val memorySummary = if (memories.isNotEmpty() && profile.memoryEnabled) {
-            val confirmed = memories.filter { it.confidence.equals("Confirmed", true) || it.confidence.equals("Explicit", true) }
-            val inferred = memories.filter { it.confidence.equals("Inferred", true) }
-
             val b = StringBuilder()
+
+            val confirmed = memories.filter { it.isConfirmed }
+            val inferred = memories.filter { it.isInferred }
+
             if (confirmed.isNotEmpty()) {
                 b.append("Confirmed Facts & Goals:\n")
-                confirmed.take(10).forEach { b.append("- [${it.category}] ${it.content}\n") }
+                confirmed.take(10).forEach {
+                    b.append("- [${it.category}] ${it.content}\n")
+                }
+                b.append("\n")
             }
+
             if (inferred.isNotEmpty()) {
                 b.append("Inferred Style Preferences (treat as soft hints, don't lecture user about them):\n")
-                inferred.take(8).forEach { b.append("- [${it.category}] ${it.content}\n") }
+                inferred.take(8).forEach {
+                    b.append("- [${it.category}] ${it.content}\n")
+                }
+                b.append("\n")
             }
+
+            val projectMemories = memories.filter { it.memoryLayer == com.example.data.model.MemoryLayer.PROJECT }
+            val semanticMemories = memories.filter { it.memoryLayer == com.example.data.model.MemoryLayer.SEMANTIC }
+            val episodicMemories = memories.filter { it.memoryLayer == com.example.data.model.MemoryLayer.EPISODIC }
+            val interactionMemories = memories.filter { it.memoryLayer == com.example.data.model.MemoryLayer.INTERACTION }
+
+            if (projectMemories.isNotEmpty()) {
+                b.append("PROJECT MEMORY (Active projects, architectures & goals):\n")
+                projectMemories.take(5).forEach {
+                    val tag = if (it.isConfirmed) "[CONFIRMED]" else "[INFERRED]"
+                    b.append("- $tag [${it.category}] ${it.content}\n")
+                }
+                b.append("\n")
+            }
+
+            if (semanticMemories.isNotEmpty()) {
+                b.append("SEMANTIC MEMORY (User preferences, interests & established facts):\n")
+                semanticMemories.take(6).forEach {
+                    val tag = if (it.isConfirmed) "[CONFIRMED]" else "[INFERRED]"
+                    b.append("- $tag [${it.category}] ${it.content}\n")
+                }
+                b.append("\n")
+            }
+
+            if (episodicMemories.isNotEmpty()) {
+                b.append("EPISODIC MEMORY (Important milestones, past conversations & shared events):\n")
+                episodicMemories.take(4).forEach {
+                    val tag = if (it.isConfirmed) "[CONFIRMED]" else "[INFERRED]"
+                    b.append("- $tag [${it.category}] ${it.content}\n")
+                }
+                b.append("\n")
+            }
+
+            if (interactionMemories.isNotEmpty()) {
+                b.append("INTERACTION MEMORY (Communication style & tone preferences):\n")
+                interactionMemories.take(4).forEach {
+                    val tag = if (it.isConfirmed) "[CONFIRMED]" else "[INFERRED]"
+                    b.append("- $tag [${it.category}] ${it.content}\n")
+                }
+                b.append("\n")
+            }
+
+            b.append("CRITICAL MEMORY HONESTY RULE:\n")
+            b.append("- Items tagged [CONFIRMED] are established facts explicitly stated by $userName.\n")
+            b.append("- Items tagged [INFERRED] are subtle conversational hints. NEVER treat inferred hints as rigid confirmed facts, and NEVER interrogate $userName about them.\n")
+            b.append("- Never invent, hallucinate, or pretend to remember facts that are not present in this context.")
             b.toString().trim()
         } else {
-            "No prior memories recorded yet."
+            "No prior memories recorded yet (or memory is paused)."
         }
 
         val languageInstructions = when (profile.primaryLanguage.lowercase()) {

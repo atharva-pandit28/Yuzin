@@ -11,7 +11,10 @@ data class ConversationMessage(
     val text: String,
     val timestamp: Long = System.currentTimeMillis(),
     val speechPlayed: Boolean = false,
-    val memoryExtracted: String = "" // Optional note if a memory was learned here
+    val memoryExtracted: String = "", // Optional note if a memory was learned here
+    val isResearched: Boolean = false,
+    val researchSourcesJson: String = "",
+    val researchStatus: String = "NOT_ATTEMPTED"
 )
 
 @Entity(tableName = "conversation_sessions")

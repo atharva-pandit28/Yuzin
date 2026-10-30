@@ -4,25 +4,34 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.example.data.model.ActionHistoryItem
 import com.example.data.model.ConversationMessage
 import com.example.data.model.ConversationSession
 import com.example.data.model.MemoryItem
+import com.example.data.model.UserNote
 import com.example.data.model.UserProfile
+import com.example.data.model.UserTask
 
 @Database(
     entities = [
         UserProfile::class,
         MemoryItem::class,
         ConversationMessage::class,
-        ConversationSession::class
+        ConversationSession::class,
+        UserNote::class,
+        UserTask::class,
+        ActionHistoryItem::class
     ],
-    version = 1,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun userProfileDao(): UserProfileDao
     abstract fun memoryDao(): MemoryDao
     abstract fun conversationDao(): ConversationDao
+    abstract fun noteDao(): NoteDao
+    abstract fun taskDao(): TaskDao
+    abstract fun actionHistoryDao(): ActionHistoryDao
 
     companion object {
         @Volatile

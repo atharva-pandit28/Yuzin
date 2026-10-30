@@ -79,6 +79,22 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     val memories: StateFlow<List<MemoryItem>> = repository.allMemories
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // Notes
+    val allNotes: StateFlow<List<com.example.data.model.UserNote>> = repository.allNotes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Tasks
+    val allTasks: StateFlow<List<com.example.data.model.UserTask>> = repository.allTasks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Action History
+    val actionHistory: StateFlow<List<com.example.data.model.ActionHistoryItem>> = repository.allActionHistory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Pending confirmation action
+    private val _pendingAction = MutableStateFlow<com.example.domain.action.ActionRequest?>(null)
+    val pendingAction: StateFlow<com.example.domain.action.ActionRequest?> = _pendingAction.asStateFlow()
+
     // Thinking / Generation state
     private val _isThinking = MutableStateFlow(false)
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
@@ -165,6 +181,98 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
             val profile = userProfile.value
 
+            // 1a. Handle response to pending confirmation action
+            val currentPending = _pendingAction.value
+            if (currentPending != null) {
+                val lower = trimmed.lowercase()
+                val isConfirm = listOf("confirm", "yes", "proceed", "haan", "theek hai", "करो", "sure", "do it", "ok").any { lower.contains(it) }
+                val isCancel = listOf("cancel", "no", "don't", "mat karo", "रद्द करो", "stop", "nevermind").any { lower.contains(it) }
+
+                if (isConfirm) {
+                    confirmPendingAction()
+                    return@launch
+                } else if (isCancel) {
+                    cancelPendingAction()
+                    return@launch
+                }
+            }
+
+            // 1b. Check if user prompt is a phone action command
+            val actionRequest = com.example.domain.action.ActionParser.parseCommand(trimmed)
+            if (actionRequest != null) {
+                if (actionRequest.requiresConfirmation) {
+                    _pendingAction.value = actionRequest
+                    repository.recordAction(
+                        com.example.data.model.ActionHistoryItem(
+                            id = actionRequest.id,
+                            actionType = actionRequest.actionType.name,
+                            summary = actionRequest.summary,
+                            parametersJson = actionRequest.parameters.toString(),
+                            status = com.example.domain.action.ActionStatus.PENDING_CONFIRMATION.name,
+                            resultMessage = "Awaiting user confirmation",
+                            requiresConfirmation = true
+                        )
+                    )
+                    val confirmPrompt = actionRequest.confirmationMessage ?: "I'm ready to perform this action: ${actionRequest.summary}. Should I proceed?"
+                    repository.insertMessage(
+                        sessionId = sessionId,
+                        sender = "yuzin",
+                        text = confirmPrompt
+                    )
+                    if (profile.spokenResponseEnabled && profile.autoSpeakResponse) {
+                        ttsService.speak(
+                            text = confirmPrompt,
+                            speed = profile.speakingSpeed,
+                            pitch = profile.speakingPitch,
+                            voiceName = profile.voiceName,
+                            voiceGender = profile.voiceGender,
+                            languageCode = profile.primaryLanguage
+                        )
+                    }
+                    return@launch
+                } else {
+                    // Non-destructive action - execute directly with immediate honest feedback
+                    val execResult = com.example.domain.action.ActionExecutor.executeAction(
+                        getApplication(),
+                        actionRequest,
+                        repository
+                    )
+                    val status = if (execResult.isSuccess) com.example.domain.action.ActionStatus.COMPLETED else com.example.domain.action.ActionStatus.FAILED
+                    repository.recordAction(
+                        com.example.data.model.ActionHistoryItem(
+                            id = actionRequest.id,
+                            actionType = actionRequest.actionType.name,
+                            summary = actionRequest.summary,
+                            parametersJson = actionRequest.parameters.toString(),
+                            status = status.name,
+                            resultMessage = execResult.message,
+                            requiresConfirmation = false
+                        )
+                    )
+                    val reply = if (execResult.isSuccess) {
+                        execResult.message
+                    } else {
+                        "Action could not be completed: ${execResult.message}"
+                    }
+                    repository.insertMessage(
+                        sessionId = sessionId,
+                        sender = "yuzin",
+                        text = reply
+                    )
+                    if (profile.spokenResponseEnabled && profile.autoSpeakResponse) {
+                        ttsService.speak(
+                            text = reply,
+                            speed = profile.speakingSpeed,
+                            pitch = profile.speakingPitch,
+                            voiceName = profile.voiceName,
+                            voiceGender = profile.voiceGender,
+                            languageCode = profile.primaryLanguage
+                        )
+                    }
+                    return@launch
+                }
+            }
+
             // Pattern learning: update adaptive message counters and pacing silently
             val wordCount = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }.size
             var shortCount = profile.inferredShortMessageCount
@@ -209,44 +317,75 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            // 2. Query Conversation Engine
+            // 2. Intelligent Memory Formation from User Input (Confirmed facts, projects, style preferences)
+            if (profile.memoryEnabled) {
+                when (val result = com.example.domain.memory.MemoryFormationEngine.extractMemoryFromUserMessage(trimmed, memories.value)) {
+                    is com.example.domain.memory.MemoryFormationResult.NewMemory -> {
+                        repository.addMemory(result.memory)
+                    }
+                    is com.example.domain.memory.MemoryFormationResult.UpdateMemory -> {
+                        repository.updateMemory(result.updated)
+                    }
+                    is com.example.domain.memory.MemoryFormationResult.Ignored -> {
+                        // No explicit memory formed
+                    }
+                }
+            }
+
+            // 3. Query Conversation Engine with Contextual Memory Retrieval
             _isThinking.value = true
             val currentPersonality = personality.value
             val currentMemories = memories.value
             val recent = repository.getRecentMessagesSync(sessionId)
+
+            val mode = when (profile.researchMode) {
+                "ALWAYS" -> com.example.domain.research.ResearchMode.ALWAYS
+                "OFF" -> com.example.domain.research.ResearchMode.OFF
+                else -> com.example.domain.research.ResearchMode.AUTO
+            }
 
             val aiResponse = conversationEngine.getResponse(
                 userMessage = trimmed,
                 profile = profile,
                 personality = currentPersonality,
                 memories = currentMemories,
-                recentMessages = recent
+                recentMessages = recent,
+                researchMode = mode
             )
 
             _isThinking.value = false
 
-            // 3. Save AI reply
+            // 4. Save AI reply with research metadata
             val memoryNote = if (aiResponse.extractedMemory != null) {
                 "${aiResponse.extractedMemory.first}: ${aiResponse.extractedMemory.second}"
             } else ""
+
+            val sourcesJson = com.example.domain.research.ResearchSource.toJsonArray(aiResponse.sources)
 
             repository.insertMessage(
                 sessionId = sessionId,
                 sender = "yuzin",
                 text = aiResponse.replyText,
-                memoryExtracted = memoryNote
+                memoryExtracted = memoryNote,
+                isResearched = aiResponse.isResearched,
+                researchSourcesJson = sourcesJson,
+                researchStatus = aiResponse.researchStatus.name
             )
 
-            // 4. Save learned memory to Room
+            // 5. Save model-inferred memory to Room if safe and enabled
             if (aiResponse.extractedMemory != null && profile.memoryEnabled) {
-                repository.addMemory(
-                    MemoryItem(
-                        category = aiResponse.extractedMemory.first,
-                        content = aiResponse.extractedMemory.second,
-                        confidence = "Inferred",
-                        sourceContext = "Learned during chat: \"$trimmed\""
+                val candidateContent = aiResponse.extractedMemory.second
+                if (!com.example.domain.memory.MemoryPrivacyFilter.containsSensitiveData(candidateContent)) {
+                    repository.addMemory(
+                        MemoryItem(
+                            category = aiResponse.extractedMemory.first,
+                            content = candidateContent,
+                            confidence = com.example.data.model.MemoryCertainty.INFERRED.displayName,
+                            layer = aiResponse.extractedLayer,
+                            sourceContext = "Learned during chat: \"$trimmed\""
+                        )
                     )
-                )
+                }
             }
 
             // 5. Spoken response playback
@@ -468,22 +607,51 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         updateProfile(current.copy(codeSwitchingStyle = style))
     }
 
-    fun addMemory(category: String, content: String, confidence: String = "Confirmed") {
+    fun setResearchMode(mode: String) {
+        val current = userProfile.value
+        updateProfile(current.copy(researchMode = mode))
+    }
+
+    fun addMemory(
+        category: String,
+        content: String,
+        confidence: String = "Confirmed",
+        layer: String = "SEMANTIC"
+    ) {
         viewModelScope.launch {
-            repository.addMemory(
-                MemoryItem(
-                    category = category,
-                    content = content,
-                    confidence = confidence,
-                    sourceContext = "Manually added by user"
+            if (!com.example.domain.memory.MemoryPrivacyFilter.containsSensitiveData(content)) {
+                repository.addMemory(
+                    MemoryItem(
+                        category = category,
+                        content = content,
+                        confidence = confidence,
+                        layer = layer,
+                        sourceContext = "Manually added by user"
+                    )
                 )
-            )
+            }
+        }
+    }
+
+    fun confirmMemory(id: Long) {
+        viewModelScope.launch {
+            val existing = memories.value.find { it.id == id }
+            if (existing != null) {
+                repository.updateMemory(
+                    existing.copy(
+                        confidence = com.example.data.model.MemoryCertainty.CONFIRMED.displayName,
+                        sourceContext = "Confirmed by user in Memory settings"
+                    )
+                )
+            }
         }
     }
 
     fun updateMemory(memory: MemoryItem) {
         viewModelScope.launch {
-            repository.updateMemory(memory)
+            if (!com.example.domain.memory.MemoryPrivacyFilter.containsSensitiveData(memory.content)) {
+                repository.updateMemory(memory)
+            }
         }
     }
 
@@ -548,6 +716,128 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearErrorMessage() {
         _errorMessage.value = null
+    }
+
+    // Action Confirmation & Execution
+    fun confirmPendingAction() {
+        val action = _pendingAction.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+
+        viewModelScope.launch {
+            _pendingAction.value = null
+            val execResult = com.example.domain.action.ActionExecutor.executeAction(
+                getApplication(),
+                action,
+                repository
+            )
+            val status = if (execResult.isSuccess) com.example.domain.action.ActionStatus.COMPLETED else com.example.domain.action.ActionStatus.FAILED
+            repository.updateActionStatus(action.id, status.name, execResult.message)
+
+            val reply = if (execResult.isSuccess) {
+                "Confirmed! ${execResult.message}"
+            } else {
+                "Action failed: ${execResult.message}"
+            }
+            if (sessionId.isNotBlank()) {
+                repository.insertMessage(sessionId = sessionId, sender = "yuzin", text = reply)
+            }
+            if (profile.spokenResponseEnabled && profile.autoSpeakResponse) {
+                ttsService.speak(
+                    text = reply,
+                    speed = profile.speakingSpeed,
+                    pitch = profile.speakingPitch,
+                    voiceName = profile.voiceName,
+                    voiceGender = profile.voiceGender,
+                    languageCode = profile.primaryLanguage
+                )
+            }
+        }
+    }
+
+    fun cancelPendingAction() {
+        val action = _pendingAction.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+
+        viewModelScope.launch {
+            _pendingAction.value = null
+            repository.updateActionStatus(
+                action.id,
+                com.example.domain.action.ActionStatus.CANCELLED.name,
+                "Cancelled by user"
+            )
+            val reply = "Understood, cancelled action: ${action.summary}."
+            if (sessionId.isNotBlank()) {
+                repository.insertMessage(sessionId = sessionId, sender = "yuzin", text = reply)
+            }
+            if (profile.spokenResponseEnabled && profile.autoSpeakResponse) {
+                ttsService.speak(
+                    text = reply,
+                    speed = profile.speakingSpeed,
+                    pitch = profile.speakingPitch,
+                    voiceName = profile.voiceName,
+                    voiceGender = profile.voiceGender,
+                    languageCode = profile.primaryLanguage
+                )
+            }
+        }
+    }
+
+    // Notes
+    fun createNote(title: String, content: String) {
+        viewModelScope.launch {
+            repository.addNote(title, content)
+        }
+    }
+
+    fun updateNote(note: com.example.data.model.UserNote) {
+        viewModelScope.launch {
+            repository.updateNote(note)
+        }
+    }
+
+    fun deleteNote(id: Long) {
+        viewModelScope.launch {
+            repository.deleteNote(id)
+        }
+    }
+
+    fun clearAllNotes() {
+        viewModelScope.launch {
+            repository.clearAllNotes()
+        }
+    }
+
+    // Tasks
+    fun addTask(title: String) {
+        viewModelScope.launch {
+            repository.addTask(title)
+        }
+    }
+
+    fun toggleTask(id: Long, completed: Boolean) {
+        viewModelScope.launch {
+            repository.updateTaskStatus(id, completed)
+        }
+    }
+
+    fun deleteTask(id: Long) {
+        viewModelScope.launch {
+            repository.deleteTask(id)
+        }
+    }
+
+    fun clearAllTasks() {
+        viewModelScope.launch {
+            repository.clearAllTasks()
+        }
+    }
+
+    fun clearActionHistory() {
+        viewModelScope.launch {
+            repository.clearActionHistory()
+        }
     }
 
     override fun onCleared() {

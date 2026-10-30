@@ -17,8 +17,14 @@ object ResearchQueryClassifier {
 
     private val researchTopicKeywords = listOf(
         "research", "evidence", "study", "studies", "scientific", "clinical", "paper", "journal",
-        "literature", "consensus", "proven", "mechanism", "meta-analysis", "peer-reviewed",
+        "literature", "consensus", "proven", "mechanism", "mechanisms", "meta-analysis", "peer-reviewed",
+        "crispr", "trial", "trials",
         "संशोधन", "प्रमाण", "वैज्ञानिक", "अध्ययन"
+    )
+
+    private val casualExclusions = listOf(
+        "how are you", "how're you", "how are u", "feeling today", "good morning", "good evening",
+        "how is it going", "how's it going", "what's up", "kya haal", "kaise ho"
     )
 
     /**
@@ -33,12 +39,14 @@ object ResearchQueryClassifier {
                 val lower = query.lowercase().trim()
                 if (lower.length < 5) return false
 
+                if (casualExclusions.any { lower.contains(it) }) {
+                    return false
+                }
+
                 val isTimeSensitive = timeSensitiveKeywords.any { lower.contains(it) }
                 val isResearchOriented = researchTopicKeywords.any { lower.contains(it) }
-                val hasQuestionIntent = lower.startsWith("who is") || lower.startsWith("what is the current") ||
-                        lower.startsWith("what happened") || lower.startsWith("how much does")
 
-                isTimeSensitive || (isResearchOriented && hasQuestionIntent)
+                isTimeSensitive || isResearchOriented
             }
         }
     }

@@ -43,7 +43,8 @@ data class UserProfile(
     val inferredShortMessageCount: Int = 0,
     val inferredLongMessageCount: Int = 0,
     val inferredHindiCount: Int = 0,
-    val inferredEnglishCount: Int = 0
+    val inferredEnglishCount: Int = 0,
+    val researchMode: String = "AUTO" // "AUTO", "ALWAYS", "OFF"
 ) {
     fun toPersonalityProfile(): PersonalityProfile {
         return PersonalityProfile(

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -301,6 +302,72 @@ fun PersonalityScreen(
                                     containerColor = YuzinVoid,
                                     labelColor = YuzinTextSecondary
                                 )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Research & Source Verification Mode", color = YuzinTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("Controls whether Yuzin grounds responses using live Google Search.", color = YuzinTextMuted, fontSize = 10.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("AUTO", "ALWAYS", "OFF").forEach { mode ->
+                            val isSelected = userProfile.researchMode == mode
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { viewModel.setResearchMode(mode) },
+                                label = { Text(mode, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = YuzinCyanPrimary.copy(alpha = 0.2f),
+                                    selectedLabelColor = YuzinCyanPrimary,
+                                    containerColor = YuzinVoid,
+                                    labelColor = YuzinTextSecondary
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    when (userProfile.researchMode) {
+                        "ALWAYS" -> {
+                            Surface(
+                                color = YuzinWarning.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, YuzinWarning.copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, tint = YuzinWarning, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        "ALWAYS mode attaches Google Search Grounding to every single message. This consumes search quota rapidly and incurs API charges ($35 per 1,000 grounded queries) on billed accounts.",
+                                        color = YuzinWarning,
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                            }
+                        }
+                        "OFF" -> {
+                            Text(
+                                "Search Grounding disabled. Yuzin responds purely from internal model weights with zero external search requests or quota usage.",
+                                color = YuzinTextMuted,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        else -> {
+                            Text(
+                                "AUTO (Default): Searches only when fresh facts, scientific evidence, or breaking news are detected. Preserves quota on conversational chat.",
+                                color = YuzinTextSecondary,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                modifier = Modifier.padding(top = 4.dp)
                             )
                         }
                     }
