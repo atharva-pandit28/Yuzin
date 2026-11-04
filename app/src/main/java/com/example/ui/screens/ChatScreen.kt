@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeMute
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -33,10 +34,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ConversationMessage
+import com.example.domain.wake.WakePhraseManager
+import com.example.domain.wake.WakeServiceStatus
 import com.example.ui.components.OrbState
 import com.example.ui.components.StateIndicatorBadge
 import com.example.ui.components.YuzinOrb
@@ -47,6 +51,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
     viewModel: YuzinViewModel,
@@ -58,8 +63,8 @@ fun ChatScreen(
     onNavigateToActions: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val colors = LocalYuzinColors.current
 
     val profile by viewModel.userProfile.collectAsState()
     val messages by viewModel.messages.collectAsState()
@@ -68,6 +73,7 @@ fun ChatScreen(
     val errorMessage by viewModel.errorMessage.collectAsState()
     val isSpeaking by viewModel.ttsService.isSpeaking.collectAsState()
     val statusNotice by viewModel.ttsService.statusNotice.collectAsState()
+    val wakeStatus by WakePhraseManager.status.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
 
@@ -103,26 +109,134 @@ fun ChatScreen(
     }
 
     Scaffold(
-        containerColor = YuzinVoid,
+        containerColor = colors.background,
         topBar = {
-            ChatTopBar(
-                nickname = profile.aiNickname.ifBlank { "Yuzin" },
-                presetName = profile.currentPresetName,
-                researchMode = profile.researchMode,
-                onToggleResearchMode = {
-                    val next = when (profile.researchMode) {
-                        "AUTO" -> "ALWAYS"
-                        "ALWAYS" -> "OFF"
-                        else -> "AUTO"
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+            ) {
+                // Main Header Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = profile.aiNickname.ifBlank { "Yuzin" },
+                                color = colors.textPrimary,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("app_title_text")
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            // Status Pill
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (profile.wakeWordEnabled) colors.primary.copy(alpha = 0.15f) else colors.surfaceVariant,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    0.5.dp,
+                                    if (profile.wakeWordEnabled) colors.primary.copy(alpha = 0.4f) else colors.outline
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (!profile.wakeWordEnabled) {
+                                            val hasAudio = androidx.core.content.ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO
+                                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                            if (hasAudio) {
+                                                viewModel.setWakeWordEnabled(true)
+                                                Toast.makeText(context, "Wake phrase active: Say 'Hey ${profile.aiNickname.ifBlank { "Yuzin" }}'", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                onNavigateToVoice()
+                                            }
+                                        } else {
+                                            onNavigateToVoice()
+                                        }
+                                    }
+                                    .testTag("wake_status_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (profile.wakeWordEnabled) colors.primary else colors.textMuted)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (profile.wakeWordEnabled) "Wake: Active" else "Wake: Off",
+                                        color = if (profile.wakeWordEnabled) colors.primary else colors.textMuted,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
                     }
-                    viewModel.setResearchMode(next)
-                    Toast.makeText(context, "Research Mode: $next", Toast.LENGTH_SHORT).show()
-                },
-                onNewChat = { viewModel.startNewChat() },
-                onNavigateToHistory = onNavigateToHistory,
-                onNavigateToPersonality = onNavigateToPersonality,
-                onNavigateToActions = onNavigateToActions
-            )
+
+                    // Action Icons
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                val nextTheme = when (profile.themeMode.uppercase()) {
+                                    "DARK" -> "LIGHT"
+                                    "LIGHT" -> "SYSTEM"
+                                    else -> "DARK"
+                                }
+                                viewModel.setThemeMode(nextTheme)
+                                Toast.makeText(context, "Theme: $nextTheme", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(36.dp).testTag("theme_toggle_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (colors.isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                contentDescription = "Toggle Theme",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.startNewChat() },
+                            modifier = Modifier.size(36.dp).testTag("new_chat_button")
+                        ) {
+                            Icon(Icons.Default.AddComment, contentDescription = "New Chat", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+                        }
+                        IconButton(
+                            onClick = onNavigateToHistory,
+                            modifier = Modifier.size(36.dp).testTag("history_button")
+                        ) {
+                            Icon(Icons.Default.History, contentDescription = "History", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+                        }
+                        IconButton(
+                            onClick = onNavigateToPrivacy,
+                            modifier = Modifier.size(36.dp).testTag("settings_button")
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+
+                // Three Adaptive Conversation Gears Selector
+                ConversationGearSelector(
+                    activeGear = profile.conversationGear,
+                    onGearSelected = { gear ->
+                        viewModel.setConversationGear(gear)
+                        Toast.makeText(context, "Switched to $gear Mode", Toast.LENGTH_SHORT).show()
+                    }
+                )
+                HorizontalDivider(color = colors.outline.copy(alpha = 0.4f), thickness = 0.5.dp)
+            }
         },
         bottomBar = {
             ChatBottomInputBar(
@@ -137,7 +251,13 @@ fun ChatScreen(
                 orbState = orbState,
                 isSpeaking = isSpeaking,
                 onMicClick = handleMicAction,
-                onInterruptClick = { viewModel.interruptSpeaking() }
+                onInterruptClick = { viewModel.interruptSpeaking() },
+                spokenResponseEnabled = profile.spokenResponseEnabled,
+                onToggleVoiceOutput = {
+                    viewModel.toggleSpokenResponse(!profile.spokenResponseEnabled)
+                    val state = if (!profile.spokenResponseEnabled) "Voice responses ON" else "Text-only mode"
+                    Toast.makeText(context, state, Toast.LENGTH_SHORT).show()
+                }
             )
         }
     ) { innerPadding ->
@@ -146,108 +266,56 @@ fun ChatScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Error banner if any
+            // Notice / Error Banners
             if (errorMessage != null) {
                 Surface(
-                    color = YuzinError.copy(alpha = 0.2f),
+                    color = StateError.copy(alpha = 0.15f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = YuzinError, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = StateError, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = errorMessage ?: "",
-                            color = YuzinTextPrimary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Text(text = errorMessage ?: "", color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                         IconButton(
-                            onClick = { viewModel.clearErrorMessage() },
+                            onClick = { viewModel.clearError() },
                             modifier = Modifier.size(24.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = YuzinTextSecondary, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = colors.textMuted, modifier = Modifier.size(12.dp))
                         }
                     }
                 }
             }
 
-            // Speech Fallback Notice Banner
             if (statusNotice != null) {
                 Surface(
-                    color = YuzinSurfaceElevated,
-                    shape = RoundedCornerShape(8.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, YuzinWarning.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                    color = colors.primary.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = YuzinWarning, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Info, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = statusNotice ?: "",
-                            color = YuzinTextSecondary,
-                            fontSize = 11.sp,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Text(text = statusNotice ?: "", color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                         IconButton(
                             onClick = { viewModel.ttsService.clearStatusNotice() },
                             modifier = Modifier.size(24.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = YuzinTextMuted, modifier = Modifier.size(12.dp))
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = colors.textMuted, modifier = Modifier.size(12.dp))
                         }
                     }
                 }
             }
 
-            // Pending Action Confirmation Card
-            val pendingAction by viewModel.pendingAction.collectAsState()
-            androidx.compose.animation.AnimatedVisibility(visible = pendingAction != null) {
-                pendingAction?.let { pending ->
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        colors = CardDefaults.cardColors(containerColor = YuzinSurface),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFBBF24))
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.WarningAmber, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Confirmation Required", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(pending.confirmationMessage ?: pending.summary, color = YuzinTextPrimary, fontSize = 12.sp)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = { viewModel.cancelPendingAction() }) {
-                                    Text("Cancel", color = YuzinTextMuted, fontSize = 12.sp)
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Button(
-                                    onClick = { viewModel.confirmPendingAction() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = YuzinCyanPrimary, contentColor = Color(0xFF001F29))
-                                ) {
-                                    Text("Confirm", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Compact Orb Hero Bar & State Pill
+            // Minimal Orb Hero Bar & Status Indicator
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -265,8 +333,7 @@ fun ChatScreen(
                     )
 
                     Spacer(modifier = Modifier.height(6.dp))
-
-                    StateIndicatorBadge(state = orbState)
+                    StateIndicatorBadge(state = orbState, errorMessage = errorMessage)
                 }
             }
 
@@ -282,6 +349,7 @@ fun ChatScreen(
                 EmptyConversationState(
                     yuzinName = profile.aiNickname.ifBlank { "Yuzin" },
                     userName = profile.userName.ifBlank { "Friend" },
+                    currentGear = profile.conversationGear,
                     onStartPrompt = { viewModel.sendMessage(it) }
                 )
             } else {
@@ -311,147 +379,88 @@ fun ChatScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatTopBar(
-    nickname: String,
-    presetName: String,
-    researchMode: String,
-    onToggleResearchMode: () -> Unit,
-    onNewChat: () -> Unit,
-    onNavigateToHistory: () -> Unit,
-    onNavigateToPersonality: () -> Unit,
-    onNavigateToActions: () -> Unit = {}
+private fun ConversationGearSelector(
+    activeGear: String,
+    onGearSelected: (String) -> Unit
 ) {
-    TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = YuzinVoid),
-        title = {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = nickname,
-                        color = YuzinTextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(YuzinCyanPrimary.copy(alpha = 0.15f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text("AI FRIEND", color = YuzinCyanPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
+    val colors = LocalYuzinColors.current
+    val gears = listOf(
+        "ADAPTIVE" to "Adaptive",
+        "FRIEND" to "Friend",
+        "ASSISTANT" to "Assistant",
+        "DEBATE" to "Debate"
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        gears.forEach { (key, label) ->
+            val isSelected = activeGear.equals(key, ignoreCase = true)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = if (isSelected) colors.primary else colors.surfaceVariant,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { onGearSelected(key) }
+                    .testTag("gear_pill_$key"),
+                border = androidx.compose.foundation.BorderStroke(
+                    0.5.dp,
+                    if (isSelected) colors.primary else colors.outline
+                )
+            ) {
                 Text(
-                    text = presetName,
-                    color = YuzinVioletGlow,
+                    text = label,
                     fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isSelected) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(vertical = 6.dp)
                 )
             }
-        },
-        actions = {
-            // Phone Actions & Tools Button
-            IconButton(
-                onClick = onNavigateToActions,
-                modifier = Modifier.testTag("actions_tools_button")
-            ) {
-                Icon(Icons.Default.Bolt, contentDescription = "Phone Actions & Tools", tint = Color(0xFFFBBF24))
-            }
-
-            // Research Mode Toggle Chip
-            Surface(
-                color = when (researchMode) {
-                    "ALWAYS" -> YuzinCyanPrimary.copy(alpha = 0.2f)
-                    "OFF" -> YuzinSurface
-                    else -> YuzinSurfaceElevated
-                },
-                shape = RoundedCornerShape(8.dp),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (researchMode == "ALWAYS") YuzinCyanPrimary else YuzinSurfaceBorder
-                ),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onToggleResearchMode() }
-                    .testTag("toggle_research_mode_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Default.TravelExplore,
-                        contentDescription = "Research Mode",
-                        tint = if (researchMode == "OFF") YuzinTextMuted else YuzinCyanPrimary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text(
-                        text = researchMode,
-                        color = if (researchMode == "OFF") YuzinTextMuted else YuzinCyanPrimary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onNewChat,
-                modifier = Modifier.testTag("new_chat_button")
-            ) {
-                Icon(Icons.Default.AddComment, contentDescription = "New Conversation", tint = YuzinTextPrimary)
-            }
-            IconButton(
-                onClick = onNavigateToHistory,
-                modifier = Modifier.testTag("history_button")
-            ) {
-                Icon(Icons.Default.History, contentDescription = "Conversation History", tint = YuzinTextPrimary)
-            }
-            IconButton(
-                onClick = onNavigateToPersonality,
-                modifier = Modifier.testTag("personality_button")
-            ) {
-                Icon(Icons.Default.Tune, contentDescription = "Personality Settings", tint = YuzinCyanPrimary)
-            }
         }
-    )
+    }
 }
 
 @Composable
 private fun QuickPromptChips(onChipClicked: (String) -> Unit) {
+    val colors = LocalYuzinColors.current
     val prompts = listOf(
         "Explain quantum computing simply",
         "How do mRNA vaccines work?",
-        "Is correlation causation?",
-        "What's the evidence for dark matter?",
-        "Be honest with me",
-        "Roast my idea",
-        "Let's debate something deep",
-        "Tell me a dark joke"
+        "What's on my agenda today?",
+        "Tell me a clever joke",
+        "Let's explore an interesting idea",
+        "Remind me in 10 minutes to stretch"
     )
 
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(prompts) { prompt ->
-            SuggestionChip(
-                onClick = { onChipClicked(prompt) },
-                label = { Text(prompt, fontSize = 12.sp, color = YuzinTextSecondary) },
-                colors = SuggestionChipDefaults.suggestionChipColors(
-                    containerColor = YuzinSurfaceVariant.copy(alpha = 0.7f)
-                ),
-                border = SuggestionChipDefaults.suggestionChipBorder(
-                    enabled = true,
-                    borderColor = YuzinSurfaceBorder
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surfaceVariant,
+                border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.outline),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onChipClicked(prompt) }
+            ) {
+                Text(
+                    text = prompt,
+                    fontSize = 12.sp,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
-            )
+            }
         }
     }
 }
@@ -462,9 +471,11 @@ private fun MessageBubble(
     onReplay: () -> Unit,
     onCopy: () -> Unit
 ) {
+    val colors = LocalYuzinColors.current
     val isUser = message.sender == "user"
     val timeFormatter = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
     val formattedTime = remember(message.timestamp) { timeFormatter.format(Date(message.timestamp)) }
+    val bubbleContext = LocalContext.current
 
     Column(
         modifier = Modifier
@@ -477,145 +488,107 @@ private fun MessageBubble(
                 .widthIn(max = 310.dp)
                 .clip(
                     RoundedCornerShape(
-                        topStart = 18.dp,
-                        topEnd = 18.dp,
-                        bottomStart = if (isUser) 18.dp else 4.dp,
-                        bottomEnd = if (isUser) 4.dp else 18.dp
+                        topStart = 16.dp,
+                        topEnd = 16.dp,
+                        bottomStart = if (isUser) 16.dp else 4.dp,
+                        bottomEnd = if (isUser) 4.dp else 16.dp
                     )
                 )
-                .background(
-                    if (isUser) YuzinSurfaceElevated else YuzinSurface
-                )
+                .background(if (isUser) colors.primary.copy(alpha = if (colors.isDark) 0.25f else 0.15f) else colors.surface)
                 .border(
-                    1.dp,
-                    if (isUser) YuzinVioletSecondary.copy(alpha = 0.4f) else YuzinSurfaceBorder,
+                    0.5.dp,
+                    if (isUser) colors.primary.copy(alpha = 0.5f) else colors.outline,
                     RoundedCornerShape(
-                        topStart = 18.dp,
-                        topEnd = 18.dp,
-                        bottomStart = if (isUser) 18.dp else 4.dp,
-                        bottomEnd = if (isUser) 4.dp else 18.dp
+                        topStart = 16.dp,
+                        topEnd = 16.dp,
+                        bottomStart = if (isUser) 16.dp else 4.dp,
+                        bottomEnd = if (isUser) 4.dp else 16.dp
                     )
                 )
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            val bubbleContext = LocalContext.current
             Column {
-                // Research / Grounding Status Badge
+                // Grounding Badge
                 if (!isUser && message.isResearched) {
                     Row(
                         modifier = Modifier
                             .padding(bottom = 6.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(YuzinCyanPrimary.copy(alpha = 0.15f))
+                            .background(colors.primary.copy(alpha = 0.15f))
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Public, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(12.dp))
+                        Icon(Icons.Default.Public, contentDescription = null, tint = colors.primary, modifier = Modifier.size(12.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("LIVE SEARCH GROUNDED", color = YuzinCyanPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                } else if (!isUser && message.researchStatus == "UNAVAILABLE") {
-                    Row(
-                        modifier = Modifier
-                            .padding(bottom = 6.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(YuzinSurfaceElevated)
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Info, contentDescription = null, tint = YuzinTextMuted, modifier = Modifier.size(11.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("INTERNAL KNOWLEDGE (SEARCH UNCONFIGURED)", color = YuzinTextMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                        Text("LIVE GROUNDED", color = colors.primary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
                 Text(
                     text = message.text,
-                    color = YuzinTextPrimary,
+                    color = colors.textPrimary,
                     fontSize = 15.sp,
                     lineHeight = 22.sp
                 )
 
-                // Inline memory extraction badge if Yuzin caught something
+                // Inline memory learned pill
                 if (!isUser && message.memoryExtracted.isNotBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(YuzinCyanPrimary.copy(alpha = 0.12f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .background(colors.secondary.copy(alpha = 0.15f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Memory, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(12.dp))
+                        Icon(Icons.Default.Memory, contentDescription = null, tint = colors.secondary, modifier = Modifier.size(11.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Learned: ${message.memoryExtracted}",
-                            color = YuzinCyanPrimary,
-                            fontSize = 11.sp,
+                            color = colors.secondary,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
                 }
 
-                // Sources & Evidence Cards
+                // Grounding Sources
                 if (!isUser && message.researchSourcesJson.isNotBlank()) {
                     val sources = remember(message.researchSourcesJson) {
                         com.example.domain.research.ResearchSource.fromJsonArray(message.researchSourcesJson)
                     }
                     if (sources.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.TravelExplore, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(13.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                "Sources & Evidence (${sources.size})",
-                                color = YuzinCyanPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            sources.take(5).forEach { src ->
+                            sources.take(3).forEach { src ->
                                 Surface(
-                                    color = YuzinVoid.copy(alpha = 0.6f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, YuzinSurfaceBorder),
+                                    color = colors.surfaceVariant,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.outline),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(6.dp))
                                         .clickable {
                                             try {
                                                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(src.url))
                                                 bubbleContext.startActivity(intent)
-                                            } catch (_: Exception) {
-                                                Toast.makeText(bubbleContext, src.url, Toast.LENGTH_SHORT).show()
-                                            }
+                                            } catch (_: Exception) {}
                                         }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.Link, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(12.dp))
+                                        Icon(Icons.Default.Link, contentDescription = null, tint = colors.primary, modifier = Modifier.size(12.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = src.title,
-                                                color = YuzinTextPrimary,
-                                                fontSize = 11.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                            if (src.domain.isNotBlank()) {
-                                                Text(
-                                                    text = src.domain,
-                                                    color = YuzinTextMuted,
-                                                    fontSize = 9.sp
-                                                )
-                                            }
-                                        }
+                                        Text(
+                                            text = src.title.ifBlank { src.domain },
+                                            color = colors.textPrimary,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontWeight = FontWeight.Medium
+                                        )
                                     }
                                 }
                             }
@@ -625,13 +598,14 @@ private fun MessageBubble(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
+                // Bottom Metadata & Actions
                 Row(
                     modifier = Modifier.align(Alignment.End),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = formattedTime,
-                        color = YuzinTextMuted,
+                        color = colors.textMuted,
                         fontSize = 10.sp
                     )
 
@@ -639,17 +613,18 @@ private fun MessageBubble(
                         Spacer(modifier = Modifier.width(8.dp))
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = "Speak aloud",
-                            tint = YuzinTextSecondary,
+                            contentDescription = "Replay audio response",
+                            tint = colors.textSecondary,
                             modifier = Modifier
                                 .size(14.dp)
                                 .clickable { onReplay() }
+                                .testTag("replay_speech_${message.id}")
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Icon(
                             imageVector = Icons.Default.ContentCopy,
                             contentDescription = "Copy text",
-                            tint = YuzinTextSecondary,
+                            tint = colors.textSecondary,
                             modifier = Modifier
                                 .size(14.dp)
                                 .clickable { onCopy() }
@@ -665,42 +640,44 @@ private fun MessageBubble(
 private fun EmptyConversationState(
     yuzinName: String,
     userName: String,
+    currentGear: String,
     onStartPrompt: (String) -> Unit
 ) {
+    val colors = LocalYuzinColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(28.dp),
+            .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Text(
             text = "Welcome, $userName",
-            color = YuzinTextPrimary,
+            color = colors.textPrimary,
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "I'm $yuzinName. Tap the mic to talk, or ask me anything from deep philosophical questions to brutal reality checks.",
-            color = YuzinTextSecondary,
-            fontSize = 14.sp,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            lineHeight = 20.sp
+            text = "I'm $yuzinName. Tap the mic to talk, set reminders, ask questions, or just chat in $currentGear mode.",
+            color = colors.textSecondary,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+            lineHeight = 19.sp
         )
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         OutlinedButton(
-            onClick = { onStartPrompt("What should we argue about today?") },
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = YuzinCyanPrimary),
+            onClick = { onStartPrompt("What can we explore today?") },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary),
             border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(
-                brush = androidx.compose.ui.graphics.SolidColor(YuzinCyanPrimary.copy(alpha = 0.5f))
+                brush = androidx.compose.ui.graphics.SolidColor(colors.primary.copy(alpha = 0.5f))
             )
         ) {
             Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Break the ice")
+            Text("Start a conversation")
         }
     }
 }
@@ -713,46 +690,55 @@ private fun ChatBottomInputBar(
     orbState: OrbState,
     isSpeaking: Boolean,
     onMicClick: () -> Unit,
-    onInterruptClick: () -> Unit
+    onInterruptClick: () -> Unit,
+    spokenResponseEnabled: Boolean,
+    onToggleVoiceOutput: () -> Unit
 ) {
+    val colors = LocalYuzinColors.current
+
     Surface(
-        color = YuzinSurface,
+        color = colors.surface,
         modifier = Modifier.fillMaxWidth(),
-        tonalElevation = 8.dp
+        tonalElevation = 6.dp
     ) {
         Column(
             modifier = Modifier
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            // Interrupt bar if Yuzin is speaking
+            // Live Speaking Indicator / Interruption banner
             AnimatedVisibility(
                 visible = isSpeaking,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
-                Row(
+                Surface(
+                    color = colors.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.4f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 6.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(YuzinSurfaceElevated)
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable { onInterruptClick() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(YuzinCyanPrimary)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Speaking aloud… Tap to interrupt", color = YuzinTextPrimary, fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.primary)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Speaking aloud • Tap to stop", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Icon(Icons.Default.Stop, contentDescription = "Stop Speaking", tint = colors.primary, modifier = Modifier.size(18.dp))
                     }
-                    Icon(Icons.Default.Stop, contentDescription = "Interrupt", tint = YuzinCyanPrimary, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -760,61 +746,75 @@ private fun ChatBottomInputBar(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Voice Mic Button
+                // Mic Button
                 val isListening = orbState == OrbState.LISTENING
                 IconButton(
                     onClick = onMicClick,
                     modifier = Modifier
                         .size(46.dp)
                         .clip(CircleShape)
-                        .background(if (isListening) Color(0xFF00FFCC) else YuzinSurfaceElevated)
+                        .background(if (isListening) colors.primary else colors.surfaceVariant)
                         .testTag("voice_mic_button")
                 ) {
                     Icon(
                         imageVector = if (isListening) Icons.Default.MicOff else Icons.Default.Mic,
                         contentDescription = "Voice input",
-                        tint = if (isListening) Color(0xFF001F29) else YuzinCyanPrimary
+                        tint = if (isListening) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.primary
                     )
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Text Input
+                // Text Input Field
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = onInputTextChange,
-                    placeholder = { Text("Say or ask anything…", color = YuzinTextMuted, fontSize = 14.sp) },
+                    placeholder = { Text("Ask or say anything...", color = colors.textMuted, fontSize = 14.sp) },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("chat_text_input"),
                     shape = RoundedCornerShape(24.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = YuzinCyanPrimary,
-                        unfocusedBorderColor = YuzinSurfaceBorder,
-                        focusedTextColor = YuzinTextPrimary,
-                        unfocusedTextColor = YuzinTextPrimary,
-                        focusedContainerColor = YuzinVoid,
-                        unfocusedContainerColor = YuzinVoid
+                        focusedBorderColor = colors.primary,
+                        unfocusedBorderColor = colors.outline,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary,
+                        focusedContainerColor = colors.background,
+                        unfocusedContainerColor = colors.background
                     ),
                     maxLines = 4
                 )
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+
+                // Voice Output Toggle (Audio Speaker Icon)
+                IconButton(
+                    onClick = onToggleVoiceOutput,
+                    modifier = Modifier.size(36.dp).testTag("voice_output_toggle_btn")
+                ) {
+                    Icon(
+                        imageVector = if (spokenResponseEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeMute,
+                        contentDescription = "Toggle spoken response",
+                        tint = if (spokenResponseEnabled) colors.primary else colors.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
 
                 // Send Button
                 IconButton(
                     onClick = onSendMessage,
                     enabled = inputText.isNotBlank(),
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(42.dp)
                         .clip(CircleShape)
-                        .background(if (inputText.isNotBlank()) YuzinCyanPrimary else YuzinSurfaceElevated)
+                        .background(if (inputText.isNotBlank()) colors.primary else colors.surfaceVariant)
                         .testTag("chat_send_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Send message",
-                        tint = if (inputText.isNotBlank()) Color(0xFF001F29) else YuzinTextMuted
+                        tint = if (inputText.isNotBlank()) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.textMuted,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

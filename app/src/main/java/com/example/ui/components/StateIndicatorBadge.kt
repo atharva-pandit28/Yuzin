@@ -31,8 +31,16 @@ import com.example.ui.theme.*
 @Composable
 fun StateIndicatorBadge(
     state: OrbState,
+    errorMessage: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val errorLabel = when {
+        errorMessage.isNullOrBlank() -> "Attention"
+        errorMessage.contains("speech", ignoreCase = true) || errorMessage.contains("hear", ignoreCase = true) || errorMessage.contains("catch", ignoreCase = true) || errorMessage.contains("words", ignoreCase = true) -> "Tap mic to speak"
+        errorMessage.contains("network", ignoreCase = true) || errorMessage.contains("connect", ignoreCase = true) -> "Offline / Local Mode"
+        else -> "Attention"
+    }
+
     val (bgColor, borderColor, textColor, text, icon) = when (state) {
         OrbState.IDLE -> Tuple5(
             YuzinSurfaceElevated.copy(alpha = 0.8f),
@@ -66,7 +74,7 @@ fun StateIndicatorBadge(
             Color(0xFF451010).copy(alpha = 0.9f),
             YuzinError,
             YuzinError,
-            "Trouble connecting",
+            errorLabel,
             Icons.Default.Warning
         )
     }

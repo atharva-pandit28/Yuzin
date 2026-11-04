@@ -86,13 +86,20 @@ class SpeechRecognitionService(private val context: Context) {
                                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
                                 SpeechRecognizer.ERROR_NETWORK -> "Network required for speech recognition."
                                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition network timeout."
-                                SpeechRecognizer.ERROR_NO_MATCH -> "No speech recognized. Try speaking louder."
+                                SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that. Tap mic and try again."
                                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer busy. Retrying..."
                                 SpeechRecognizer.ERROR_SERVER -> "Speech server error."
-                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech heard."
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't hear any speech. Tap mic and speak."
                                 else -> "Speech recognition error ($error)"
                             }
                             _state.value = SpeechRecognitionState.Error(message)
+                            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                                mainHandler.postDelayed({
+                                    if (_state.value is SpeechRecognitionState.Error) {
+                                        _state.value = SpeechRecognitionState.Idle
+                                    }
+                                }, 3000L)
+                            }
                         }
 
                         override fun onResults(results: Bundle?) {
@@ -103,6 +110,11 @@ class SpeechRecognitionService(private val context: Context) {
                                 _state.value = SpeechRecognitionState.Success(text)
                             } else {
                                 _state.value = SpeechRecognitionState.Error("No words detected. Try again.")
+                                mainHandler.postDelayed({
+                                    if (_state.value is SpeechRecognitionState.Error) {
+                                        _state.value = SpeechRecognitionState.Idle
+                                    }
+                                }, 3000L)
                             }
                         }
 
@@ -123,7 +135,10 @@ class SpeechRecognitionService(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageLocale)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageLocale)
                     putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
-                    if (languageLocale.startsWith("hi", ignoreCase = true)) {
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2000L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+                    if (languageLocale.startsWith("hi", ignoreCase = true) || languageLocale.equals("en-IN", ignoreCase = true)) {
                         putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf("en-IN", "hi-IN"))
                     }
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)

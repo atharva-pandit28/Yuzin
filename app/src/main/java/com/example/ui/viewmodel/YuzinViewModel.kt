@@ -91,6 +91,10 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     val actionHistory: StateFlow<List<com.example.data.model.ActionHistoryItem>> = repository.allActionHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // Phase 6: Scheduled Reminders
+    val allReminders: StateFlow<List<com.example.data.model.ScheduledReminder>> = repository.allReminders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     // Pending confirmation action
     private val _pendingAction = MutableStateFlow<com.example.domain.action.ActionRequest?>(null)
     val pendingAction: StateFlow<com.example.domain.action.ActionRequest?> = _pendingAction.asStateFlow()
@@ -101,6 +105,10 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    fun clearError() {
+        _errorMessage.value = null
+    }
 
     // Audio level
     val audioLevel = speechService.state.map {
@@ -146,6 +154,12 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is SpeechRecognitionState.Error -> {
                         _errorMessage.value = state.message
+                        viewModelScope.launch {
+                            kotlinx.coroutines.delay(3500L)
+                            if (_errorMessage.value == state.message) {
+                                _errorMessage.value = null
+                            }
+                        }
                     }
                     else -> {}
                 }
@@ -161,6 +175,21 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     TtsEngineMode.NEURAL_CLOUD
                 }
                 ttsService.setEngineMode(mode)
+            }
+        }
+
+        // Listen for hands-free wake phrase activation events
+        viewModelScope.launch {
+            com.example.domain.wake.WakePhraseManager.wakeEvents.collect { event ->
+                handleWakeActivation(event.trailingCommand)
+            }
+        }
+
+        // Auto-start wake service if user previously opted in
+        viewModelScope.launch {
+            val initial = repository.getUserProfileSync()
+            if (initial?.wakeWordEnabled == true) {
+                com.example.domain.wake.WakePhraseManager.startWakeService(getApplication())
             }
         }
     }
@@ -405,7 +434,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     fun resolveLanguageLocaleCode(lang: String): String {
         return when (lang.lowercase()) {
             "hindi", "hi" -> "hi-IN"
-            "hinglish" -> "hi-IN"
+            "hinglish" -> "en-IN"
             "spanish", "es" -> "es-ES"
             "french", "fr" -> "fr-FR"
             "german", "de" -> "de-DE"
@@ -457,6 +486,57 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         ttsService.setEngineMode(mode)
         val current = userProfile.value
         updateProfile(current.copy(ttsEngineMode = mode.name))
+    }
+
+    fun handleWakeActivation(trailingCommand: String) {
+        if (trailingCommand.isNotBlank()) {
+            sendMessage(trailingCommand)
+        } else {
+            startVoiceInput()
+        }
+    }
+
+    fun setConversationGear(gear: String) {
+        val current = userProfile.value
+        updateProfile(current.copy(conversationGear = gear))
+    }
+
+    fun setThemeMode(mode: String) {
+        val current = userProfile.value
+        updateProfile(current.copy(themeMode = mode))
+    }
+
+    fun setAiNickname(nickname: String) {
+        val current = userProfile.value
+        updateProfile(current.copy(aiNickname = nickname.trim()))
+    }
+
+    fun setWakeWordPhrase(phrase: String) {
+        val current = userProfile.value
+        updateProfile(current.copy(wakeWordPhrase = phrase.trim()))
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        val current = userProfile.value
+        updateProfile(current.copy(wakeWordEnabled = enabled))
+        if (enabled) {
+            com.example.domain.wake.WakePhraseManager.startWakeService(getApplication())
+        } else {
+            com.example.domain.wake.WakePhraseManager.stopWakeService(getApplication())
+        }
+    }
+
+    fun toggleSpokenResponse(enabled: Boolean) {
+        val current = userProfile.value
+        updateProfile(current.copy(spokenResponseEnabled = enabled))
+        if (!enabled) {
+            ttsService.stop()
+        }
+    }
+
+    fun toggleAutoSpeakResponse(enabled: Boolean) {
+        val current = userProfile.value
+        updateProfile(current.copy(autoSpeakResponse = enabled))
     }
 
     private val _buttonTestStatuses = MutableStateFlow<Map<String, ButtonTestStatus>>(emptyMap())
@@ -837,6 +917,159 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     fun clearActionHistory() {
         viewModelScope.launch {
             repository.clearActionHistory()
+        }
+    }
+
+    // Phase 6: Scheduled Reminders CRUD & Proactive Automation
+    fun createReminder(
+        title: String,
+        dueTimeEpochMillis: Long,
+        description: String = "",
+        recurrenceRule: String = "NONE"
+    ) {
+        viewModelScope.launch {
+            val id = repository.addReminder(
+                title = title,
+                dueTimeEpochMillis = dueTimeEpochMillis,
+                description = description,
+                recurrenceRule = recurrenceRule
+            )
+            val reminder = repository.getReminderById(id)
+            if (reminder != null) {
+                com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), reminder)
+            }
+        }
+    }
+
+    fun updateReminder(reminder: com.example.data.model.ScheduledReminder) {
+        viewModelScope.launch {
+            repository.updateReminder(reminder)
+            com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), reminder)
+        }
+    }
+
+    fun markReminderCompleted(id: Long) {
+        viewModelScope.launch {
+            repository.markReminderCompleted(id)
+            com.example.domain.proactive.ProactiveManager.cancelReminderAlarm(getApplication(), id)
+        }
+    }
+
+    fun snoozeReminder(id: Long, snoozeMinutes: Int = 15) {
+        viewModelScope.launch {
+            repository.snoozeReminder(id, snoozeMinutes)
+            val updated = repository.getReminderById(id)
+            if (updated != null) {
+                com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), updated)
+            }
+        }
+    }
+
+    fun deleteReminder(id: Long) {
+        viewModelScope.launch {
+            repository.deleteReminder(id)
+            com.example.domain.proactive.ProactiveManager.cancelReminderAlarm(getApplication(), id)
+        }
+    }
+
+    fun clearAllReminders() {
+        viewModelScope.launch {
+            repository.clearAllReminders()
+        }
+    }
+
+    // Proactive Companion & Quiet Hours Controls
+    fun setProactiveEnabled(enabled: Boolean) {
+        val curr = userProfile.value
+        updateProfile(curr.copy(proactiveEnabled = enabled))
+    }
+
+    fun setCheckInsEnabled(enabled: Boolean) {
+        val curr = userProfile.value
+        updateProfile(curr.copy(checkInsEnabled = enabled))
+    }
+
+    fun setCheckInFrequency(freq: String) {
+        val curr = userProfile.value
+        updateProfile(curr.copy(checkInFrequency = freq))
+    }
+
+    fun setDailySummaryEnabled(enabled: Boolean) {
+        val curr = userProfile.value
+        updateProfile(curr.copy(dailySummaryEnabled = enabled))
+    }
+
+    fun setDailySummaryPreferences(morningH: Int, morningM: Int, pref: String) {
+        val curr = userProfile.value
+        updateProfile(
+            curr.copy(
+                morningSummaryHour = morningH,
+                morningSummaryMinute = morningM,
+                dailySummaryPreference = pref
+            )
+        )
+    }
+
+    fun setQuietHours(
+        enabled: Boolean,
+        startH: Int,
+        startM: Int,
+        endH: Int,
+        endM: Int,
+        allowUrgent: Boolean
+    ) {
+        val curr = userProfile.value
+        updateProfile(
+            curr.copy(
+                quietHoursEnabled = enabled,
+                quietHoursStartHour = startH,
+                quietHoursStartMinute = startM,
+                quietHoursEndHour = endH,
+                quietHoursEndMinute = endM,
+                allowUrgentDuringQuietHours = allowUrgent
+            )
+        )
+    }
+
+    fun setGlobalNotificationsPaused(paused: Boolean) {
+        val curr = userProfile.value
+        updateProfile(curr.copy(globalNotificationsPaused = paused))
+    }
+
+    fun recordNotificationPermissionStatus(denied: Boolean) {
+        val curr = userProfile.value
+        updateProfile(
+            curr.copy(
+                hasRequestedNotificationPermission = true,
+                notificationPermissionDenied = denied
+            )
+        )
+    }
+
+    private val _dailySummaryPreview = MutableStateFlow<com.example.domain.proactive.DailySummary?>(null)
+    val dailySummaryPreview: StateFlow<com.example.domain.proactive.DailySummary?> = _dailySummaryPreview.asStateFlow()
+
+    fun loadDailySummaryPreview() {
+        viewModelScope.launch {
+            val summary = com.example.domain.proactive.ProactiveManager.buildDailySummary(
+                getApplication(),
+                repository
+            )
+            _dailySummaryPreview.value = summary
+        }
+    }
+
+    fun triggerCheckInNow() {
+        viewModelScope.launch {
+            val checkIn = com.example.domain.proactive.ProactiveManager.generateProactiveCheckIn(repository)
+            val sessionId = _currentSessionId.value
+            if (sessionId.isNotBlank()) {
+                repository.insertMessage(
+                    sessionId = sessionId,
+                    sender = "yuzin",
+                    text = checkIn.question
+                )
+            }
         }
     }
 

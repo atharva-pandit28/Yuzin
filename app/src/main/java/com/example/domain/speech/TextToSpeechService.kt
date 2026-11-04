@@ -1,7 +1,10 @@
 package com.example.domain.speech
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -54,11 +57,13 @@ class TextToSpeechService(
     private val _defaultEngine = MutableStateFlow("Detecting...")
     val defaultEngine: StateFlow<String> = _defaultEngine.asStateFlow()
 
-    private val _lastPlaybackStatus = MutableStateFlow("Ready for voice preview")
+    private val _lastPlaybackStatus = MutableStateFlow("Ready for voice output")
     val lastPlaybackStatus: StateFlow<String> = _lastPlaybackStatus.asStateFlow()
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var initTimeoutRunnable: Runnable? = null
+
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     data class UtteranceCallbacks(
         val onStart: (() -> Unit)? = null,
@@ -96,7 +101,19 @@ class TextToSpeechService(
     private val _statusNotice = MutableStateFlow<String?>(null)
     val statusNotice: StateFlow<String?> = _statusNotice.asStateFlow()
 
-    private var pendingSpeechAction: (() -> Unit)? = null
+    // Queue for speech requested before initialization finishes
+    private data class QueuedSpeech(
+        val text: String,
+        val speed: Float,
+        val pitch: Float,
+        val voiceName: String,
+        val voiceGender: String,
+        val languageCode: String,
+        val onStart: (() -> Unit)?,
+        val onDone: (() -> Unit)?,
+        val onError: ((String) -> Unit)?
+    )
+    private var pendingSpeechItem: QueuedSpeech? = null
 
     init {
         initializeTts()
@@ -110,14 +127,12 @@ class TextToSpeechService(
         _statusNotice.value = null
     }
 
-    fun hasNeuralApiKey(): Boolean {
-        return hasNeuralApiKeyStatic()
-    }
+    fun hasNeuralApiKey(): Boolean = hasNeuralApiKeyStatic()
 
     companion object {
         fun hasNeuralApiKeyStatic(): Boolean {
             val key = getTtsApiKeyStatic()
-            return key.isNotBlank() && key != "MY_GOOGLE_CLOUD_TTS_API_KEY"
+            return key.isNotBlank() && key != "MY_GOOGLE_CLOUD_TTS_API_KEY" && key.length >= 30 && key.startsWith("AIza")
         }
 
         fun getTtsApiKeyStatic(): String {
@@ -127,7 +142,7 @@ class TextToSpeechService(
                 } catch (_: Exception) { null }
 
                 val dedicatedKey = dedicatedField?.trim().orEmpty()
-                if (dedicatedKey.isNotBlank() && dedicatedKey != "MY_GOOGLE_CLOUD_TTS_API_KEY") {
+                if (dedicatedKey.isNotBlank() && dedicatedKey != "MY_GOOGLE_CLOUD_TTS_API_KEY" && dedicatedKey.length >= 30 && dedicatedKey.startsWith("AIza")) {
                     dedicatedKey
                 } else {
                     ""
@@ -140,115 +155,135 @@ class TextToSpeechService(
 
     fun getTtsApiKey(): String = getTtsApiKeyStatic()
 
-    private fun initializeTts() {
+    /**
+     * Initializes TextToSpeech using an asynchronous, fault-tolerant pattern.
+     */
+    fun initializeTts() {
         try {
-            initTimeoutRunnable = Runnable {
-                if (!isInitialized && _engineInitState.value == TtsInitState.INITIALIZING) {
-                    _engineInitState.value = TtsInitState.FAILED
-                    _lastPlaybackStatus.value = "TTS initialization timed out in preview container"
-                    _statusNotice.value = "Android TextToSpeech did not respond. The container environment lacks an active speech service."
-                    val pending = pendingSpeechAction
-                    pendingSpeechAction = null
-                    pending?.invoke()
-                }
-            }
-            mainHandler.postDelayed(initTimeoutRunnable!!, 3500L)
+            _engineInitState.value = TtsInitState.INITIALIZING
+            _lastPlaybackStatus.value = "Initializing Android TextToSpeech..."
 
-            tts = TextToSpeech(context.applicationContext) { status ->
-                initTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-                initTimeoutRunnable = null
+            tts = TextToSpeech(context) { status ->
+                mainHandler.post {
+                    if (status == TextToSpeech.SUCCESS) {
+                        isInitialized = true
+                        _engineInitState.value = TtsInitState.READY
 
-                if (status == TextToSpeech.SUCCESS) {
-                    isInitialized = true
-                    _engineInitState.value = TtsInitState.READY
-                    try {
-                        val def = tts?.defaultEngine ?: "Default"
-                        _defaultEngine.value = def
-                        val engines = tts?.engines?.map { it.name }.orEmpty()
-                        _installedEngines.value = engines
-                    } catch (_: Exception) {}
+                        try {
+                            val def = tts?.defaultEngine ?: "Default"
+                            _defaultEngine.value = def
+                            val engines = tts?.engines?.map { it.name }.orEmpty()
+                            _installedEngines.value = engines
+                        } catch (_: Exception) {}
 
-                    tts?.language = Locale.US
-                    checkHindiAvailability()
-                    loadVoices()
-                    setupListener()
-                    _lastPlaybackStatus.value = "Device TTS ready (${_defaultEngine.value})"
-                    onInitComplete?.invoke()
+                        // Configure modern audio attributes for voice assistants
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            val audioAttributes = AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                            tts?.setAudioAttributes(audioAttributes)
+                        }
 
-                    pendingSpeechAction?.let { action ->
-                        mainHandler.post(action)
-                        pendingSpeechAction = null
+                        // Check Indian English and Hindi support
+                        checkHindiAvailability()
+                        loadVoices()
+                        setupListener()
+                        _lastPlaybackStatus.value = "Device TTS ready (${_defaultEngine.value})"
+                        onInitComplete?.invoke()
+
+                        // Drain queued speech if user sent message during startup
+                        pendingSpeechItem?.let { queued ->
+                            pendingSpeechItem = null
+                            speakDevice(
+                                speechText = queued.text,
+                                speed = queued.speed,
+                                pitch = queued.pitch,
+                                voiceName = queued.voiceName,
+                                voiceGender = queued.voiceGender,
+                                languageCode = queued.languageCode,
+                                onStart = queued.onStart,
+                                onDone = queued.onDone,
+                                onError = queued.onError
+                            )
+                        }
+                    } else {
+                        isInitialized = false
+                        _engineInitState.value = TtsInitState.FAILED
+                        _lastPlaybackStatus.value = "Device TTS initialization error ($status)"
+                        _statusNotice.value = "Android TextToSpeech engine returned status $status. Check device speech settings."
+                        pendingSpeechItem?.onError?.invoke("TTS initialization failed ($status)")
+                        pendingSpeechItem = null
                     }
-                } else {
-                    isInitialized = false
-                    _engineInitState.value = TtsInitState.FAILED
-                    _lastPlaybackStatus.value = "Initialization failed (status: $status). No active TTS engine in environment."
-                    _statusNotice.value = "Android TextToSpeech initialization failed (status: $status). The emulator/container may lack an installed TTS engine."
-                    val pending = pendingSpeechAction
-                    pendingSpeechAction = null
-                    pending?.invoke()
                 }
             }
         } catch (e: Exception) {
-            initTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-            initTimeoutRunnable = null
             isInitialized = false
             _engineInitState.value = TtsInitState.FAILED
             _lastPlaybackStatus.value = "Initialization exception: ${e.message}"
-            _statusNotice.value = "Device TTS initialization error: ${e.message}"
-            val pending = pendingSpeechAction
-            pendingSpeechAction = null
-            pending?.invoke()
+            _statusNotice.value = "TTS startup exception: ${e.message}"
+            pendingSpeechItem?.onError?.invoke(e.message ?: "TTS exception")
+            pendingSpeechItem = null
         }
     }
 
     private fun setupListener() {
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                _deviceIsSpeaking.value = true
-                _lastPlaybackStatus.value = "Audio playing (utterance: $utteranceId)"
-                utteranceId?.let { utteranceCallbacks[it]?.onStart?.invoke() }
+                mainHandler.post {
+                    _deviceIsSpeaking.value = true
+                    _lastPlaybackStatus.value = "Yuzin is speaking..."
+                    utteranceId?.let { utteranceCallbacks[it]?.onStart?.invoke() }
+                }
             }
 
             override fun onDone(utteranceId: String?) {
-                _deviceIsSpeaking.value = false
-                _lastPlaybackStatus.value = "Finished speaking successfully"
-                utteranceId?.let { id ->
-                    val cb = utteranceCallbacks.remove(id)
-                    cb?.watchdog?.let { mainHandler.removeCallbacks(it) }
-                    cb?.onDone?.invoke()
+                mainHandler.post {
+                    _deviceIsSpeaking.value = false
+                    _lastPlaybackStatus.value = "Finished speaking"
+                    abandonAudioFocus()
+                    utteranceId?.let { id ->
+                        val cb = utteranceCallbacks.remove(id)
+                        cb?.watchdog?.let { mainHandler.removeCallbacks(it) }
+                        cb?.onDone?.invoke()
+                    }
                 }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                _deviceIsSpeaking.value = false
-                _lastPlaybackStatus.value = "Playback error for $utteranceId"
-                utteranceId?.let { id ->
-                    val cb = utteranceCallbacks.remove(id)
-                    cb?.watchdog?.let { mainHandler.removeCallbacks(it) }
-                    cb?.onError?.invoke("Playback error")
+                mainHandler.post {
+                    _deviceIsSpeaking.value = false
+                    _lastPlaybackStatus.value = "Playback error"
+                    abandonAudioFocus()
+                    utteranceId?.let { id ->
+                        val cb = utteranceCallbacks.remove(id)
+                        cb?.watchdog?.let { mainHandler.removeCallbacks(it) }
+                        cb?.onError?.invoke("Playback error")
+                    }
                 }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                _deviceIsSpeaking.value = false
-                val errorMsg = when (errorCode) {
-                    TextToSpeech.ERROR_SYNTHESIS -> "Synthesis error"
-                    TextToSpeech.ERROR_SERVICE -> "Service error"
-                    TextToSpeech.ERROR_OUTPUT -> "Audio output error"
-                    TextToSpeech.ERROR_NETWORK -> "Network error"
-                    TextToSpeech.ERROR_NETWORK_TIMEOUT -> "Network timeout"
-                    TextToSpeech.ERROR_INVALID_REQUEST -> "Invalid request"
-                    TextToSpeech.ERROR_NOT_INSTALLED_YET -> "Voice data not installed yet"
-                    else -> "Error code $errorCode"
-                }
-                _lastPlaybackStatus.value = "Playback error for $utteranceId: $errorMsg (code: $errorCode)"
-                _statusNotice.value = "Device playback error code: $errorCode"
-                utteranceId?.let { id ->
-                    val cb = utteranceCallbacks.remove(id)
-                    cb?.watchdog?.let { mainHandler.removeCallbacks(it) }
-                    cb?.onError?.invoke(errorMsg)
+                mainHandler.post {
+                    _deviceIsSpeaking.value = false
+                    val errorMsg = when (errorCode) {
+                        TextToSpeech.ERROR_SYNTHESIS -> "Synthesis error"
+                        TextToSpeech.ERROR_SERVICE -> "Service error"
+                        TextToSpeech.ERROR_OUTPUT -> "Audio output error"
+                        TextToSpeech.ERROR_NETWORK -> "Network required for high-quality voice"
+                        TextToSpeech.ERROR_NETWORK_TIMEOUT -> "Network timeout"
+                        TextToSpeech.ERROR_INVALID_REQUEST -> "Invalid speech request"
+                        TextToSpeech.ERROR_NOT_INSTALLED_YET -> "Voice data not yet installed on device"
+                        else -> "Playback error (code $errorCode)"
+                    }
+                    _lastPlaybackStatus.value = errorMsg
+                    abandonAudioFocus()
+                    utteranceId?.let { id ->
+                        val cb = utteranceCallbacks.remove(id)
+                        cb?.watchdog?.let { mainHandler.removeCallbacks(it) }
+                        cb?.onError?.invoke(errorMsg)
+                    }
                 }
             }
         })
@@ -270,7 +305,7 @@ class TextToSpeechService(
         try {
             val voices = tts?.voices ?: emptySet()
             val list = voices.map { v ->
-                val nameLower = v.name.lowercase()
+                val nameLower = v.name.lowercase(Locale.ROOT)
                 val presentation = when {
                     nameLower.contains("female") || nameLower.contains("fem") || nameLower.contains("#f") || nameLower.contains("-hie-") || nameLower.contains("-hic-") -> "Feminine"
                     nameLower.contains("male") || nameLower.contains("#m") || nameLower.contains("-hid-") || nameLower.contains("-hia-") -> "Masculine"
@@ -289,7 +324,7 @@ class TextToSpeechService(
                     isNetworkRequired = v.isNetworkConnectionRequired,
                     quality = quality
                 )
-            }.sortedWith(compareBy({ it.locale.language != "hi" }, { it.name }))
+            }.sortedWith(compareBy({ it.locale.language != "hi" && it.locale.country != "IN" }, { it.name }))
 
             _availableVoices.value = list
         } catch (_: Exception) {}
@@ -303,6 +338,13 @@ class TextToSpeechService(
         return "$base • $shortId"
     }
 
+    /**
+     * Sanitizes response text for natural speech cadence:
+     * - Strips memory tags [MEMORY: ...]
+     * - Strips markdown formatting (headers, bold, italics, bullets, code)
+     * - Strips emojis and URLs
+     * - Preserves punctuation for speech pacing
+     */
     fun cleanTextForSpeech(raw: String): String {
         var text = raw
 
@@ -312,17 +354,17 @@ class TextToSpeechService(
         // Remove code blocks
         text = text.replace(Regex("""```[\s\S]*?```"""), "")
 
-        // Remove inline code backticks
+        // Remove inline code
         text = text.replace(Regex("""`([^`]+)`"""), "$1")
 
-        // Remove markdown bold / italic asterisks and underscores: **text**, *text*, __text__, _text_
+        // Remove markdown bold and italics: **text**, *text*, __text__, _text_
         text = text.replace(Regex("""\*{1,3}([^*]+)\*{1,3}"""), "$1")
         text = text.replace(Regex("""_{1,3}([^_]+)_{1,3}"""), "$1")
 
         // Remove markdown headers: # Header -> Header
         text = text.replace(Regex("""(?m)^#{1,6}\s*"""), "")
 
-        // Remove bullet markers and list numbers: "* ", "- ", "1. "
+        // Remove bullet markers and list numbers
         text = text.replace(Regex("""(?m)^\s*[\*\-\•]\s+"""), "")
         text = text.replace(Regex("""(?m)^\s*\d+\.\s+"""), "")
 
@@ -332,7 +374,7 @@ class TextToSpeechService(
         // Strip emojis
         text = text.replace(Regex("[\uD83C-\uDBFF\uDC00-\uDFFF]+"), "")
 
-        // Clean up punctuation spacing for natural pauses
+        // Collapse excess whitespace
         text = text.replace(Regex("""\s+"""), " ").trim()
 
         return text
@@ -342,6 +384,9 @@ class TextToSpeechService(
         return text.any { it in '\u0900'..'\u097F' }
     }
 
+    /**
+     * Speaks the given text using the active voice engine.
+     */
     fun speak(
         text: String,
         speed: Float = 1.0f,
@@ -355,18 +400,19 @@ class TextToSpeechService(
         onError: ((String) -> Unit)? = null
     ) {
         val speechText = cleanTextForSpeech(text)
-        if (speechText.isEmpty()) {
+        if (speechText.isBlank()) {
             onError?.invoke("Empty speech text")
             return
         }
 
+        // Stop any currently playing audio before beginning new utterance
         stop()
 
         val mode = forceEngineMode ?: _engineMode.value
 
         if (mode == TtsEngineMode.NEURAL_CLOUD && hasNeuralApiKey()) {
             scope.launch {
-                _lastPlaybackStatus.value = "Requesting Google Cloud Neural2 speech..."
+                _lastPlaybackStatus.value = "Requesting Cloud Neural2 voice..."
                 neuralProvider.speak(
                     text = speechText,
                     voiceId = voiceName,
@@ -376,26 +422,22 @@ class TextToSpeechService(
                     pitch = pitch,
                     onStart = {
                         _statusNotice.value = null
-                        _lastPlaybackStatus.value = "Playing Neural2 audio via MediaPlayer"
+                        _lastPlaybackStatus.value = "Playing Neural2 audio"
                         onStart?.invoke()
                     },
                     onDone = {
                         _statusNotice.value = null
-                        _lastPlaybackStatus.value = "Neural2 audio playback finished"
+                        _lastPlaybackStatus.value = "Playback finished"
                         onDone?.invoke()
                     },
                     onError = { err ->
                         _statusNotice.value = "$err. Using device voice."
-                        _lastPlaybackStatus.value = "Neural2 error ($err), falling back to device"
-                        // Fallback seamlessly to device TTS with same callbacks
+                        _lastPlaybackStatus.value = "Cloud voice unavailable, falling back to device"
                         speakDevice(speechText, speed, pitch, voiceName, voiceGender, languageCode, onStart, onDone, onError)
                     }
                 )
             }
         } else {
-            if (mode == TtsEngineMode.NEURAL_CLOUD && !hasNeuralApiKey()) {
-                _statusNotice.value = "Cloud TTS credential unconfigured. Using Device TTS."
-            }
             speakDevice(speechText, speed, pitch, voiceName, voiceGender, languageCode, onStart, onDone, onError)
         }
     }
@@ -411,23 +453,30 @@ class TextToSpeechService(
         onDone: (() -> Unit)? = null,
         onError: ((String) -> Unit)? = null
     ) {
-        if (_engineInitState.value == TtsInitState.FAILED) {
-            val failMsg = "No Android TTS engine available in container"
-            _statusNotice.value = "Device TTS engine is unavailable in this cloud preview container. Test on a physical Android device or Android Studio emulator."
-            _lastPlaybackStatus.value = "Failed: $failMsg"
-            onError?.invoke(failMsg)
-            return
-        }
-
+        // If TTS is still initializing, queue this request so it speaks the moment it binds
         if (!isInitialized || tts == null) {
-            _lastPlaybackStatus.value = "Waiting for TTS initialization..."
-            pendingSpeechAction = {
-                speakDevice(speechText, speed, pitch, voiceName, voiceGender, languageCode, onStart, onDone, onError)
+            _lastPlaybackStatus.value = "Queueing speech while TTS service binds..."
+            pendingSpeechItem = QueuedSpeech(
+                text = speechText,
+                speed = speed,
+                pitch = pitch,
+                voiceName = voiceName,
+                voiceGender = voiceGender,
+                languageCode = languageCode,
+                onStart = onStart,
+                onDone = onDone,
+                onError = onError
+            )
+            // If failed, trigger re-init attempt
+            if (_engineInitState.value == TtsInitState.FAILED) {
+                initializeTts()
             }
             return
         }
 
         try {
+            requestAudioFocus()
+
             val targetLocale = resolveOptimalLocale(speechText, languageCode)
 
             val langAvailability = tts?.isLanguageAvailable(targetLocale)
@@ -441,10 +490,20 @@ class TextToSpeechService(
                 if (tts?.isLanguageAvailable(langOnly) == TextToSpeech.LANG_AVAILABLE) {
                     tts?.language = langOnly
                 } else {
-                    tts?.language = Locale.US
+                    // Fall back to Indian English if Hindi is missing, or US English
+                    val indianEnglish = Locale.forLanguageTag("en-IN")
+                    if (tts?.isLanguageAvailable(indianEnglish) == TextToSpeech.LANG_AVAILABLE) {
+                        tts?.language = indianEnglish
+                    } else {
+                        tts?.language = Locale.US
+                    }
+                    if (targetLocale.language == "hi") {
+                        _statusNotice.value = "Hindi voice pack not installed on this device. Speaking in Indian English fallback."
+                    }
                 }
             }
 
+            // Select best matching voice
             var selectedVoice: Voice? = null
             val voices = tts?.voices ?: emptySet()
 
@@ -457,12 +516,12 @@ class TextToSpeechService(
                 if (localeVoices.isNotEmpty()) {
                     selectedVoice = when (voiceGender) {
                         "Masculine" -> localeVoices.find { v ->
-                            val n = v.name.lowercase()
+                            val n = v.name.lowercase(Locale.ROOT)
                             n.contains("male") || n.contains("#m") || n.contains("-hid-") || n.contains("-hia-")
                         } ?: localeVoices.firstOrNull()
 
                         "Feminine" -> localeVoices.find { v ->
-                            val n = v.name.lowercase()
+                            val n = v.name.lowercase(Locale.ROOT)
                             n.contains("female") || n.contains("fem") || n.contains("#f") || n.contains("-hie-") || n.contains("-hic-")
                         } ?: localeVoices.firstOrNull()
 
@@ -472,60 +531,55 @@ class TextToSpeechService(
             }
 
             if (selectedVoice != null) {
-                tts?.voice = selectedVoice
+                try {
+                    tts?.voice = selectedVoice
+                } catch (_: Exception) {}
             }
 
-            val conservativePitchMultiplier = when (voiceGender) {
-                "Masculine" -> 0.85f
-                "Feminine" -> 1.25f
-                else -> 1.0f
-            }
-            val conservativeSpeedMultiplier = when (voiceGender) {
-                "Masculine" -> 0.95f
-                "Feminine" -> 1.05f
-                else -> 1.0f
-            }
-            val finalPitch = (pitch * conservativePitchMultiplier).coerceIn(0.6f, 1.6f)
-            val finalSpeed = (speed * conservativeSpeedMultiplier).coerceIn(0.6f, 1.6f)
+            val finalPitch = pitch.coerceIn(0.6f, 1.6f)
+            val finalSpeed = speed.coerceIn(0.6f, 1.6f)
 
             tts?.setSpeechRate(finalSpeed)
             tts?.setPitch(finalPitch)
 
+            val utteranceId = "yuzin_${System.currentTimeMillis()}"
             val params = Bundle().apply {
                 putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
             }
-            val utteranceId = "yuzin_${System.currentTimeMillis()}"
-            val expectedDurationMs = (speechText.split(" ").size * 420L).coerceIn(2500L, 6500L)
+
+            // Generous fallback watchdog (e.g. 800ms per word + 15 seconds) so long answers are never cut off
+            val wordCount = speechText.split(" ").size
+            val expectedDurationMs = (wordCount * 800L) + 15000L
 
             val watchdog = Runnable {
                 val cb = utteranceCallbacks.remove(utteranceId)
                 if (cb != null) {
                     _deviceIsSpeaking.value = false
-                    _lastPlaybackStatus.value = "Playback completed for $utteranceId"
+                    _lastPlaybackStatus.value = "Playback completed"
+                    abandonAudioFocus()
                     cb.onDone?.invoke()
                 }
             }
 
-            if (onStart != null || onDone != null || onError != null) {
-                utteranceCallbacks[utteranceId] = UtteranceCallbacks(onStart, onDone, onError, watchdog)
-            }
+            utteranceCallbacks[utteranceId] = UtteranceCallbacks(onStart, onDone, onError, watchdog)
 
             val result = tts?.speak(speechText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
             if (result == TextToSpeech.SUCCESS) {
                 _deviceIsSpeaking.value = true
-                _lastPlaybackStatus.value = "Synthesizing audio: \"$speechText\""
-                // Arm watchdog so playback never stays stuck if system TTS audio callbacks are missing in cloud emulator
+                _lastPlaybackStatus.value = "Speaking: \"${speechText.take(40)}...\""
                 mainHandler.postDelayed(watchdog, expectedDurationMs)
             } else {
                 _deviceIsSpeaking.value = false
+                abandonAudioFocus()
                 utteranceCallbacks.remove(utteranceId)
-                val failMsg = "Device TTS returned ERROR ($result)"
+                val failMsg = "Device TTS returned code $result"
                 _lastPlaybackStatus.value = failMsg
-                _statusNotice.value = "Android TTS rejected playback (code: $result)"
                 onError?.invoke(failMsg)
             }
         } catch (e: Exception) {
             _deviceIsSpeaking.value = false
+            abandonAudioFocus()
             val failMsg = "Device TTS exception: ${e.message}"
             _lastPlaybackStatus.value = failMsg
             onError?.invoke(failMsg)
@@ -533,15 +587,18 @@ class TextToSpeechService(
     }
 
     private fun resolveOptimalLocale(text: String, languageCode: String): Locale {
+        // If the generated text contains Devanagari script, force Hindi locale
         if (hasDevanagari(text)) {
             return Locale.forLanguageTag("hi-IN")
         }
 
-        return when (languageCode.lowercase()) {
+        return when (languageCode.lowercase(Locale.ROOT)) {
             "hindi", "hi" -> Locale.forLanguageTag("hi-IN")
             "hinglish" -> {
+                // For Hinglish written in Latin characters, Indian English voice reads it far more naturally
                 val indianEnglish = Locale.forLanguageTag("en-IN")
-                if (tts?.isLanguageAvailable(indianEnglish) == TextToSpeech.LANG_AVAILABLE) {
+                val avail = tts?.isLanguageAvailable(indianEnglish)
+                if (avail == TextToSpeech.LANG_AVAILABLE || avail == TextToSpeech.LANG_COUNTRY_AVAILABLE) {
                     indianEnglish
                 } else {
                     Locale.forLanguageTag("hi-IN")
@@ -551,8 +608,61 @@ class TextToSpeechService(
             "french", "fr" -> Locale.FRENCH
             "german", "de" -> Locale.GERMAN
             "japanese", "ja" -> Locale.JAPANESE
-            else -> Locale.US
+            else -> {
+                // Default English: prefer Indian English for authentic Indian companion cadence if available
+                val indianEnglish = Locale.forLanguageTag("en-IN")
+                if (tts?.isLanguageAvailable(indianEnglish) == TextToSpeech.LANG_AVAILABLE) {
+                    indianEnglish
+                } else {
+                    Locale.US
+                }
+            }
         }
+    }
+
+    private fun requestAudioFocus() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val playbackAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(playbackAttributes)
+                    .setOnAudioFocusChangeListener { focusChange ->
+                        if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                            focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                            stop()
+                        }
+                    }
+                    .build()
+                audioFocusRequest?.let { audioManager?.requestAudioFocus(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager?.requestAudioFocus(
+                    { focusChange ->
+                        if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                            focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                            stop()
+                        }
+                    },
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun abandonAudioFocus() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager?.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {}
     }
 
     fun stop() {
@@ -562,6 +672,7 @@ class TextToSpeechService(
                 tts?.stop()
             } catch (_: Exception) {}
             _deviceIsSpeaking.value = false
+            abandonAudioFocus()
             utteranceCallbacks.values.forEach { it.watchdog?.let { w -> mainHandler.removeCallbacks(w) } }
             utteranceCallbacks.clear()
         }
@@ -569,8 +680,6 @@ class TextToSpeechService(
 
     fun shutdown() {
         try {
-            initTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-            initTimeoutRunnable = null
             stop()
             neuralProvider.shutdown()
             tts?.shutdown()

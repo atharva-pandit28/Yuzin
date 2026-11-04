@@ -6,6 +6,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,20 +39,21 @@ fun PrivacyScreen(
     val userProfile by viewModel.userProfile.collectAsState()
     val memories by viewModel.memories.collectAsState()
     val scrollState = rememberScrollState()
+    val colors = LocalYuzinColors.current
 
     var showPurgeConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
-        containerColor = YuzinVoid,
+        containerColor = colors.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = YuzinVoid),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
                 title = {
-                    Text("Privacy & Storage", color = YuzinTextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text("Settings & Privacy", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = YuzinTextPrimary)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
                     }
                 }
             )
@@ -62,28 +64,80 @@ fun PrivacyScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            // Local-First Guarantee
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = YuzinSurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, YuzinCyanPrimary.copy(alpha = 0.5f))
+            // Theme Mode Selection
+            Text("Interface Appearance", color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text("Select between clean bright surfaces or deep charcoal aesthetic.", color = colors.textSecondary, fontSize = 12.sp)
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val themes = listOf(
+                        "SYSTEM" to "System Auto",
+                        "DARK" to "Deep Charcoal",
+                        "LIGHT" to "Clean Light"
+                    )
+                    themes.forEach { (mode, label) ->
+                        val isSelected = userProfile.themeMode.equals(mode, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) colors.primary else colors.surfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { viewModel.setThemeMode(mode) }
+                                .testTag("theme_btn_$mode"),
+                            border = androidx.compose.foundation.BorderStroke(
+                                0.5.dp,
+                                if (isSelected) colors.primary else colors.outline
+                            )
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.textSecondary,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Local-First Guarantee
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    Icon(Icons.Default.Security, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(24.dp))
+                    Icon(Icons.Default.Security, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text("100% Local-First Architecture", color = YuzinCyanPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("100% Local-First Architecture", color = colors.primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "Your conversations, evolving memories, and personality preferences are stored solely on your device inside a local Room SQLite database.",
-                            color = YuzinTextSecondary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
+                            "Conversations, learned memories, notes, and personality preferences are stored solely on your device in a local Room SQLite database.",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
                         )
                     }
                 }
@@ -91,31 +145,8 @@ fun PrivacyScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            SectionHeader("What is Sent to AI")
-            PrivacyItem(
-                icon = Icons.AutoMirrored.Filled.Send,
-                title = "Active Conversation Context",
-                description = "When you send a message, your current question, recent messages in this session, and your relevant learned memories are sent to Google Gemini to formulate Yuzin's response."
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            SectionHeader("What is NEVER Sent or Stored")
-            PrivacyItem(
-                icon = Icons.Default.MicNone,
-                title = "Raw Audio Recordings",
-                description = "Speech recognition runs locally via Android speech APIs. Raw microphone audio is never saved to disk or uploaded to any server."
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            PrivacyItem(
-                icon = Icons.Default.CloudOff,
-                title = "No Cloud Tracking",
-                description = "Your chat history is never indexed for advertising, and no personal telemetry is sold."
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            SectionHeader("Data Management")
+            Text("Data Management", color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Export Memories
             OutlinedButton(
@@ -125,100 +156,66 @@ fun PrivacyScreen(
                     }
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("Yuzin Memories Export", formatted))
-                    Toast.makeText(context, "Exported ${memories.size} memories to clipboard!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Exported ${memories.size} memories to clipboard", Toast.LENGTH_SHORT).show()
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("export_data_btn"),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = YuzinCyanPrimary),
+                modifier = Modifier.fillMaxWidth().testTag("export_data_btn"),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary),
                 border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(
-                    brush = androidx.compose.ui.graphics.SolidColor(YuzinCyanPrimary.copy(alpha = 0.5f))
+                    brush = androidx.compose.ui.graphics.SolidColor(colors.primary.copy(alpha = 0.5f))
                 )
             ) {
-                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Export All Memories to Clipboard")
+                Text("Export All Learned Memories", fontSize = 13.sp)
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Factory Reset / Purge
+            // Clear All Data
             Button(
                 onClick = { showPurgeConfirm = true },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("purge_all_data_btn"),
-                colors = ButtonDefaults.buttonColors(containerColor = YuzinError.copy(alpha = 0.85f))
+                modifier = Modifier.fillMaxWidth().testTag("purge_data_btn"),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = StateError.copy(alpha = 0.85f), contentColor = Color.White)
             ) {
-                Icon(Icons.Default.DeleteForever, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Purge All Data & Reset Yuzin", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Clear All Data & Memories", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
         }
-    }
 
-    if (showPurgeConfirm) {
-        AlertDialog(
-            onDismissRequest = { showPurgeConfirm = false },
-            containerColor = YuzinSurface,
-            title = { Text("Purge All Data?", color = YuzinTextPrimary) },
-            text = { Text("This will permanently erase all conversations, all saved memories, and your personality configuration. You will be taken back to the first-run meet-and-greet.", color = YuzinTextSecondary) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.clearAllData()
-                        showPurgeConfirm = false
-                        onBack()
+        // Purge confirmation dialog
+        if (showPurgeConfirm) {
+            AlertDialog(
+                onDismissRequest = { showPurgeConfirm = false },
+                title = { Text("Erase All Data?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "This will permanently delete all chat history, learned memories, notes, tasks, and scheduled reminders from your device. This action cannot be undone.",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.clearAllData()
+                            showPurgeConfirm = false
+                            Toast.makeText(context, "All data permanently cleared", Toast.LENGTH_SHORT).show()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = StateError)
+                    ) {
+                        Text("Erase Everything", color = Color.White)
                     }
-                ) {
-                    Text("Purge Everything", color = YuzinError, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPurgeConfirm = false }) {
-                    Text("Cancel", color = YuzinTextPrimary)
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun SectionHeader(title: String) {
-    Text(
-        text = title,
-        color = YuzinCyanPrimary,
-        fontSize = 14.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.8.sp,
-        modifier = Modifier.padding(bottom = 8.dp)
-    )
-}
-
-@Composable
-private fun PrivacyItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    description: String
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = YuzinSurface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, YuzinSurfaceBorder)
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            Icon(icon, contentDescription = null, tint = YuzinVioletGlow, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(title, color = YuzinTextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(description, color = YuzinTextSecondary, fontSize = 12.sp, lineHeight = 17.sp)
-            }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showPurgeConfirm = false }) {
+                        Text("Cancel", color = colors.textMuted)
+                    }
+                },
+                containerColor = colors.surface
+            )
         }
     }
 }

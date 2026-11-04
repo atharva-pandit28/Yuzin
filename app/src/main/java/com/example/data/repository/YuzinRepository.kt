@@ -17,6 +17,7 @@ class YuzinRepository(private val database: AppDatabase) {
     private val noteDao = database.noteDao()
     private val taskDao = database.taskDao()
     private val actionHistoryDao = database.actionHistoryDao()
+    private val reminderDao = database.reminderDao()
 
     val userProfile: Flow<UserProfile?> = profileDao.getUserProfile()
     val allMemories: Flow<List<MemoryItem>> = memoryDao.getAllMemories()
@@ -24,6 +25,8 @@ class YuzinRepository(private val database: AppDatabase) {
     val allNotes: Flow<List<com.example.data.model.UserNote>> = noteDao.getAllNotes()
     val allTasks: Flow<List<com.example.data.model.UserTask>> = taskDao.getAllTasks()
     val allActionHistory: Flow<List<com.example.data.model.ActionHistoryItem>> = actionHistoryDao.getAllHistory()
+    val allReminders: Flow<List<com.example.data.model.ScheduledReminder>> = reminderDao.getAllReminders()
+    val activeReminders: Flow<List<com.example.data.model.ScheduledReminder>> = reminderDao.getActiveReminders()
 
     fun getMessagesForSession(sessionId: String): Flow<List<ConversationMessage>> {
         return conversationDao.getMessagesForSession(sessionId)
@@ -155,6 +158,10 @@ class YuzinRepository(private val database: AppDatabase) {
             conversationDao.clearAllMessages()
             conversationDao.clearAllSessions()
             memoryDao.clearAllMemories()
+            noteDao.clearAllNotes()
+            taskDao.clearAllTasks()
+            actionHistoryDao.clearAllHistory()
+            reminderDao.clearAllReminders()
             profileDao.insertOrUpdateProfile(UserProfile(isOnboardingCompleted = false))
         }
     }
@@ -252,6 +259,87 @@ class YuzinRepository(private val database: AppDatabase) {
     suspend fun clearActionHistory() {
         withContext(Dispatchers.IO) {
             actionHistoryDao.clearAllHistory()
+        }
+    }
+
+    // Phase 6: Scheduled Reminders & Proactive Data Access
+    suspend fun addReminder(
+        title: String,
+        dueTimeEpochMillis: Long,
+        description: String = "",
+        recurrenceRule: String = "NONE",
+        category: String = "GENERAL"
+    ): Long {
+        return withContext(Dispatchers.IO) {
+            // Check for duplicate reminder
+            val duplicate = reminderDao.findDuplicate(title, dueTimeEpochMillis)
+            if (duplicate != null) {
+                return@withContext duplicate.id
+            }
+            reminderDao.insertReminder(
+                com.example.data.model.ScheduledReminder(
+                    title = title,
+                    dueTimeEpochMillis = dueTimeEpochMillis,
+                    description = description,
+                    recurrenceRule = recurrenceRule,
+                    category = category
+                )
+            )
+        }
+    }
+
+    suspend fun updateReminder(reminder: com.example.data.model.ScheduledReminder) {
+        withContext(Dispatchers.IO) {
+            reminderDao.updateReminder(reminder)
+        }
+    }
+
+    suspend fun markReminderCompleted(id: Long) {
+        withContext(Dispatchers.IO) {
+            reminderDao.markCompleted(id)
+        }
+    }
+
+    suspend fun snoozeReminder(id: Long, snoozeMinutes: Int = 15) {
+        withContext(Dispatchers.IO) {
+            val snoozeUntil = System.currentTimeMillis() + (snoozeMinutes * 60 * 1000L)
+            reminderDao.snoozeReminder(id, snoozeUntil)
+        }
+    }
+
+    suspend fun markReminderDelivered(id: Long, time: Long = System.currentTimeMillis()) {
+        withContext(Dispatchers.IO) {
+            reminderDao.markDelivered(id, time)
+        }
+    }
+
+    suspend fun deleteReminder(id: Long) {
+        withContext(Dispatchers.IO) {
+            reminderDao.deleteReminderById(id)
+        }
+    }
+
+    suspend fun clearAllReminders() {
+        withContext(Dispatchers.IO) {
+            reminderDao.clearAllReminders()
+        }
+    }
+
+    suspend fun getAllRemindersSync(): List<com.example.data.model.ScheduledReminder> {
+        return withContext(Dispatchers.IO) {
+            reminderDao.getAllRemindersSync()
+        }
+    }
+
+    suspend fun getActiveRemindersSync(): List<com.example.data.model.ScheduledReminder> {
+        return withContext(Dispatchers.IO) {
+            reminderDao.getActiveRemindersSync()
+        }
+    }
+
+    suspend fun getReminderById(id: Long): com.example.data.model.ScheduledReminder? {
+        return withContext(Dispatchers.IO) {
+            reminderDao.getReminderById(id)
         }
     }
 }

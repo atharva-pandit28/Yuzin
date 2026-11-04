@@ -1,0 +1,47 @@
+package com.example.data.local
+
+import androidx.room.*
+import com.example.data.model.ScheduledReminder
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ReminderDao {
+    @Query("SELECT * FROM scheduled_reminders ORDER BY isCompleted ASC, dueTimeEpochMillis ASC")
+    fun getAllReminders(): Flow<List<ScheduledReminder>>
+
+    @Query("SELECT * FROM scheduled_reminders ORDER BY isCompleted ASC, dueTimeEpochMillis ASC")
+    suspend fun getAllRemindersSync(): List<ScheduledReminder>
+
+    @Query("SELECT * FROM scheduled_reminders WHERE isCompleted = 0 AND status != 'CANCELLED' ORDER BY dueTimeEpochMillis ASC")
+    fun getActiveReminders(): Flow<List<ScheduledReminder>>
+
+    @Query("SELECT * FROM scheduled_reminders WHERE isCompleted = 0 AND status != 'CANCELLED' ORDER BY dueTimeEpochMillis ASC")
+    suspend fun getActiveRemindersSync(): List<ScheduledReminder>
+
+    @Query("SELECT * FROM scheduled_reminders WHERE id = :id LIMIT 1")
+    suspend fun getReminderById(id: Long): ScheduledReminder?
+
+    @Query("SELECT * FROM scheduled_reminders WHERE title = :title AND isCompleted = 0 AND ABS(dueTimeEpochMillis - :dueTime) < 60000 LIMIT 1")
+    suspend fun findDuplicate(title: String, dueTime: Long): ScheduledReminder?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReminder(reminder: ScheduledReminder): Long
+
+    @Update
+    suspend fun updateReminder(reminder: ScheduledReminder)
+
+    @Query("UPDATE scheduled_reminders SET isCompleted = 1, status = 'COMPLETED' WHERE id = :id")
+    suspend fun markCompleted(id: Long)
+
+    @Query("UPDATE scheduled_reminders SET isSnoozed = 1, snoozeCount = snoozeCount + 1, snoozeUntilEpochMillis = :snoozeUntil, status = 'SNOOZED' WHERE id = :id")
+    suspend fun snoozeReminder(id: Long, snoozeUntil: Long)
+
+    @Query("UPDATE scheduled_reminders SET deliveredAt = :time, status = 'DELIVERED' WHERE id = :id")
+    suspend fun markDelivered(id: Long, time: Long)
+
+    @Query("DELETE FROM scheduled_reminders WHERE id = :id")
+    suspend fun deleteReminderById(id: Long)
+
+    @Query("DELETE FROM scheduled_reminders")
+    suspend fun clearAllReminders()
+}

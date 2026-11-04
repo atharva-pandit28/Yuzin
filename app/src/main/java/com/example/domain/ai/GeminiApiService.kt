@@ -28,6 +28,7 @@ class GeminiApiService {
     companion object {
         private const val TAG = "GeminiApiService"
         const val DEFAULT_MODEL = "gemini-3.8-flash"
+        const val FALLBACK_MODEL = "gemini-2.5-flash"
     }
 
     /**
@@ -51,7 +52,8 @@ class GeminiApiService {
     }
 
     /**
-     * Generates content using Firebase AI Logic and the official Gemini 3.8 Flash model.
+     * Generates content using Firebase AI Logic and the official Gemini 3.8 Flash model
+     * (falling back gracefully to Gemini 2.5 Flash if needed).
      * When enableSearch is true, attaches Tool.googleSearch() for live search grounding.
      */
     suspend fun generateContent(
@@ -61,50 +63,71 @@ class GeminiApiService {
         enableSearch: Boolean = false
     ): Result<GeminiOutput> {
         return withContext(Dispatchers.IO) {
-            try {
-                if (!isConfigured()) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Firebase AI Logic is not initialized on this device")
-                    )
-                }
-
-                // GenerativeModel with optional live Google Search Grounding tool
-                val model = Firebase.ai.generativeModel(
-                    modelName = DEFAULT_MODEL,
-                    systemInstruction = if (systemInstruction.isNotBlank()) {
-                        content { text(systemInstruction) }
-                    } else null,
-                    generationConfig = generationConfig {
-                        temperature = if (enableSearch) 0.3f else 0.8f
-                        topP = 0.95f
-                    },
-                    tools = if (enableSearch) listOf(Tool.googleSearch()) else null
+            if (!isConfigured()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Firebase AI Logic is not initialized on this device")
                 )
-
-                val contents = mutableListOf<Content>()
-                // Append recent conversation history
-                conversationHistory.takeLast(10).forEach { (sender, text) ->
-                    val role = if (sender == "user") "user" else "model"
-                    contents.add(content(role) { text(text) })
-                }
-                // Append current user message
-                contents.add(content("user") { text(userMessage) })
-
-                // Coroutine timeout window: 60 seconds
-                val response: GenerateContentResponse = withTimeout(60_000L) {
-                    model.generateContent(contents)
-                }
-
-                val parsedOutput = parseGenerateContentResponse(response)
-                if (parsedOutput != null && parsedOutput.text.isNotBlank()) {
-                    Result.success(parsedOutput)
-                } else {
-                    Result.failure(Exception("Model returned an empty response"))
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Firebase AI generation failed", e)
-                Result.failure(e)
             }
+
+            val contents = mutableListOf<Content>()
+            // Append recent conversation history
+            conversationHistory.takeLast(10).forEach { (sender, text) ->
+                val role = if (sender == "user") "user" else "model"
+                contents.add(content(role) { text(text) })
+            }
+            // Append current user message
+            contents.add(content("user") { text(userMessage) })
+
+            // 1. Try Primary Model: gemini-3.8-flash
+            val primaryResult = invokeModelWithTimeout(DEFAULT_MODEL, systemInstruction, enableSearch, contents)
+            if (primaryResult.isSuccess) {
+                return@withContext primaryResult
+            }
+
+            Log.w(TAG, "Primary model ($DEFAULT_MODEL) failed: ${primaryResult.exceptionOrNull()?.message}. Retrying with $FALLBACK_MODEL...")
+
+            // 2. Try Fallback Model: gemini-2.5-flash
+            val fallbackResult = invokeModelWithTimeout(FALLBACK_MODEL, systemInstruction, enableSearch, contents)
+            if (fallbackResult.isSuccess) {
+                return@withContext fallbackResult
+            }
+
+            Log.e(TAG, "Firebase AI generation failed on both models", fallbackResult.exceptionOrNull())
+            fallbackResult
+        }
+    }
+
+    private suspend fun invokeModelWithTimeout(
+        modelName: String,
+        systemInstruction: String,
+        enableSearch: Boolean,
+        contents: List<Content>
+    ): Result<GeminiOutput> {
+        return try {
+            val model = Firebase.ai.generativeModel(
+                modelName = modelName,
+                systemInstruction = if (systemInstruction.isNotBlank()) {
+                    content { text(systemInstruction) }
+                } else null,
+                generationConfig = generationConfig {
+                    temperature = if (enableSearch) 0.3f else 0.8f
+                    topP = 0.95f
+                },
+                tools = if (enableSearch) listOf(Tool.googleSearch()) else null
+            )
+
+            val response: GenerateContentResponse = withTimeout(60_000L) {
+                model.generateContent(contents)
+            }
+
+            val parsedOutput = parseGenerateContentResponse(response)
+            if (parsedOutput != null && parsedOutput.text.isNotBlank()) {
+                Result.success(parsedOutput)
+            } else {
+                Result.failure(Exception("Model $modelName returned an empty response"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

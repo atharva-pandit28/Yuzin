@@ -44,7 +44,31 @@ data class UserProfile(
     val inferredLongMessageCount: Int = 0,
     val inferredHindiCount: Int = 0,
     val inferredEnglishCount: Int = 0,
-    val researchMode: String = "AUTO" // "AUTO", "ALWAYS", "OFF"
+    val researchMode: String = "AUTO", // "AUTO", "ALWAYS", "OFF"
+
+    // Phase 6: Proactive Companion & Automation (Strictly Opt-in)
+    val proactiveEnabled: Boolean = false,
+    val checkInsEnabled: Boolean = false,
+    val checkInFrequency: String = "ONCE_DAILY", // "OFF", "ONCE_DAILY", "TWICE_DAILY"
+    val checkInTimeHour: Int = 14,
+    val checkInTimeMinute: Int = 0,
+    val dailySummaryEnabled: Boolean = false,
+    val morningSummaryHour: Int = 8,
+    val morningSummaryMinute: Int = 0,
+    val eveningSummaryHour: Int = 20,
+    val eveningSummaryMinute: Int = 0,
+    val dailySummaryPreference: String = "MORNING", // "MORNING", "EVENING", "BOTH"
+    val quietHoursEnabled: Boolean = true,
+    val quietHoursStartHour: Int = 22, // 10:00 PM
+    val quietHoursStartMinute: Int = 0,
+    val quietHoursEndHour: Int = 7,   // 7:00 AM
+    val quietHoursEndMinute: Int = 0,
+    val allowUrgentDuringQuietHours: Boolean = false,
+    val globalNotificationsPaused: Boolean = false,
+    val hasRequestedNotificationPermission: Boolean = false,
+    val notificationPermissionDenied: Boolean = false,
+    val conversationGear: String = "ADAPTIVE", // "FRIEND", "ASSISTANT", "DEBATE", "ADAPTIVE"
+    val themeMode: String = "SYSTEM"           // "SYSTEM", "DARK", "LIGHT"
 ) {
     fun toPersonalityProfile(): PersonalityProfile {
         return PersonalityProfile(

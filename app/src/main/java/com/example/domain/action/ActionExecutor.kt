@@ -23,8 +23,11 @@ object ActionExecutor {
     // Common app packages cache for instant native launch
     private val COMMON_PACKAGES = mapOf(
         "spotify" to "com.spotify.music",
+        "स्पॉटिफ़ाई" to "com.spotify.music",
         "youtube" to "com.google.android.youtube",
+        "यूट्यूब" to "com.google.android.youtube",
         "whatsapp" to "com.whatsapp",
+        "व्हाट्सएप" to "com.whatsapp",
         "chrome" to "com.android.chrome",
         "maps" to "com.google.android.apps.maps",
         "google maps" to "com.google.android.apps.maps",
@@ -34,8 +37,10 @@ object ActionExecutor {
         "x" to "com.twitter.android",
         "telegram" to "org.telegram.messenger",
         "calculator" to "com.google.android.calculator",
+        "कैलकुलेटर" to "com.google.android.calculator",
         "clock" to "com.google.android.deskclock",
         "camera" to "com.android.camera2",
+        "कैमरा" to "com.android.camera2",
         "settings" to "com.android.settings",
         "photos" to "com.google.android.apps.photos",
         "gallery" to "com.google.android.apps.photos"
@@ -372,11 +377,24 @@ object ActionExecutor {
     ): ExecutionResult {
         val title = request.parameters["title"].orEmpty()
         val timePart = request.parameters["time"] ?: ""
+        val dueTime = request.parameters["dueTime"]?.toLongOrNull() ?: (System.currentTimeMillis() + 3600000L)
 
-        // Save as task
+        // 1. Add ScheduledReminder to Room persistent database
+        val reminderId = repository.addReminder(
+            title = title,
+            dueTimeEpochMillis = dueTime
+        )
+
+        // 2. Schedule native AlarmManager alarm
+        val reminder = repository.getReminderById(reminderId)
+        if (reminder != null) {
+            com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(context, reminder)
+        }
+
+        // 3. Keep in Task checklist for unified visibility
         repository.addTask("Reminder: $title ${if (timePart.isNotBlank()) "($timePart)" else ""}".trim())
 
-        // Also attempt to set alarm if time is numeric
+        // 4. Also attempt to set Android Clock alarm if time was parsed as numeric hour
         val hourMatch = Regex("""(\d{1,2})(?::(\d{2}))?\s*(am|pm)?""", RegexOption.IGNORE_CASE).find(timePart)
         if (hourMatch != null) {
             val h = hourMatch.groupValues[1].toIntOrNull() ?: 9
@@ -398,9 +416,10 @@ object ActionExecutor {
             }
         }
 
+        val formattedDate = java.text.SimpleDateFormat("h:mm a, MMM d", java.util.Locale.getDefault()).format(java.util.Date(dueTime))
         return ExecutionResult(
             isSuccess = true,
-            message = "Created reminder for \"$title\"${if (timePart.isNotBlank()) " at $timePart" else ""}."
+            message = "Created reminder for \"$title\" scheduled for $formattedDate."
         )
     }
 }

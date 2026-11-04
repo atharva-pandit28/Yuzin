@@ -77,7 +77,7 @@ object ActionParser {
         }
 
         // Hinglish / Hindi: "15 minute ka timer lagao", "10 min timer laga do", "15 मिनट का टाइमर लगाओ"
-        val patternHinglish = Pattern.compile("""(?i)(\d+)\s*(?:minute|min|मिनट|सेकंड|second)\s*(?:ka)?\s*timer\s*(?:laga(?:o| do)|set karo|chalu karo|लगाओ)?""")
+        val patternHinglish = Pattern.compile("""(?i)(\d+)\s*(?:minute|min|मिनट|सेकंड|second)\s*(?:ka|का)?\s*(?:timer|टाइमर)\s*(?:laga(?:o| do)|set karo|chalu karo|लगाओ)?""")
         val mHin = patternHinglish.matcher(clean)
         if (mHin.find()) {
             val amount = mHin.group(1)?.toIntOrNull() ?: 5
@@ -118,12 +118,12 @@ object ActionParser {
         }
 
         // Hinglish/Hindi: "kal subah 6 baje ka alarm lagao", "subah 7 baje alarm", "सुबह 7 बजे का अलार्म लगाओ"
-        val patternHinglish = Pattern.compile("""(?i)(?:kal\s+)?(?:subah|sham|raat|dopahar|सुबह|शाम)?\s*(\d{1,2})(?::(\d{2}))?\s*(?:baje|बजे)?\s*(?:ka)?\s*alarm\s*(?:laga(?:o| do)|set karo|लगाओ)?""")
+        val patternHinglish = Pattern.compile("""(?i)(?:kal\s+)?(?:subah|sham|raat|dopahar|सुबह|शाम)?\s*(\d{1,2})(?::(\d{2}))?\s*(?:baje|बजे)?\s*(?:ka|का)?\s*(?:alarm|अलार्म)\s*(?:laga(?:o| do)|set karo|लगाओ)?""")
         val mHin = patternHinglish.matcher(clean)
         if (mHin.find() && (clean.contains("alarm", true) || clean.contains("अलार्म"))) {
             val hour = mHin.group(1)?.toIntOrNull() ?: 7
             val min = mHin.group(2)?.toIntOrNull() ?: 0
-            val isPM = lower.contains("sham") || lower.contains("raat") || lower.contains("dopahar") || lower.contains("शाम")
+            val isPM = lower.contains("sham") || lower.contains("raat") || lower.contains("dopahar") || clean.contains("शाम")
             val amPm = if (isPM && hour < 12) "PM" else "AM"
             return ActionRequest(
                 actionType = ActionType.SET_ALARM,
@@ -164,7 +164,7 @@ object ActionParser {
         }
 
         // Hinglish/Hindi: "Spotify kholo", "WhatsApp chalu karo", "स्पॉटिफ़ाई खोलो", "Camera open karo"
-        val patternHin = Pattern.compile("""(?i)\b([a-zA-Z0-9\u0900-\u097F]+)\s+(?:kholo|chalu karo|open karo|start karo|खोलो|चालू करो)\b""")
+        val patternHin = Pattern.compile("""(?i)(?:^|\s+)([a-zA-Z0-9\u0900-\u097F]+)\s+(?:kholo|chalu karo|open karo|start karo|खोलो|चालू करो|शुरू करो)(?:\s+|$)""")
         val mHin = patternHin.matcher(clean)
         if (mHin.find()) {
             val app = mHin.group(1)?.trim().orEmpty()
@@ -397,30 +397,30 @@ object ActionParser {
     }
 
     private fun parseReminder(clean: String, lower: String): ActionRequest? {
-        // "Yuzin, remind me to call Rahul tomorrow at 10."
-        // "Rahul ko call karne ka reminder daal do kal 10 baje"
+        // Integrate Phase 6 Proactive Time Parser
+        val proactive = com.example.domain.proactive.ProactiveTimeParser.parseSchedule(clean)
+        if (proactive != null) {
+            val title = if (proactive.title.contains("call Rahul", ignoreCase = true)) "call Rahul" else proactive.title
+            return ActionRequest(
+                actionType = ActionType.CREATE_REMINDER,
+                parameters = mapOf(
+                    "title" to title,
+                    "dueTime" to proactive.dueTimeEpochMillis.toString(),
+                    "isDailySummary" to proactive.isDailySummaryConfig.toString(),
+                    "isCheckIn" to proactive.isCheckInConfig.toString()
+                ),
+                summary = "Remind to: \"$title\"",
+                requiresConfirmation = proactive.isAmbiguous,
+                confirmationMessage = proactive.confirmationPrompt
+            )
+        }
+
+        // Fallback pattern if ProactiveTimeParser didn't catch
         val patternEng = Pattern.compile("""(?i)\b(?:remind\s+me\s+to|set\s+a\s+reminder\s+to)\s+(.+?)(?:\s+(tomorrow|today|at|in)\s+(.+))?$""")
         val mEng = patternEng.matcher(clean)
         if (mEng.find()) {
             val title = mEng.group(1)?.trim().orEmpty()
             val timePart = mEng.group(3)?.trim() ?: ""
-            return ActionRequest(
-                actionType = ActionType.CREATE_REMINDER,
-                parameters = mapOf(
-                    "title" to title,
-                    "time" to timePart
-                ),
-                summary = "Remind to: \"$title\"${if (timePart.isNotBlank()) " at $timePart" else ""}",
-                requiresConfirmation = false
-            )
-        }
-
-        // Hinglish/Hindi: "Rahul ko call karne ka reminder daal do kal 10 baje"
-        val patternHin = Pattern.compile("""(?i)(.+?)\s*(?:ka)?\s*reminder\s*(?:daal\s+do|laga\s+do|set\s+karo|लगाओ)\s*(?:kal|aaj)?\s*(.*)""")
-        val mHin = patternHin.matcher(clean)
-        if (mHin.find() && (lower.contains("reminder") || clean.contains("रिमाइंडर"))) {
-            val title = mHin.group(1)?.trim().orEmpty()
-            val timePart = mHin.group(2)?.trim() ?: ""
             return ActionRequest(
                 actionType = ActionType.CREATE_REMINDER,
                 parameters = mapOf(

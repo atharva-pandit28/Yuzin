@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -32,6 +33,7 @@ import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PersonalityScreen
 import com.example.ui.screens.PrivacyScreen
 import com.example.ui.screens.VoiceLanguageScreen
+import com.example.ui.theme.LocalYuzinColors
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.YuzinCyanPrimary
 import com.example.ui.theme.YuzinSurface
@@ -60,11 +62,31 @@ class MainActivity : ComponentActivity() {
         // Configure App Check with launch intent before any UI or Firebase operations
         configureAppCheck(this, intent)
         enableEdgeToEdge()
+        handleWakeIntent(intent)
         setContent {
-            MyApplicationTheme {
+            val userProfile by viewModel.userProfile.collectAsState()
+            MyApplicationTheme(themeMode = userProfile.themeMode) {
                 YuzinApp(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleWakeIntent(intent)
+    }
+
+    private fun handleWakeIntent(intent: android.content.Intent?) {
+        val startListening = intent?.getBooleanExtra(com.example.domain.wake.WakePhraseService.EXTRA_START_LISTENING, false) ?: false
+        val trailing = intent?.getStringExtra(com.example.domain.wake.WakePhraseService.EXTRA_TRAILING_COMMAND).orEmpty()
+        if (startListening) {
+            viewModel.handleWakeActivation(trailing)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        viewModel.stopVoiceInput()
     }
 }
 
@@ -93,10 +115,11 @@ fun YuzinApp(viewModel: YuzinViewModel) {
             bottomBar = {
                 // Show bottom navigation on primary screens
                 if (currentTab != ScreenTab.HISTORY) {
+                    val colors = LocalYuzinColors.current
                     NavigationBar(
-                        containerColor = YuzinSurface,
+                        containerColor = colors.surface,
                         windowInsets = WindowInsets.navigationBars,
-                        tonalElevation = 8.dp
+                        tonalElevation = 6.dp
                     ) {
                         NavigationBarItem(
                             selected = currentTab == ScreenTab.CHAT,
@@ -107,20 +130,20 @@ fun YuzinApp(viewModel: YuzinViewModel) {
                             modifier = Modifier.testTag("nav_chat_tab")
                         )
                         NavigationBarItem(
+                            selected = currentTab == ScreenTab.ACTIONS,
+                            onClick = { currentTab = ScreenTab.ACTIONS },
+                            icon = { Icon(Icons.Default.Bolt, contentDescription = "Tools") },
+                            label = { Text("Tools", fontSize = 11.sp) },
+                            colors = navigationItemColors(),
+                            modifier = Modifier.testTag("nav_tools_tab")
+                        )
+                        NavigationBarItem(
                             selected = currentTab == ScreenTab.MEMORIES,
                             onClick = { currentTab = ScreenTab.MEMORIES },
                             icon = { Icon(Icons.Default.Psychology, contentDescription = "Memories") },
                             label = { Text("Memories", fontSize = 11.sp) },
                             colors = navigationItemColors(),
                             modifier = Modifier.testTag("nav_memories_tab")
-                        )
-                        NavigationBarItem(
-                            selected = currentTab == ScreenTab.PERSONALITY,
-                            onClick = { currentTab = ScreenTab.PERSONALITY },
-                            icon = { Icon(Icons.Default.Tune, contentDescription = "Personality") },
-                            label = { Text("Personality", fontSize = 11.sp) },
-                            colors = navigationItemColors(),
-                            modifier = Modifier.testTag("nav_personality_tab")
                         )
                         NavigationBarItem(
                             selected = currentTab == ScreenTab.VOICE,
@@ -131,12 +154,12 @@ fun YuzinApp(viewModel: YuzinViewModel) {
                             modifier = Modifier.testTag("nav_voice_tab")
                         )
                         NavigationBarItem(
-                            selected = currentTab == ScreenTab.PRIVACY,
-                            onClick = { currentTab = ScreenTab.PRIVACY },
-                            icon = { Icon(Icons.Default.Security, contentDescription = "Privacy") },
-                            label = { Text("Privacy", fontSize = 11.sp) },
+                            selected = currentTab == ScreenTab.PERSONALITY,
+                            onClick = { currentTab = ScreenTab.PERSONALITY },
+                            icon = { Icon(Icons.Default.Tune, contentDescription = "Personality") },
+                            label = { Text("Personality", fontSize = 11.sp) },
                             colors = navigationItemColors(),
-                            modifier = Modifier.testTag("nav_privacy_tab")
+                            modifier = Modifier.testTag("nav_personality_tab")
                         )
                     }
                 }
@@ -156,7 +179,12 @@ fun YuzinApp(viewModel: YuzinViewModel) {
                         onNavigateToPersonality = { currentTab = ScreenTab.PERSONALITY },
                         onNavigateToVoice = { currentTab = ScreenTab.VOICE },
                         onNavigateToHistory = { currentTab = ScreenTab.HISTORY },
-                        onNavigateToPrivacy = { currentTab = ScreenTab.PRIVACY }
+                        onNavigateToPrivacy = { currentTab = ScreenTab.PRIVACY },
+                        onNavigateToActions = { currentTab = ScreenTab.ACTIONS }
+                    )
+                    ScreenTab.ACTIONS -> ActionsScreen(
+                        viewModel = viewModel,
+                        onBack = { currentTab = ScreenTab.CHAT }
                     )
                     ScreenTab.MEMORIES -> MemoriesScreen(
                         viewModel = viewModel,
@@ -186,10 +214,13 @@ fun YuzinApp(viewModel: YuzinViewModel) {
 }
 
 @Composable
-private fun navigationItemColors() = NavigationBarItemDefaults.colors(
-    selectedIconColor = YuzinCyanPrimary,
-    selectedTextColor = YuzinCyanPrimary,
-    indicatorColor = YuzinCyanPrimary.copy(alpha = 0.15f),
-    unselectedIconColor = YuzinTextMuted,
-    unselectedTextColor = YuzinTextMuted
-)
+private fun navigationItemColors(): NavigationBarItemColors {
+    val colors = LocalYuzinColors.current
+    return NavigationBarItemDefaults.colors(
+        selectedIconColor = colors.primary,
+        selectedTextColor = colors.primary,
+        indicatorColor = colors.primary.copy(alpha = 0.15f),
+        unselectedIconColor = colors.textMuted,
+        unselectedTextColor = colors.textMuted
+    )
+}
