@@ -1,5 +1,6 @@
 package com.example.domain.ai
 
+import android.content.Context
 import android.util.Log
 import com.example.domain.research.ResearchSource
 import com.google.firebase.Firebase
@@ -12,23 +13,103 @@ import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 data class GeminiOutput(
     val text: String,
     val sources: List<ResearchSource> = emptyList(),
     val searchQueries: List<String> = emptyList(),
+    val isGrounded: Boolean = false,
+    val modelUsed: String = GeminiApiService.DEFAULT_MODEL
+)
+
+data class GeminiDiagnosticResult(
+    val isSuccess: Boolean,
+    val text: String?,
+    val diagnostic: AiDiagnostic,
+    val modelUsed: String = GeminiApiService.DEFAULT_MODEL,
+    val sources: List<ResearchSource> = emptyList(),
     val isGrounded: Boolean = false
 )
 
-class GeminiApiService {
+class GeminiApiService(private val context: Context? = null) {
 
     companion object {
         private const val TAG = "GeminiApiService"
         const val DEFAULT_MODEL = "gemini-3.8-flash"
         const val FALLBACK_MODEL = "gemini-2.5-flash"
+
+        /**
+         * Safely inspects an exception or pair of exceptions from model attempts and maps to
+         * a strongly-typed, user-safe diagnostic classification.
+         */
+        fun classifyException(
+            primaryEx: Throwable?,
+            fallbackEx: Throwable? = null,
+            isConfigured: Boolean = true
+        ): AiDiagnostic {
+            if (!isConfigured) {
+                return AiDiagnostic.firebaseNotInitialized(
+                    "FirebaseApp is not initialized. Ensure app/google-services.json is present."
+                )
+            }
+
+            val ex = fallbackEx ?: primaryEx
+            val msg = ex?.message.orEmpty()
+            val causeMsg = ex?.cause?.message.orEmpty()
+            val combined = "$msg $causeMsg ${ex?.javaClass?.name}".lowercase()
+
+            return when {
+                ex is TimeoutCancellationException || combined.contains("timed out") || combined.contains("timeout") -> {
+                    AiDiagnostic.requestTimeout("AI generation exceeded the 60-second execution window: ${ex?.message ?: "Timeout"}")
+                }
+                ex is UnknownHostException || ex is ConnectException || ex is SocketTimeoutException ||
+                combined.contains("unable to resolve host") || combined.contains("network error") ||
+                combined.contains("connection refused") -> {
+                    AiDiagnostic.networkFailure("Device could not reach Firebase AI endpoints: ${ex?.message ?: "Network unreachable"}")
+                }
+                combined.contains("appcheck") || combined.contains("app check") ||
+                combined.contains("403") || combined.contains("forbidden") ||
+                combined.contains("permission_denied") || combined.contains("unauthenticated") -> {
+                    AiDiagnostic.appCheckFailure("Firebase rejected request due to App Check or permission restrictions (HTTP 403 / AppCheck token invalid).")
+                }
+                combined.contains("404") || combined.contains("not found") ||
+                combined.contains("invalidmodel") || combined.contains("model not found") -> {
+                    AiDiagnostic.modelUnavailable(
+                        model = DEFAULT_MODEL,
+                        details = "Model $DEFAULT_MODEL / $FALLBACK_MODEL not found on Firebase backend: ${ex?.message}",
+                        statusCode = 404
+                    )
+                }
+                combined.contains("429") || combined.contains("resource has been exhausted") || combined.contains("quota") -> {
+                    AiDiagnostic.modelUnavailable(
+                        model = DEFAULT_MODEL,
+                        details = "Quota or rate limits exceeded on Firebase project: ${ex?.message}",
+                        statusCode = 429
+                    )
+                }
+                combined.contains("empty") -> {
+                    AiDiagnostic.emptyResponse(DEFAULT_MODEL)
+                }
+                else -> {
+                    AiDiagnostic(
+                        code = AiDiagnosticCode.MODEL_UNAVAILABLE,
+                        summary = "AI Logic Generation Error",
+                        technicalDetails = ex?.message ?: "Unknown Firebase AI Logic exception",
+                        actionableGuidance = "Verify Firebase project status, billing, and App Check configuration.",
+                        isLiveGemini = false,
+                        modelAttempted = DEFAULT_MODEL
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -36,64 +117,174 @@ class GeminiApiService {
      * Firebase AI Logic authenticates using Firebase App Check and service credentials,
      * without embedding private API keys inside the Android application binary.
      */
-    fun isConfigured(): Boolean {
+    fun isConfigured(ctx: Context? = context): Boolean {
         return try {
-            FirebaseApp.getApps(FirebaseApp.getInstance().applicationContext).isNotEmpty()
+            if (ctx != null) {
+                FirebaseApp.getApps(ctx).isNotEmpty()
+            } else {
+                FirebaseApp.getApps(FirebaseApp.getInstance().applicationContext).isNotEmpty()
+            }
         } catch (_: Exception) {
             false
         }
     }
 
     /**
-     * Backwards-compatible check. Returns true when the secure Firebase AI service is ready.
+     * Inspects Firebase runtime setup on demand with context awareness.
      */
-    fun hasValidApiKey(): Boolean {
-        return isConfigured()
+    fun getDetailedStatus(ctx: Context? = context): AiDiagnostic {
+        if (!isConfigured(ctx)) {
+            val hasRes = if (ctx != null) {
+                val resId = ctx.resources.getIdentifier("google_app_id", "string", ctx.packageName)
+                resId != 0
+            } else false
+
+            return if (!hasRes) {
+                AiDiagnostic.firebaseNotInitialized(
+                    "google-services.json was missing or not processed during APK build. The required google_app_id resource is absent."
+                )
+            } else {
+                AiDiagnostic.firebaseNotInitialized(
+                    "FirebaseApp has not been initialized in this process."
+                )
+            }
+        }
+
+        val app = try { FirebaseApp.getInstance() } catch (_: Exception) { null }
+        val projectId = app?.options?.projectId ?: "unknown"
+
+        return AiDiagnostic(
+            code = AiDiagnosticCode.LIVE_SUCCESS,
+            summary = "Firebase Core Initialized",
+            technicalDetails = "Connected to Firebase project: $projectId (package: ${app?.options?.applicationId ?: "active"}).",
+            actionableGuidance = "Firebase core is ready for AI Logic requests.",
+            isLiveGemini = true
+        )
     }
 
     /**
-     * Generates content using Firebase AI Logic and the official Gemini 3.8 Flash model
-     * (falling back gracefully to Gemini 2.5 Flash if needed).
-     * When enableSearch is true, attaches Tool.googleSearch() for live search grounding.
+     * Backwards-compatible check. Returns true when the secure Firebase AI service is ready.
      */
-    suspend fun generateContent(
+    fun hasValidApiKey(): Boolean {
+        return isConfigured(context)
+    }
+
+    /**
+     * Generates content with diagnostics, returning both output and safe diagnostic metadata.
+     */
+    suspend fun generateContentWithDiagnostics(
+        context: Context? = this.context,
         systemInstruction: String,
-        conversationHistory: List<Pair<String, String>>, // sender ("user" or "model"), text
+        conversationHistory: List<Pair<String, String>>,
         userMessage: String,
         enableSearch: Boolean = false
-    ): Result<GeminiOutput> {
+    ): GeminiDiagnosticResult {
         return withContext(Dispatchers.IO) {
-            if (!isConfigured()) {
-                return@withContext Result.failure(
-                    IllegalStateException("Firebase AI Logic is not initialized on this device")
+            if (!isConfigured(context)) {
+                val diag = classifyException(null, null, isConfigured = false)
+                return@withContext GeminiDiagnosticResult(
+                    isSuccess = false,
+                    text = null,
+                    diagnostic = diag,
+                    modelUsed = DEFAULT_MODEL
                 )
             }
 
             val contents = mutableListOf<Content>()
-            // Append recent conversation history
             conversationHistory.takeLast(10).forEach { (sender, text) ->
                 val role = if (sender == "user") "user" else "model"
                 contents.add(content(role) { text(text) })
             }
-            // Append current user message
             contents.add(content("user") { text(userMessage) })
 
             // 1. Try Primary Model: gemini-3.8-flash
             val primaryResult = invokeModelWithTimeout(DEFAULT_MODEL, systemInstruction, enableSearch, contents)
             if (primaryResult.isSuccess) {
-                return@withContext primaryResult
+                val out = primaryResult.getOrNull()
+                if (out != null && out.text.isNotBlank()) {
+                    return@withContext GeminiDiagnosticResult(
+                        isSuccess = true,
+                        text = out.text,
+                        diagnostic = AiDiagnostic.liveSuccess(DEFAULT_MODEL),
+                        modelUsed = DEFAULT_MODEL,
+                        sources = out.sources,
+                        isGrounded = out.isGrounded
+                    )
+                }
             }
 
-            Log.w(TAG, "Primary model ($DEFAULT_MODEL) failed: ${primaryResult.exceptionOrNull()?.message}. Retrying with $FALLBACK_MODEL...")
+            val primaryEx = primaryResult.exceptionOrNull()
+            Log.w(TAG, "Primary model ($DEFAULT_MODEL) failed: ${primaryEx?.message}. Retrying with $FALLBACK_MODEL...")
 
             // 2. Try Fallback Model: gemini-2.5-flash
             val fallbackResult = invokeModelWithTimeout(FALLBACK_MODEL, systemInstruction, enableSearch, contents)
             if (fallbackResult.isSuccess) {
-                return@withContext fallbackResult
+                val out = fallbackResult.getOrNull()
+                if (out != null && out.text.isNotBlank()) {
+                    return@withContext GeminiDiagnosticResult(
+                        isSuccess = true,
+                        text = out.text,
+                        diagnostic = AiDiagnostic.liveSuccess(FALLBACK_MODEL),
+                        modelUsed = FALLBACK_MODEL,
+                        sources = out.sources,
+                        isGrounded = out.isGrounded
+                    )
+                }
             }
 
-            Log.e(TAG, "Firebase AI generation failed on both models", fallbackResult.exceptionOrNull())
-            fallbackResult
+            val fallbackEx = fallbackResult.exceptionOrNull()
+            Log.e(TAG, "Firebase AI generation failed on both models ($DEFAULT_MODEL, $FALLBACK_MODEL)", fallbackEx ?: primaryEx)
+
+            val diag = classifyException(primaryEx, fallbackEx, isConfigured = true)
+            GeminiDiagnosticResult(
+                isSuccess = false,
+                text = null,
+                diagnostic = diag,
+                modelUsed = DEFAULT_MODEL
+            )
+        }
+    }
+
+    suspend fun generateContentWithDiagnostics(
+        systemInstruction: String,
+        conversationHistory: List<Pair<String, String>>,
+        userMessage: String,
+        enableSearch: Boolean = false
+    ): GeminiDiagnosticResult = generateContentWithDiagnostics(
+        context = this.context,
+        systemInstruction = systemInstruction,
+        conversationHistory = conversationHistory,
+        userMessage = userMessage,
+        enableSearch = enableSearch
+    )
+
+    /**
+     * Standard generateContent returning a Result.
+     */
+    suspend fun generateContent(
+        systemInstruction: String,
+        conversationHistory: List<Pair<String, String>>,
+        userMessage: String,
+        enableSearch: Boolean = false
+    ): Result<GeminiOutput> {
+        val result = generateContentWithDiagnostics(
+            context = this.context,
+            systemInstruction = systemInstruction,
+            conversationHistory = conversationHistory,
+            userMessage = userMessage,
+            enableSearch = enableSearch
+        )
+        return if (result.isSuccess && !result.text.isNullOrBlank()) {
+            Result.success(
+                GeminiOutput(
+                    text = result.text,
+                    sources = result.sources,
+                    isGrounded = result.isGrounded,
+                    modelUsed = result.modelUsed
+                )
+            )
+        } else {
+            Result.failure(Exception("${result.diagnostic.summary}: ${result.diagnostic.technicalDetails}"))
         }
     }
 
@@ -120,7 +311,7 @@ class GeminiApiService {
                 model.generateContent(contents)
             }
 
-            val parsedOutput = parseGenerateContentResponse(response)
+            val parsedOutput = parseGenerateContentResponse(response, modelName)
             if (parsedOutput != null && parsedOutput.text.isNotBlank()) {
                 Result.success(parsedOutput)
             } else {
@@ -131,10 +322,7 @@ class GeminiApiService {
         }
     }
 
-    /**
-     * Parses the strongly-typed GenerateContentResponse from Firebase AI Logic.
-     */
-    fun parseGenerateContentResponse(response: GenerateContentResponse): GeminiOutput? {
+    fun parseGenerateContentResponse(response: GenerateContentResponse, modelName: String = DEFAULT_MODEL): GeminiOutput? {
         val replyText = response.text.orEmpty()
         val candidate = response.candidates.firstOrNull() ?: return null
 
@@ -144,13 +332,11 @@ class GeminiApiService {
             text = replyText,
             sources = sources,
             searchQueries = searchQueries,
-            isGrounded = sources.isNotEmpty() // Gated strictly: true only if genuine sources exist!
+            isGrounded = sources.isNotEmpty(),
+            modelUsed = modelName
         )
     }
 
-    /**
-     * Extracts grounding chunks and web search queries from the candidate's metadata.
-     */
     fun extractGroundingMetadata(candidate: Candidate): Pair<List<ResearchSource>, List<String>> {
         val groundingMetadata = candidate.groundingMetadata ?: return emptyList<ResearchSource>() to emptyList()
         val sources = mutableListOf<ResearchSource>()
@@ -182,10 +368,7 @@ class GeminiApiService {
         return sources to searchQueries
     }
 
-    /**
-     * Pure JSON candidate response parser for unit testing and schema compatibility.
-     */
-    fun parseCandidateResponse(jsonResponse: JSONObject): GeminiOutput? {
+    fun parseCandidateResponse(jsonResponse: JSONObject, modelName: String = DEFAULT_MODEL): GeminiOutput? {
         val candidates = jsonResponse.optJSONArray("candidates") ?: return null
         if (candidates.length() == 0) return null
 
@@ -236,7 +419,8 @@ class GeminiApiService {
             text = replyText,
             sources = sources,
             searchQueries = searchQueries,
-            isGrounded = sources.isNotEmpty()
+            isGrounded = sources.isNotEmpty(),
+            modelUsed = modelName
         )
     }
 }

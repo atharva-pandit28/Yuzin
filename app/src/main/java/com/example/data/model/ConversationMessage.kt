@@ -14,7 +14,9 @@ data class ConversationMessage(
     val memoryExtracted: String = "", // Optional note if a memory was learned here
     val isResearched: Boolean = false,
     val researchSourcesJson: String = "",
-    val researchStatus: String = "NOT_ATTEMPTED"
+    val researchStatus: String = "NOT_ATTEMPTED",
+    val isLiveGemini: Boolean = true,
+    val aiDiagnosticJson: String = ""
 )
 
 @Entity(tableName = "conversation_sessions")

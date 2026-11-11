@@ -514,7 +514,7 @@ private fun MessageBubble(
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Column {
-                // Grounding Badge
+                // Knowledge / Engine Source Badges
                 if (!isUser && message.isResearched) {
                     Row(
                         modifier = Modifier
@@ -527,6 +527,33 @@ private fun MessageBubble(
                         Icon(Icons.Default.Public, contentDescription = null, tint = colors.primary, modifier = Modifier.size(12.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("LIVE GROUNDED", color = colors.primary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else if (!isUser && message.isLiveGemini) {
+                    Row(
+                        modifier = Modifier
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.primary.copy(alpha = 0.12f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = colors.primary, modifier = Modifier.size(11.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("LIVE GEMINI", color = colors.primary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else if (!isUser && !message.isLiveGemini) {
+                    Row(
+                        modifier = Modifier
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.surfaceVariant)
+                            .border(0.5.dp, colors.outline, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.CloudOff, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(11.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("LOCAL KNOWLEDGE", color = colors.textMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 

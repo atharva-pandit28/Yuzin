@@ -43,8 +43,11 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val database = AppDatabase.getInstance(application)
     val repository = YuzinRepository(database)
 
-    val geminiService = GeminiApiService()
-    private val conversationEngine = ConversationEngine(geminiService)
+    val geminiService = GeminiApiService(application)
+    private val conversationEngine = ConversationEngine(geminiService, application)
+
+    private val _latestDiagnostic = MutableStateFlow<com.example.domain.ai.AiDiagnostic?>(null)
+    val latestDiagnostic: StateFlow<com.example.domain.ai.AiDiagnostic?> = _latestDiagnostic.asStateFlow()
 
     val speechService = SpeechRecognitionService(application)
     val ttsService = TextToSpeechService(application)
@@ -404,6 +407,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
             val sourcesJson = com.example.domain.research.ResearchSource.toJsonArray(aiResponse.sources)
 
+            _latestDiagnostic.value = aiResponse.diagnostic
+
             repository.insertMessage(
                 sessionId = sessionId,
                 sender = "yuzin",
@@ -411,7 +416,9 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 memoryExtracted = memoryNote,
                 isResearched = aiResponse.isResearched,
                 researchSourcesJson = sourcesJson,
-                researchStatus = aiResponse.researchStatus.name
+                researchStatus = aiResponse.researchStatus.name,
+                isLiveGemini = aiResponse.isLiveGemini,
+                aiDiagnosticJson = aiResponse.diagnostic.toJson()
             )
 
             // 5. Save model-inferred memory to Room if safe and enabled

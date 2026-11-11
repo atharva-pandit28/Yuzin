@@ -21,6 +21,7 @@ data class AiResponse(
     val extractedMemory: Pair<String, String>? = null, // Category to Content
     val extractedLayer: String = MemoryLayer.SEMANTIC.name,
     val isLiveGemini: Boolean = true,
+    val diagnostic: AiDiagnostic = AiDiagnostic(code = AiDiagnosticCode.LIVE_SUCCESS, summary = "Live Gemini request succeeded"),
     val note: String? = null,
     val isResearched: Boolean = false,
     val sources: List<ResearchSource> = emptyList(),
@@ -28,7 +29,10 @@ data class AiResponse(
     val researchStatus: ResearchStatus = ResearchStatus.NOT_ATTEMPTED
 )
 
-class ConversationEngine(private val geminiApiService: GeminiApiService) {
+class ConversationEngine(
+    private val geminiApiService: GeminiApiService,
+    private val context: android.content.Context? = null
+) {
 
     fun buildSystemPrompt(
         profile: UserProfile,
@@ -67,30 +71,29 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
 
         val shouldSearch = !isDistress && ResearchQueryClassifier.shouldTriggerResearch(userMessage, researchMode)
 
-        // Try Gemini live API with optional Google Search Grounding
-        if (geminiApiService.hasValidApiKey()) {
-            val result = geminiApiService.generateContent(
-                systemInstruction = systemPrompt,
-                conversationHistory = historyPairs,
-                userMessage = userMessage,
-                enableSearch = shouldSearch
+        // Try Gemini live API with optional Google Search Grounding and structured diagnostics
+        val diagResult = geminiApiService.generateContentWithDiagnostics(
+            context = context,
+            systemInstruction = systemPrompt,
+            conversationHistory = historyPairs,
+            userMessage = userMessage,
+            enableSearch = shouldSearch
+        )
+
+        if (diagResult.isSuccess && !diagResult.text.isNullOrBlank()) {
+            val rawText = diagResult.text
+            val sources = diagResult.sources
+            val isGrounded = diagResult.isGrounded && sources.isNotEmpty()
+
+            return parseRawAiReply(
+                rawText = rawText,
+                isLive = true,
+                diagnostic = diagResult.diagnostic,
+                sources = sources,
+                isResearched = isGrounded,
+                researchQuery = if (isGrounded) userMessage else "",
+                researchStatus = if (isGrounded) ResearchStatus.VERIFIED else if (shouldSearch) ResearchStatus.NO_RESULTS else ResearchStatus.NOT_ATTEMPTED
             )
-
-            if (result.isSuccess) {
-                val output = result.getOrNull()
-                val rawText = output?.text.orEmpty()
-                val sources = output?.sources ?: emptyList()
-                val isGrounded = output?.isGrounded == true && sources.isNotEmpty()
-
-                return parseRawAiReply(
-                    rawText = rawText,
-                    isLive = true,
-                    sources = sources,
-                    isResearched = isGrounded,
-                    researchQuery = if (isGrounded) userMessage else "",
-                    researchStatus = if (isGrounded) ResearchStatus.VERIFIED else if (shouldSearch) ResearchStatus.NO_RESULTS else ResearchStatus.NOT_ATTEMPTED
-                )
-            }
         }
 
         // Intelligent intent-driven local fallback when offline
@@ -100,13 +103,15 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
             personality = personality,
             memories = contextualMemories,
             isDistress = isDistress,
-            shouldSearch = shouldSearch
+            shouldSearch = shouldSearch,
+            diagnostic = diagResult.diagnostic
         )
     }
 
     private fun parseRawAiReply(
         rawText: String,
         isLive: Boolean,
+        diagnostic: AiDiagnostic = AiDiagnostic(code = AiDiagnosticCode.LIVE_SUCCESS, summary = "Live Gemini"),
         sources: List<ResearchSource> = emptyList(),
         isResearched: Boolean = false,
         researchQuery: String = "",
@@ -148,6 +153,7 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
             extractedMemory = extractedMemory,
             extractedLayer = extractedLayer,
             isLiveGemini = isLive,
+            diagnostic = diagnostic,
             isResearched = isResearched,
             sources = sources,
             researchQuery = researchQuery,
@@ -161,7 +167,8 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
         personality: PersonalityProfile,
         memories: List<MemoryItem>,
         isDistress: Boolean = false,
-        shouldSearch: Boolean = false
+        shouldSearch: Boolean = false,
+        diagnostic: AiDiagnostic = AiDiagnostic(code = AiDiagnosticCode.OFFLINE_LOCAL_MODE, summary = "Local offline fallback")
     ): AiResponse {
         val name = profile.userName.ifBlank { "Friend" }
         val yuzin = profile.aiNickname.ifBlank { "Yuzin" }
@@ -349,6 +356,7 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
             extractedMemory = extracted,
             extractedLayer = MemoryLayer.SEMANTIC.name,
             isLiveGemini = false,
+            diagnostic = diagnostic,
             note = if (shouldSearch) "Offline mode - live search unavailable" else "Local response engine",
             isResearched = false,
             sources = emptyList(),

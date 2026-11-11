@@ -96,7 +96,9 @@ class YuzinRepository(private val database: AppDatabase) {
         memoryExtracted: String = "",
         isResearched: Boolean = false,
         researchSourcesJson: String = "",
-        researchStatus: String = "NOT_ATTEMPTED"
+        researchStatus: String = "NOT_ATTEMPTED",
+        isLiveGemini: Boolean = true,
+        aiDiagnosticJson: String = ""
     ): Long {
         return withContext(Dispatchers.IO) {
             val msgId = conversationDao.insertMessage(
@@ -107,7 +109,9 @@ class YuzinRepository(private val database: AppDatabase) {
                     memoryExtracted = memoryExtracted,
                     isResearched = isResearched,
                     researchSourcesJson = researchSourcesJson,
-                    researchStatus = researchStatus
+                    researchStatus = researchStatus,
+                    isLiveGemini = isLiveGemini,
+                    aiDiagnosticJson = aiDiagnosticJson
                 )
             )
             // Update session timestamp & auto-generate title if default
