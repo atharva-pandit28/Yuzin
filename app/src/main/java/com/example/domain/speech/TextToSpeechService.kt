@@ -176,10 +176,10 @@ class TextToSpeechService(
                             _installedEngines.value = engines
                         } catch (_: Exception) {}
 
-                        // Configure modern audio attributes for voice assistants
+                        // Configure modern audio attributes using USAGE_MEDIA so playback uses standard phone speaker/media volume
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                             val audioAttributes = AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                 .build()
                             tts?.setAudioAttributes(audioAttributes)
@@ -480,39 +480,52 @@ class TextToSpeechService(
             val targetLocale = resolveOptimalLocale(speechText, languageCode)
 
             val langAvailability = tts?.isLanguageAvailable(targetLocale)
-            if (langAvailability == TextToSpeech.LANG_AVAILABLE ||
-                langAvailability == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
-                langAvailability == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
-            ) {
+            if (langAvailability != null && langAvailability >= TextToSpeech.LANG_AVAILABLE) {
                 tts?.language = targetLocale
             } else {
                 val langOnly = Locale.forLanguageTag(targetLocale.language)
-                if (tts?.isLanguageAvailable(langOnly) == TextToSpeech.LANG_AVAILABLE) {
+                val langOnlyAvail = tts?.isLanguageAvailable(langOnly)
+                if (langOnlyAvail != null && langOnlyAvail >= TextToSpeech.LANG_AVAILABLE) {
                     tts?.language = langOnly
                 } else {
                     // Fall back to Indian English if Hindi is missing, or US English
                     val indianEnglish = Locale.forLanguageTag("en-IN")
-                    if (tts?.isLanguageAvailable(indianEnglish) == TextToSpeech.LANG_AVAILABLE) {
+                    val inAvail = tts?.isLanguageAvailable(indianEnglish)
+                    if (inAvail != null && inAvail >= TextToSpeech.LANG_AVAILABLE) {
                         tts?.language = indianEnglish
                     } else {
                         tts?.language = Locale.US
                     }
                     if (targetLocale.language == "hi") {
-                        _statusNotice.value = "Hindi voice pack not installed on this device. Speaking in Indian English fallback."
+                        _statusNotice.value = "Hindi voice pack not installed on this device. Speaking in English fallback."
                     }
                 }
             }
 
-            // Select best matching voice
+            // Ensure media stream volume is audible on physical devices
+            try {
+                val cur = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                val max = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
+                if (cur == 0 && max > 0) {
+                    val target = (max * 0.75f).toInt().coerceAtLeast(2)
+                    audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                }
+            } catch (_: Exception) {}
+
+            // Select best matching voice, prioritizing locally installed voices
             var selectedVoice: Voice? = null
             val voices = tts?.voices ?: emptySet()
+            val availableVoices = voices.filter { v ->
+                !v.isNetworkConnectionRequired &&
+                !(v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) ?: false)
+            }.ifEmpty { voices.toList() }
 
             if (voiceName.isNotBlank()) {
-                selectedVoice = voices.find { it.name == voiceName }
+                selectedVoice = availableVoices.find { it.name == voiceName }
             }
 
             if (selectedVoice == null) {
-                val localeVoices = voices.filter { it.locale.language == targetLocale.language }
+                val localeVoices = availableVoices.filter { it.locale.language == targetLocale.language }
                 if (localeVoices.isNotEmpty()) {
                     selectedVoice = when (voiceGender) {
                         "Masculine" -> localeVoices.find { v ->
@@ -570,12 +583,28 @@ class TextToSpeechService(
                 _lastPlaybackStatus.value = "Speaking: \"${speechText.take(40)}...\""
                 mainHandler.postDelayed(watchdog, expectedDurationMs)
             } else {
-                _deviceIsSpeaking.value = false
-                abandonAudioFocus()
-                utteranceCallbacks.remove(utteranceId)
-                val failMsg = "Device TTS returned code $result"
-                _lastPlaybackStatus.value = failMsg
-                onError?.invoke(failMsg)
+                // If customized voice failed, attempt immediate retry with system default voice
+                var recovered = false
+                try {
+                    tts?.voice = null
+                    tts?.language = targetLocale
+                    val retryResult = tts?.speak(speechText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+                    if (retryResult == TextToSpeech.SUCCESS) {
+                        recovered = true
+                        _deviceIsSpeaking.value = true
+                        _lastPlaybackStatus.value = "Speaking (system default): \"${speechText.take(40)}...\""
+                        mainHandler.postDelayed(watchdog, expectedDurationMs)
+                    }
+                } catch (_: Exception) {}
+
+                if (!recovered) {
+                    _deviceIsSpeaking.value = false
+                    abandonAudioFocus()
+                    utteranceCallbacks.remove(utteranceId)
+                    val failMsg = "Device TTS returned code $result"
+                    _lastPlaybackStatus.value = failMsg
+                    onError?.invoke(failMsg)
+                }
             }
         } catch (e: Exception) {
             _deviceIsSpeaking.value = false
@@ -598,7 +627,7 @@ class TextToSpeechService(
                 // For Hinglish written in Latin characters, Indian English voice reads it far more naturally
                 val indianEnglish = Locale.forLanguageTag("en-IN")
                 val avail = tts?.isLanguageAvailable(indianEnglish)
-                if (avail == TextToSpeech.LANG_AVAILABLE || avail == TextToSpeech.LANG_COUNTRY_AVAILABLE) {
+                if (avail != null && avail >= TextToSpeech.LANG_AVAILABLE) {
                     indianEnglish
                 } else {
                     Locale.forLanguageTag("hi-IN")

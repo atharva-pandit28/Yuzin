@@ -8,8 +8,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -90,6 +92,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun YuzinApp(viewModel: YuzinViewModel) {
     val userProfile by viewModel.userProfile.collectAsState()
@@ -109,12 +112,15 @@ fun YuzinApp(viewModel: YuzinViewModel) {
             currentTab = ScreenTab.CHAT
         }
 
+        val isImeVisible = WindowInsets.isImeVisible
+        val showBottomNav = currentTab != ScreenTab.HISTORY && !(currentTab == ScreenTab.CHAT && isImeVisible)
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             contentWindowInsets = WindowInsets(0.dp),
             bottomBar = {
-                // Show bottom navigation on primary screens
-                if (currentTab != ScreenTab.HISTORY) {
+                // Show bottom navigation on primary screens, hiding when keyboard opens in Chat
+                if (showBottomNav) {
                     val colors = LocalYuzinColors.current
                     NavigationBar(
                         containerColor = colors.surface,

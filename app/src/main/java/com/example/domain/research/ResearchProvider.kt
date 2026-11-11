@@ -12,13 +12,16 @@ object ResearchQueryClassifier {
         "latest", "current", "recent", "today", "yesterday", "this week", "this month", "this year",
         "2025", "2026", "news", "breaking", "version", "release", "update", "stock", "price",
         "market", "weather", "election", "regulation", "new research", "breakthrough",
-        "हाल ही में", "ताज़ा", "आज", "समाचार", "नया अपडेट", "वर्तमान"
+        "prime minister", "president", "chief justice", "who is current", "current minister",
+        "inflation rate", "cpi", "repo rate", "gdp growth", "gaganyaan", "artemis", "isro launch",
+        "starship", "summit", "geopolitics", "ceasefire",
+        "हाल ही में", "ताज़ा", "आज", "समाचार", "नया अपडेट", "वर्तमान", "वर्तमान प्रधानमंत्री", "वर्तमान राष्ट्रपति"
     )
 
     private val researchTopicKeywords = listOf(
         "research", "evidence", "study", "studies", "scientific", "clinical", "paper", "journal",
         "literature", "consensus", "proven", "mechanism", "mechanisms", "meta-analysis", "peer-reviewed",
-        "crispr", "trial", "trials",
+        "crispr", "trial", "trials", "vaccine trial", "quantum breakthrough", "clinical trial",
         "संशोधन", "प्रमाण", "वैज्ञानिक", "अध्ययन"
     )
 

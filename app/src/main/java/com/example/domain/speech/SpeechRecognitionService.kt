@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 sealed class SpeechRecognitionState {
     object Idle : SpeechRecognitionState()
-    data class Listening(val rmsDb: Float = 0f) : SpeechRecognitionState()
+    data class Listening(val rmsDb: Float = 0f, val partialText: String = "") : SpeechRecognitionState()
     object Processing : SpeechRecognitionState()
     data class Success(val transcript: String) : SpeechRecognitionState()
     data class Error(val message: String) : SpeechRecognitionState()
@@ -60,8 +60,9 @@ class SpeechRecognitionService(private val context: Context) {
                         }
 
                         override fun onRmsChanged(rmsdB: Float) {
-                            if (_state.value is SpeechRecognitionState.Listening) {
-                                _state.value = SpeechRecognitionState.Listening(rmsdB.coerceAtLeast(0f))
+                            val current = _state.value
+                            if (current is SpeechRecognitionState.Listening) {
+                                _state.value = SpeechRecognitionState.Listening(rmsdB.coerceAtLeast(0f), current.partialText)
                             }
                         }
 
@@ -120,9 +121,9 @@ class SpeechRecognitionService(private val context: Context) {
 
                         override fun onPartialResults(partialResults: Bundle?) {
                             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val partial = matches?.firstOrNull().orEmpty()
+                            val partial = matches?.firstOrNull().orEmpty().trim()
                             if (partial.isNotEmpty()) {
-                                _state.value = SpeechRecognitionState.Listening(2f)
+                                _state.value = SpeechRecognitionState.Listening(2f, partial)
                             }
                         }
 

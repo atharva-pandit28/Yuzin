@@ -282,14 +282,19 @@ fun VoiceLanguageScreen(
                     // Test Voice Audition Button
                     Button(
                         onClick = {
-                            val sample = if (userProfile.primaryLanguage.equals("Hindi", true)) {
-                                "नमस्ते, मैं ${userProfile.aiNickname} हूँ। मैं तुम्हारी कैसे मदद करूँ?"
-                            } else if (userProfile.primaryLanguage.equals("Hinglish", true)) {
-                                "Hey, main ${userProfile.aiNickname} hoon. Kya scene hai dost?"
+                            if (isSpeaking) {
+                                viewModel.stopSpeech()
                             } else {
-                                "Hey there, I'm ${userProfile.aiNickname}. Voice output is working perfectly."
+                                val sample = if (userProfile.primaryLanguage.equals("Hindi", true)) {
+                                    "नमस्ते, मैं ${userProfile.aiNickname} हूँ। सभी प्रणालियाँ और ध्वनि तरंगें सुचारू रूप से सक्रिय हैं।"
+                                } else if (userProfile.primaryLanguage.equals("Hinglish", true)) {
+                                    "Hey, main hoon ${userProfile.aiNickname}. Audio channels aur voice telemetry bilkul perfectly active hain."
+                                } else {
+                                    "Good day. I am ${userProfile.aiNickname}. All systems and audio channels are fully operational."
+                                }
+                                viewModel.replaySpeech(sample)
+                                Toast.makeText(context, "Playing speech output...", Toast.LENGTH_SHORT).show()
                             }
-                            viewModel.replaySpeech(sample)
                         },
                         modifier = Modifier.fillMaxWidth().testTag("test_voice_btn"),
                         shape = RoundedCornerShape(10.dp),

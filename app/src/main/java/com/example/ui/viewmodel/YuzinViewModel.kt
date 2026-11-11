@@ -106,6 +106,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+    // Message composer text state (persists across speech recognition & editing)
+    private val _composerText = MutableStateFlow("")
+    val composerText: StateFlow<String> = _composerText.asStateFlow()
+
+    fun updateComposerText(text: String) {
+        _composerText.value = text
+    }
+
     fun clearError() {
         _errorMessage.value = null
     }
@@ -126,7 +134,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             speechState is SpeechRecognitionState.Listening -> OrbState.LISTENING
             thinking -> OrbState.THINKING
             speaking -> OrbState.SPEAKING
-            error != null -> OrbState.ERROR
+            error != null && !error.contains("catch that", true) && !error.contains("hear any speech", true) && !error.contains("speech", true) && !error.contains("louder", true) -> OrbState.ERROR
             else -> OrbState.IDLE
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, OrbState.IDLE)
@@ -144,12 +152,17 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Listen for speech recognition transcript
+        // Listen for speech recognition transcript - populates composer for user review and editing
         viewModelScope.launch {
             speechService.state.collect { state ->
                 when (state) {
+                    is SpeechRecognitionState.Listening -> {
+                        if (state.partialText.isNotBlank()) {
+                            _composerText.value = state.partialText
+                        }
+                    }
                     is SpeechRecognitionState.Success -> {
-                        sendMessage(state.transcript)
+                        _composerText.value = state.transcript
                         speechService.resetState()
                     }
                     is SpeechRecognitionState.Error -> {
@@ -467,6 +480,10 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun interruptSpeaking() {
+        ttsService.stop()
+    }
+
+    fun stopSpeech() {
         ttsService.stop()
     }
 
@@ -917,6 +934,27 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     fun clearActionHistory() {
         viewModelScope.launch {
             repository.clearActionHistory()
+        }
+    }
+
+    fun recordAction(
+        actionType: String,
+        summary: String,
+        status: String = "COMPLETED",
+        resultMessage: String = ""
+    ) {
+        viewModelScope.launch {
+            repository.recordAction(
+                com.example.data.model.ActionHistoryItem(
+                    id = java.util.UUID.randomUUID().toString(),
+                    actionType = actionType,
+                    summary = summary,
+                    parametersJson = "{}",
+                    status = status,
+                    resultMessage = resultMessage,
+                    requiresConfirmation = false
+                )
+            )
         }
     }
 

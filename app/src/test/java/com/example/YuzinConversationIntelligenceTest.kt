@@ -209,4 +209,119 @@ class YuzinConversationIntelligenceTest {
         val mrnaHinglish = conversationEngine.getResponse("How do mRNA vaccines work?", defaultProfile.copy(primaryLanguage = "Hinglish"), defaultPersonality, emptyList(), emptyList())
         assertTrue("Must explain mRNA in Hinglish", mrnaHinglish.replyText.contains("mRNA", ignoreCase = true) && mrnaHinglish.replyText.contains("spike", ignoreCase = true))
     }
+
+    @Test
+    fun testJarvisLoreAndMathAndRealTimeIntelligence() = runBlocking {
+        // 1. Math evaluation: 15 * 84 = 1260
+        val math1 = conversationEngine.getResponse("Calculate 15 * 84", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertTrue("Must correctly calculate 15 * 84: '${math1.replyText}'", math1.replyText.contains("1260") || math1.replyText.contains("1,260"))
+
+        // 2. Math evaluation: 20 percent of 500 = 100
+        val math2 = conversationEngine.getResponse("What is 20 percent of 500?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertTrue("Must calculate percentage: '${math2.replyText}'", math2.replyText.contains("100"))
+
+        // 3. Math evaluation: sqrt(144) = 12
+        val math3 = conversationEngine.getResponse("sqrt(144)", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertTrue("Must calculate square root: '${math3.replyText}'", math3.replyText.contains("12"))
+
+        // 4. JARVIS / Iron Man Lore
+        val jarvisEng = conversationEngine.getResponse("Who is JARVIS?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertTrue("Must explain JARVIS: '${jarvisEng.replyText}'", jarvisEng.replyText.contains("Tony Stark", ignoreCase = true) && jarvisEng.replyText.contains("Paul Bettany", ignoreCase = true))
+
+        // 5. Speed of light
+        val lightSpeed = conversationEngine.getResponse("What is the speed of light?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertTrue("Must state 299,792,458: '${lightSpeed.replyText}'", lightSpeed.replyText.contains("299,792,458") || lightSpeed.replyText.contains("300,000"))
+
+        // 6. Time query
+        val timeRes = conversationEngine.getResponse("What time is it?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertTrue("Must give real-time clock: '${timeRes.replyText}'", timeRes.replyText.contains("currently", ignoreCase = true) || timeRes.replyText.contains("operational", ignoreCase = true))
+    }
+
+    @Test
+    fun testWorldWar3AndGlobalHistoryIntelligence() = runBlocking {
+        val queries = listOf(
+            "What do you know about World War 3?",
+            "Tell me about World War 3",
+            "What is WW3?",
+            "तीसरा विश्व युद्ध क्या है?"
+        )
+
+        for (q in queries) {
+            val res = conversationEngine.getResponse(q, defaultProfile, defaultPersonality, emptyList(), emptyList())
+            val reply = res.replyText
+
+            // Verifies substantive knowledge
+            assertTrue("Reply for '$q' must be substantive (>100 chars), was: '${reply}'", reply.length > 100)
+            assertTrue("Must mention nuclear or conflict: '$reply'", reply.contains("nuclear", ignoreCase = true) || reply.contains("conflict", ignoreCase = true) || reply.contains("परमाणु", ignoreCase = true))
+
+            // Must NOT contain the old pseudo-technical deflection template
+            assertFalse("Must NOT contain canned foundational mechanics template", reply.contains("hinges on foundational mechanics", ignoreCase = true))
+            assertFalse("Must NOT contain canned disciplined execution template", reply.contains("disciplined execution", ignoreCase = true))
+            assertFalse("Must NOT contain next step plan deflection", reply.contains("Next step kya plan", ignoreCase = true))
+        }
+
+        // Test World War 2
+        val ww2 = conversationEngine.getResponse("What happened in World War 2?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertTrue("WW2 must mention 1939 or Allied: '${ww2.replyText}'", ww2.replyText.contains("1939") || ww2.replyText.contains("Allied", ignoreCase = true))
+
+        // Test Gravity
+        val gravity = conversationEngine.getResponse("Explain gravity simply", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertTrue("Gravity must explain mass/spacetime: '${gravity.replyText}'", gravity.replyText.contains("spacetime", ignoreCase = true) || gravity.replyText.contains("mass", ignoreCase = true))
+    }
+
+    @Test
+    fun testThirtyDiverseScenariosWithoutDeflection() = runBlocking {
+        val scenarios = listOf(
+            "What is the capital of France?",
+            "Explain quantum computing simply",
+            "How do mRNA vaccines work?",
+            "What do you know about World War 3?",
+            "How does photosynthesis produce oxygen?",
+            "What is a black hole event horizon?",
+            "Calculate 125 * 8",
+            "What is 15 percent of 800?",
+            "Who was Marcus Aurelius?",
+            "How does binary search work?",
+            "What is dependency injection in Android?",
+            "Explain Einstein's theory of relativity",
+            "What is CRISPR gene editing?",
+            "What is the second law of thermodynamics?",
+            "How does nuclear fusion generate energy?",
+            "What is a REST API?",
+            "Tell me a programming joke",
+            "How does the human brain process dopamine?",
+            "How to manage stress and burnout?",
+            "What was World War 1?",
+            "What caused the collapse of the Soviet Union?",
+            "Explain how the internet works with TCP/IP",
+            "What is climate change and global warming?",
+            "What is the speed of light in vacuum?",
+            "Who created J.A.R.V.I.S. in Marvel lore?",
+            "What is an ARC reactor?",
+            "Remind me to call Mom tomorrow at 5 PM",
+            "Set a timer for 15 minutes",
+            "Take a note: Buy groceries and milk",
+            "What is today's date?"
+        )
+
+        assertEquals("Must test exactly 30 diverse scenarios", 30, scenarios.size)
+
+        for (scenario in scenarios) {
+            val response = conversationEngine.getResponse(
+                userMessage = scenario,
+                profile = defaultProfile,
+                personality = defaultPersonality,
+                memories = emptyList(),
+                recentMessages = emptyList()
+            )
+            val text = response.replyText
+
+            assertTrue("Scenario '$scenario' produced an empty response", text.isNotBlank())
+            assertFalse("Scenario '$scenario' must not contain 'Nice logic'", text.contains("Nice logic", ignoreCase = true))
+            assertFalse("Scenario '$scenario' must not contain 'Walk me through your argument'", text.contains("Walk me through your argument", ignoreCase = true))
+            assertFalse("Scenario '$scenario' must not contain 'hinges on foundational mechanics'", text.contains("hinges on foundational mechanics", ignoreCase = true))
+            assertFalse("Scenario '$scenario' must not contain 'practical way mein'", text.contains("practical way mein", ignoreCase = true))
+            assertFalse("Scenario '$scenario' must not contain 'Next step kya plan'", text.contains("Next step kya plan", ignoreCase = true))
+        }
+    }
 }

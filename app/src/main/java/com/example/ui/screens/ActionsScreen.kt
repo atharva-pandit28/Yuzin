@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.SearchManager
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.AlarmClock
+import android.provider.MediaStore
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -46,6 +53,7 @@ import java.util.Date
 import java.util.Locale
 
 enum class ActionsTab(val label: String) {
+    QUICK_TOOLS("Quick Tools"),
     REMINDERS("Reminders"),
     PROACTIVE("Companion"),
     TASKS("To-Do List"),
@@ -69,10 +77,12 @@ fun ActionsScreen(
     val pendingAction by viewModel.pendingAction.collectAsState()
     val dailySummary by viewModel.dailySummaryPreview.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(ActionsTab.REMINDERS) }
+    var selectedTab by remember { mutableStateOf(ActionsTab.QUICK_TOOLS) }
     var showAddNoteDialog by remember { mutableStateOf(false) }
     var showAddTaskDialog by remember { mutableStateOf(false) }
     var showAddReminderDialog by remember { mutableStateOf(false) }
+    var showSearchDialog by remember { mutableStateOf(false) }
+    var showShareDialog by remember { mutableStateOf(false) }
     var noteToEdit by remember { mutableStateOf<UserNote?>(null) }
     var reminderToEdit by remember { mutableStateOf<ScheduledReminder?>(null) }
 
@@ -263,6 +273,7 @@ fun ActionsScreen(
                 items(ActionsTab.entries.toTypedArray()) { tab ->
                     val isSelected = selectedTab == tab
                     val badgeCount = when (tab) {
+                        ActionsTab.QUICK_TOOLS -> 8
                         ActionsTab.REMINDERS -> reminders.count { !it.isCompleted }
                         ActionsTab.PROACTIVE -> if (profile.proactiveEnabled) 1 else 0
                         ActionsTab.TASKS -> tasks.count { !it.isCompleted }
@@ -300,6 +311,15 @@ fun ActionsScreen(
 
             // Main Content by Tab
             when (selectedTab) {
+                ActionsTab.QUICK_TOOLS -> QuickToolsDashboardView(
+                    context = context,
+                    viewModel = viewModel,
+                    onOpenReminderDialog = { showAddReminderDialog = true },
+                    onOpenNoteDialog = { showAddNoteDialog = true },
+                    onOpenTaskDialog = { showAddTaskDialog = true },
+                    onOpenSearchDialog = { showSearchDialog = true },
+                    onOpenShareDialog = { showShareDialog = true }
+                )
                 ActionsTab.REMINDERS -> RemindersListView(
                     reminders = reminders,
                     onToggleComplete = { id -> viewModel.markReminderCompleted(id) },
@@ -326,6 +346,59 @@ fun ActionsScreen(
                 ActionsTab.COMMANDS -> CommandsGuideView()
             }
         }
+    }
+
+    // Search Web Dialog
+    if (showSearchDialog) {
+        SearchWebDialog(
+            onDismiss = { showSearchDialog = false },
+            onSearch = { query ->
+                showSearchDialog = false
+                val intent = Intent(Intent.ACTION_WEB_SEARCH).apply {
+                    putExtra(SearchManager.QUERY, query)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(intent)
+                    viewModel.recordAction("WEB_SEARCH", "Searched web for \"$query\"")
+                } catch (_: Exception) {
+                    val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(query)}")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    try {
+                        context.startActivity(browserIntent)
+                        viewModel.recordAction("WEB_SEARCH", "Opened browser search for \"$query\"")
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "No web browser found", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+    }
+
+    // Share Text Dialog
+    if (showShareDialog) {
+        ShareTextDialog(
+            onDismiss = { showShareDialog = false },
+            onShare = { text ->
+                showShareDialog = false
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                    putExtra(Intent.EXTRA_TITLE, "Shared from Yuzin")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val chooser = Intent.createChooser(shareIntent, "Share text via").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(chooser)
+                    viewModel.recordAction("SHARE_TEXT", "Shared text externally")
+                } catch (_: Exception) {
+                    Toast.makeText(context, "No app available to share text", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
     }
 
     // Add Note Dialog
@@ -1233,6 +1306,362 @@ private fun TaskAddDialog(
             TextButton(onClick = onDismiss) {
                 Text("Cancel", color = YuzinTextPrimary)
             }
+        }
+    )
+}
+
+@Composable
+fun QuickToolsDashboardView(
+    context: android.content.Context,
+    viewModel: YuzinViewModel,
+    onOpenReminderDialog: () -> Unit,
+    onOpenNoteDialog: () -> Unit,
+    onOpenTaskDialog: () -> Unit,
+    onOpenSearchDialog: () -> Unit,
+    onOpenShareDialog: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+        // Section 1: Instant Countdown Timers
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YuzinSurface),
+                border = androidx.compose.foundation.BorderStroke(0.5.dp, YuzinSurfaceBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Timer, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("System Countdown Timers", color = YuzinTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text("Starts a native countdown timer in your Android Clock app.", color = YuzinTextMuted, fontSize = 11.sp)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(5 to "5 min", 10 to "10 min", 15 to "15 min", 30 to "30 min").forEach { (mins, label) ->
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                                        putExtra(AlarmClock.EXTRA_LENGTH, mins * 60)
+                                        putExtra(AlarmClock.EXTRA_MESSAGE, "$mins min Timer - Yuzin")
+                                        putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    try {
+                                        context.startActivity(intent)
+                                        viewModel.recordAction("SET_TIMER", "Started $label countdown timer")
+                                        Toast.makeText(context, "Started $label timer", Toast.LENGTH_SHORT).show()
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Clock app not available", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
+                            ) {
+                                Text(label, fontSize = 10.sp, color = YuzinCyanPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 2: Instant Clock Alarms
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YuzinSurface),
+                border = androidx.compose.foundation.BorderStroke(0.5.dp, YuzinSurfaceBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Alarm, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Instant System Alarms", color = YuzinTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text("Schedules an exact native alarm in Android Clock.", color = YuzinTextMuted, fontSize = 11.sp)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            Triple(7, 0, "7:00 AM"),
+                            Triple(14, 0, "2:00 PM"),
+                            Triple(22, 0, "10:00 PM")
+                        ).forEach { (h, m, label) ->
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                                        putExtra(AlarmClock.EXTRA_HOUR, h)
+                                        putExtra(AlarmClock.EXTRA_MINUTES, m)
+                                        putExtra(AlarmClock.EXTRA_MESSAGE, "$label Alarm - Yuzin")
+                                        putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    try {
+                                        context.startActivity(intent)
+                                        viewModel.recordAction("SET_ALARM", "Set alarm for $label")
+                                        Toast.makeText(context, "Alarm set for $label", Toast.LENGTH_SHORT).show()
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Clock app not available", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                            ) {
+                                Text(label, fontSize = 11.sp, color = YuzinCyanPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 3: Web, Search & Calendar
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YuzinSurface),
+                border = androidx.compose.foundation.BorderStroke(0.5.dp, YuzinSurfaceBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Language, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Search & Calendar", color = YuzinTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onOpenSearchDialog,
+                            colors = ButtonDefaults.buttonColors(containerColor = YuzinCyanPrimary, contentColor = Color(0xFF001F29)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Web Search", fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    data = Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                try {
+                                    context.startActivity(intent)
+                                    viewModel.recordAction("VIEW_CALENDAR", "Opened Android Calendar")
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "Calendar app not found", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = YuzinSurfaceElevated, contentColor = YuzinCyanPrimary),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Calendar", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 4: Device App Launchers
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YuzinSurface),
+                border = androidx.compose.foundation.BorderStroke(0.5.dp, YuzinSurfaceBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Apps, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("System Shortcuts", color = YuzinTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceAround
+                    ) {
+                        listOf(
+                            Triple("Camera", Icons.Default.CameraAlt) {
+                                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                try { context.startActivity(intent); viewModel.recordAction("OPEN_APP", "Opened Camera") }
+                                catch (_: Exception) { Toast.makeText(context, "Camera not accessible", Toast.LENGTH_SHORT).show() }
+                            },
+                            Triple("Clock", Icons.Default.AccessTime) {
+                                val intent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                try { context.startActivity(intent); viewModel.recordAction("OPEN_APP", "Opened Clock") }
+                                catch (_: Exception) { Toast.makeText(context, "Clock app not accessible", Toast.LENGTH_SHORT).show() }
+                            },
+                            Triple("Settings", Icons.Default.Settings) {
+                                val intent = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                try { context.startActivity(intent); viewModel.recordAction("OPEN_APP", "Opened Settings") }
+                                catch (_: Exception) { Toast.makeText(context, "Settings not accessible", Toast.LENGTH_SHORT).show() }
+                            },
+                            Triple("Share", Icons.Default.Share) {
+                                onOpenShareDialog()
+                            }
+                        ).forEach { (label, icon, action) ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { action() }
+                                    .padding(6.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = YuzinCyanPrimary.copy(alpha = 0.15f),
+                                    modifier = Modifier.size(42.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(icon, contentDescription = label, tint = YuzinCyanPrimary, modifier = Modifier.size(19.dp))
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(label, color = YuzinTextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 5: Productivity Quick Add
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = YuzinSurface),
+                border = androidx.compose.foundation.BorderStroke(0.5.dp, YuzinSurfaceBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Bolt, contentDescription = null, tint = YuzinCyanPrimary, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Instant Create", color = YuzinTextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenReminderDialog,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                        ) {
+                            Text("+ Reminder", fontSize = 10.sp, color = YuzinCyanPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenNoteDialog,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                        ) {
+                            Text("+ Note", fontSize = 10.sp, color = YuzinCyanPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenTaskDialog,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                        ) {
+                            Text("+ Task", fontSize = 10.sp, color = YuzinCyanPrimary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchWebDialog(
+    onDismiss: () -> Unit,
+    onSearch: (String) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = YuzinSurface,
+        title = { Text("Search the Web", color = YuzinTextPrimary) },
+        text = {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Enter search query…", color = YuzinTextMuted) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = YuzinCyanPrimary,
+                    unfocusedBorderColor = YuzinSurfaceBorder,
+                    focusedTextColor = YuzinTextPrimary,
+                    unfocusedTextColor = YuzinTextPrimary
+                ),
+                singleLine = true
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (query.isNotBlank()) onSearch(query.trim()) },
+                enabled = query.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = YuzinCyanPrimary, contentColor = Color(0xFF001F29))
+            ) {
+                Text("Search")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = YuzinTextPrimary) }
+        }
+    )
+}
+
+@Composable
+private fun ShareTextDialog(
+    onDismiss: () -> Unit,
+    onShare: (String) -> Unit
+) {
+    var textToShare by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = YuzinSurface,
+        title = { Text("Share Text via Apps", color = YuzinTextPrimary) },
+        text = {
+            OutlinedTextField(
+                value = textToShare,
+                onValueChange = { textToShare = it },
+                placeholder = { Text("Message or note to share…", color = YuzinTextMuted) },
+                modifier = Modifier.fillMaxWidth().height(100.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = YuzinCyanPrimary,
+                    unfocusedBorderColor = YuzinSurfaceBorder,
+                    focusedTextColor = YuzinTextPrimary,
+                    unfocusedTextColor = YuzinTextPrimary
+                )
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (textToShare.isNotBlank()) onShare(textToShare.trim()) },
+                enabled = textToShare.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = YuzinCyanPrimary, contentColor = Color(0xFF001F29))
+            ) {
+                Text("Share")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = YuzinTextPrimary) }
         }
     )
 }

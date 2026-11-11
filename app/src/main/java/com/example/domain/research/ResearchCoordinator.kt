@@ -52,14 +52,25 @@ class ResearchCoordinator(
                     result.add(source)
                 }
             }
-            return result
+            return result.sortedByDescending { source ->
+                val d = source.domain.lowercase()
+                when {
+                    d.endsWith(".gov") || d.endsWith(".gov.in") || d.endsWith(".nic.in") -> 100
+                    d.endsWith(".edu") || d.endsWith(".ac.in") || d.endsWith(".ac.uk") -> 90
+                    d.contains("nature.com") || d.contains("science.org") || d.contains("nih.gov") || d.contains("who.int") -> 85
+                    d.contains("isro.gov") || d.contains("nasa.gov") || d.contains("cern") -> 80
+                    d.endsWith(".org") || d.contains("wikipedia.org") -> 70
+                    d.contains("reuters.com") || d.contains("apnews.com") || d.contains("bloomberg.com") -> 60
+                    else -> 10
+                }
+            }
         }
 
         fun formatEvidenceCitations(sources: List<ResearchSource>): String {
             if (sources.isEmpty()) return ""
             val b = StringBuilder()
             b.append("\n\n**Verified Sources & Evidence:**\n")
-            sources.take(5).forEachIndexed { index, s ->
+            deduplicateSources(sources).take(5).forEachIndexed { index, s ->
                 val domainTag = if (s.domain.isNotBlank()) " [${s.domain}]" else ""
                 b.append("${index + 1}. [${s.title}](${s.url})$domainTag\n")
             }

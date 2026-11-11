@@ -170,13 +170,20 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
         val isHinglish = profile.primaryLanguage.equals("Hinglish", true)
         val gear = PersonalityPromptBuilder.resolveGear(profile.conversationGear, userMessage)
 
+        val mathResult = OfflineKnowledgeBase.evaluateMathQuery(userMessage, name)
+        val timeResult = OfflineKnowledgeBase.resolveTimeOrDateQuery(userMessage, name)
         val curated = OfflineKnowledgeBase.findAnswer(userMessage, profile.primaryLanguage)
+
         val response = if (isDistress) {
             when {
                 isHindi -> "मैं समझ सकता हूँ दोस्त। जब सब कुछ बहुत भारी लगने लगे, तो खुद पर ज़्यादा दबाव मत डालो। मैं यहीं हूँ, जो भी मन में चल रहा है बिना झिझक कह सकते हो। अगर बहुत ज़्यादा तकलीफ हो रही हो, तो किसी करीबी या हेल्पलाइन (जैसे KIRAN 1800-599-0019) से बात ज़रूर करना — तुम अकेले नहीं हो।"
                 isHinglish -> "I hear you. Jab cheezein itni overwhelming ho jayein, toh akela feel mat karo. Main yahin hoon. Take a slow deep breath, aur jo bhi mann mein hai bol sakte ho. Please remember that you matter, and don't hesitate to reach out to a trusted loved one or counselor."
                 else -> "I hear you. When things feel this heavy and overwhelming, please don't carry the weight all by yourself. I'm right here with you. Take a slow, gentle breath. If you are in real distress or crisis, please reach out to someone you trust or contact the 988 lifeline — you matter, and you don't have to face this alone."
             }
+        } else if (mathResult != null) {
+            mathResult
+        } else if (timeResult != null) {
+            timeResult
         } else if (curated != null) {
             curated
         } else if (isHindi) {
@@ -184,20 +191,20 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
                 // Greetings
                 lower.contains("नमस्ते") || lower.contains("hello") || lower.contains("hey") || lower.contains("hi") || lower.contains("kya haal") -> {
                     listOf(
-                        "नमस्ते! कैसे हो? बताओ आज क्या चल रहा है?",
-                        "अरे! क्या हाल-चाल? आज किस विषय पर बात करनी है?",
-                        "नमस्ते! मैं तैयार हूँ, बताओ क्या मदद करूँ?"
+                        "नमस्ते $name! मैं पूरी तरह तैयार हूँ। बताइए आज किस कार्य या विषय पर चर्चा करनी है?",
+                        "प्रणाम! क्या हाल-चाल? आपकी सेवा में सदैव तत्पर।",
+                        "नमस्ते $name! सभी प्रणालियाँ सुचारू रूप से कार्य कर रही हैं। बताइए क्या आदेश है?"
                     ).random()
                 }
 
-                // Identity
-                lower.contains("कौन हो") || lower.contains("who are you") || lower.contains("tum kaun ho") -> {
-                    "मैं $yuzin हूँ — तुम्हारा पर्सनल एआई साथी। मैं तुम्हारे नोट्स, रिमाइंडर्स और बातचीत याद रखता हूँ ताकि तुम्हारा दिन आसान बना सकूँ।"
+                // Identity - JARVIS Caliber
+                lower.contains("कौन हो") || lower.contains("who are you") || lower.contains("tum kaun ho") || lower.contains("tera naam") -> {
+                    "मैं $yuzin हूँ — जार्विस (J.A.R.V.I.S.) की तरह शांत, तार्किक और निष्ठावान आपका व्यक्तिगत कृत्रिम बुद्धिमत्ता साथी। मैं आपके नोट्स, रिमाइंडर्स, विज्ञान और दैनिक कार्यों में आपकी सहायता के लिए तैयार हूँ, $name।"
                 }
 
                 // Help & Capabilities
                 lower.contains("help") || lower.contains("मदद") || lower.contains("kya kar sakte ho") -> {
-                    "मैं कई काम कर सकता हूँ: किसी भी विषय पर रिसर्च, रिमाइंडर्स शेड्यूल करना, नोट्स और टास्क मैनेज करना, या बस एक अच्छे दोस्त की तरह बात करना।"
+                    "मेरी मुख्य क्षमताएं: किसी भी वैज्ञानिक या तकनीकी विषय का स्पष्ट विश्लेषण, सटीक गणितीय गणनाएं, रिमाइंडर्स व टाइमर का निर्धारण, और आपकी आवश्यकताओं के अनुसार सहज संवाद।"
                 }
 
                 // Jokes
@@ -226,28 +233,29 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
                 // Greetings
                 lower.contains("hello") || lower.contains("hey") || lower.contains("hi") || lower.contains("kya scene") || lower == "sup" -> {
                     listOf(
-                        "Hey! Kya scene hai? Aaj kiske baare mein baat karni hai?",
-                        "Arre dost! All good? Batao aaj kya chal raha hai?",
-                        "Hey there! Ready to help, batao kya explore karein aaj?"
+                        "Hey $name! All systems operational. Batao aaj kya explore karein?",
+                        "At your service, $name! Sab set hai, batao aaj kis subject par kaam karna hai?",
+                        "Hey there, $name. Ready for whatever you have planned today."
                     ).random()
                 }
 
-                // Identity
-                lower.contains("who are you") || lower.contains("kaun ho") || lower.contains("tum kaun ho") -> {
-                    "Main hoon $yuzin — tumhara digital companion. Main tumhare notes, reminders aur ideas organize karne mein help karta hoon, aur jab man kare tab thoughtful chat ke liye ready hoon."
+                // Identity - JARVIS Caliber
+                lower.contains("who are you") || lower.contains("kaun ho") || lower.contains("tum kaun ho") || lower.contains("tera naam") -> {
+                    "Main hoon $yuzin — tumhara synthetic AI companion, inspired by the poise, intellect aur loyalty of J.A.R.V.I.S. Notes, minute-accurate reminders, deep science concepts aur calculations — at your service, $name!"
                 }
 
                 // Jokes
                 lower.contains("joke") || lower.contains("funny") -> {
                     listOf(
                         "Programming joke suno: A SQL query walks into a bar, walks up to two tables and asks: 'Can I join you?'",
-                        "Ek developer ne coffee pii aur bola: 'Code is running, and for once, so is my brain!'"
+                        "Ek developer ne coffee pii aur bola: 'Code is running, and for once, so is my brain!'",
+                        "Tony Stark once asked JARVIS for a joke. JARVIS replied: 'Your current sleep schedule, sir.'"
                     ).random()
                 }
 
                 // Capabilities / Help
                 lower.contains("help") || lower.contains("kya kar sakte ho") || lower.contains("what can you do") -> {
-                    "Main tumhare tasks manage kar sakta hoon, minute-accurate reminders set kar sakta hoon, deep concepts explain kar sakta hoon, aur natural conversational style mein discuss kar sakta hoon."
+                    "Main minute-accurate reminders schedule kar sakta hoon, arithmetic calculations solve kar sakta hoon, deep scientific & technical concepts break down kar sakta hoon, aur JARVIS ki tarah clean voice mein interact kar sakta hoon."
                 }
 
                 // Assistant / Explanations / Factual / How-to
@@ -271,20 +279,20 @@ class ConversationEngine(private val geminiApiService: GeminiApiService) {
                 // Greetings
                 lower == "hello" || lower == "hey" || lower == "hi" || lower.startsWith("hello ") || lower.startsWith("hey ") || lower.startsWith("hi ") -> {
                     listOf(
-                        "Hey! What's on your mind today?",
-                        "Good to hear from you. What are we diving into?",
-                        "Hello! How are things going today?"
+                        "Good day, $name. All systems are online and operational. How may I assist you today?",
+                        "At your service, $name. What shall we explore or accomplish?",
+                        "Hello, $name. Standing by for your instructions."
                     ).random()
                 }
 
-                // Identity
+                // Identity - JARVIS Caliber
                 lower.contains("who are you") || lower.contains("what is your name") -> {
-                    "I'm $yuzin, your personal AI companion. I help you think through ideas, stay organized with reminders and tasks, and keep track of what matters to you."
+                    "I am $yuzin, your synthetic intelligence companion—modeled with the poise, analytical intellect, and loyalty of J.A.R.V.I.S. I assist with scientific research, calculations, minute-accurate reminders, and daily workflows, $name."
                 }
 
                 // Capabilities
                 lower.contains("what can you do") || lower.contains("how can you help") || lower == "help" -> {
-                    "I can help you explore research topics, schedule minute-accurate reminders, manage notes and to-dos, set system timers, or just chat in whatever tone you prefer."
+                    "My core competencies include: solving instant mathematical calculations, first-principles scientific & technical analysis, scheduling persistent reminders and system timers, and delivering spoken responses with precision."
                 }
 
                 // Memories

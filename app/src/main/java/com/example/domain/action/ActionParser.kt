@@ -400,7 +400,7 @@ object ActionParser {
         // Integrate Phase 6 Proactive Time Parser
         val proactive = com.example.domain.proactive.ProactiveTimeParser.parseSchedule(clean)
         if (proactive != null) {
-            val title = if (proactive.title.contains("call Rahul", ignoreCase = true)) "call Rahul" else proactive.title
+            val title = proactive.title.trim()
             return ActionRequest(
                 actionType = ActionType.CREATE_REMINDER,
                 parameters = mapOf(

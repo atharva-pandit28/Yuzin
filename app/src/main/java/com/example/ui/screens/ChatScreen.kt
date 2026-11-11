@@ -51,7 +51,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     viewModel: YuzinViewModel,
@@ -75,7 +75,8 @@ fun ChatScreen(
     val statusNotice by viewModel.ttsService.statusNotice.collectAsState()
     val wakeStatus by WakePhraseManager.status.collectAsState()
 
-    var inputText by remember { mutableStateOf("") }
+    val inputText by viewModel.composerText.collectAsState()
+    val isImeVisible = WindowInsets.isImeVisible
 
     // Audio permission launcher
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -101,8 +102,8 @@ fun ChatScreen(
         }
     }
 
-    // Auto scroll to bottom when messages update
-    LaunchedEffect(messages.size, orbState) {
+    // Auto scroll to bottom when messages update or keyboard opens
+    LaunchedEffect(messages.size, orbState, isImeVisible) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }
@@ -135,18 +136,19 @@ fun ChatScreen(
                                 modifier = Modifier.testTag("app_title_text")
                             )
                             Spacer(modifier = Modifier.width(8.dp))
+                            val isWakeActive = profile.wakeWordEnabled || wakeStatus == com.example.domain.wake.WakeServiceStatus.LISTENING
                             // Status Pill
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (profile.wakeWordEnabled) colors.primary.copy(alpha = 0.15f) else colors.surfaceVariant,
+                                color = if (isWakeActive) colors.primary.copy(alpha = 0.15f) else colors.surfaceVariant,
                                 border = androidx.compose.foundation.BorderStroke(
                                     0.5.dp,
-                                    if (profile.wakeWordEnabled) colors.primary.copy(alpha = 0.4f) else colors.outline
+                                    if (isWakeActive) colors.primary.copy(alpha = 0.4f) else colors.outline
                                 ),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
-                                        if (!profile.wakeWordEnabled) {
+                                        if (!isWakeActive) {
                                             val hasAudio = androidx.core.content.ContextCompat.checkSelfPermission(
                                                 context,
                                                 Manifest.permission.RECORD_AUDIO
@@ -171,12 +173,12 @@ fun ChatScreen(
                                         modifier = Modifier
                                             .size(6.dp)
                                             .clip(CircleShape)
-                                            .background(if (profile.wakeWordEnabled) colors.primary else colors.textMuted)
+                                            .background(if (isWakeActive) colors.primary else colors.textMuted)
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
-                                        text = if (profile.wakeWordEnabled) "Wake: Active" else "Wake: Off",
-                                        color = if (profile.wakeWordEnabled) colors.primary else colors.textMuted,
+                                        text = if (isWakeActive) "Wake: Active" else "Wake: Off",
+                                        color = if (isWakeActive) colors.primary else colors.textMuted,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -241,11 +243,12 @@ fun ChatScreen(
         bottomBar = {
             ChatBottomInputBar(
                 inputText = inputText,
-                onInputTextChange = { inputText = it },
+                onInputTextChange = { viewModel.updateComposerText(it) },
                 onSendMessage = {
                     if (inputText.isNotBlank()) {
-                        viewModel.sendMessage(inputText)
-                        inputText = ""
+                        val toSend = inputText
+                        viewModel.updateComposerText("")
+                        viewModel.sendMessage(toSend)
                     }
                 },
                 orbState = orbState,
@@ -311,17 +314,18 @@ fun ChatScreen(
                 }
             }
 
-            // Minimal Orb Hero Bar & Status Indicator
+            // Minimal Orb Hero Bar & Status Indicator (Responsive when keyboard is active)
+            val orbSize = if (isImeVisible) 52.dp else 105.dp
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = if (isImeVisible) 4.dp else 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     YuzinOrb(
                         state = orbState,
-                        size = 110.dp,
+                        size = orbSize,
                         audioLevel = audioLevel,
                         onClick = {
                             if (isSpeaking) {
@@ -332,8 +336,10 @@ fun ChatScreen(
                         }
                     )
 
-                    Spacer(modifier = Modifier.height(6.dp))
-                    StateIndicatorBadge(state = orbState, errorMessage = errorMessage)
+                    if (!isImeVisible) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        StateIndicatorBadge(state = orbState, errorMessage = errorMessage)
+                    }
                 }
             }
 
@@ -698,7 +704,9 @@ private fun ChatBottomInputBar(
 
     Surface(
         color = colors.surface,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .imePadding(),
         tonalElevation = 6.dp
     ) {
         Column(
