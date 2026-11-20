@@ -1,0 +1,317 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private root account metadata for an authenticated Yuzin user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "Account email address (optional, PII isolated to owner)." },
+        "authProvider": { "type": "string", "description": "Primary authentication provider identifier." },
+        "activeNotificationDeviceId": { "type": "string", "description": "Optional preferred device ID for multi-device notification routing." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when account record was created (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest update (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "displayName", "authProvider", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Synced core profile, voice, and language preferences (excludes device-local permissions).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "userName": { "type": "string" },
+        "aiNickname": { "type": "string" },
+        "primaryLanguage": { "type": "string" },
+        "secondaryLanguages": { "type": "string" },
+        "voiceGender": { "type": "string" },
+        "voiceName": { "type": "string" },
+        "speakingSpeed": { "type": "number" },
+        "speakingPitch": { "type": "number" },
+        "autoSpeakResponse": { "type": "boolean" },
+        "spokenResponseEnabled": { "type": "boolean" },
+        "voiceConversationEnabled": { "type": "boolean" },
+        "interruptWhileSpeaking": { "type": "boolean" },
+        "onboardingCompleted": { "type": "boolean" },
+        "currentPresetName": { "type": "string" },
+        "interests": { "type": "string" },
+        "wakeWordPhrase": { "type": "string" },
+        "memoryEnabled": { "type": "boolean" },
+        "ttsEngineMode": { "type": "string" },
+        "adaptivePacing": { "type": "string" },
+        "conversationTone": { "type": "string" },
+        "codeSwitchingStyle": { "type": "string" },
+        "researchMode": { "type": "string" },
+        "conversationGear": { "type": "string" },
+        "clientUpdatedAt": { "type": "integer" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "aiNickname", "primaryLanguage", "clientUpdatedAt", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "PersonalityPreferences": {
+      "title": "PersonalityPreferences",
+      "description": "Synced personality trait sliders.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "humor": { "type": "number" },
+        "sarcasm": { "type": "number" },
+        "darkHumor": { "type": "number" },
+        "directness": { "type": "number" },
+        "debate": { "type": "number" },
+        "emotionalSupport": { "type": "number" },
+        "verbosity": { "type": "number" },
+        "formality": { "type": "number" },
+        "curiosity": { "type": "number" },
+        "clientUpdatedAt": { "type": "integer" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "humor", "sarcasm", "darkHumor", "directness", "debate", "emotionalSupport", "verbosity", "formality", "curiosity", "clientUpdatedAt", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "ProactivePreferences": {
+      "title": "ProactivePreferences",
+      "description": "Synced proactive companion check-in, briefing, and quiet hours schedule (excludes device notification/mic permission flags).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "proactiveEnabled": { "type": "boolean" },
+        "checkInsEnabled": { "type": "boolean" },
+        "checkInFrequency": { "type": "string" },
+        "checkInTimeHour": { "type": "integer" },
+        "checkInTimeMinute": { "type": "integer" },
+        "dailySummaryEnabled": { "type": "boolean" },
+        "morningSummaryHour": { "type": "integer" },
+        "morningSummaryMinute": { "type": "integer" },
+        "eveningSummaryHour": { "type": "integer" },
+        "eveningSummaryMinute": { "type": "integer" },
+        "dailySummaryPreference": { "type": "string" },
+        "quietHoursEnabled": { "type": "boolean" },
+        "quietHoursStartHour": { "type": "integer" },
+        "quietHoursStartMinute": { "type": "integer" },
+        "quietHoursEndHour": { "type": "integer" },
+        "quietHoursEndMinute": { "type": "integer" },
+        "allowUrgentDuringQuietHours": { "type": "boolean" },
+        "clientUpdatedAt": { "type": "integer" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "proactiveEnabled", "checkInsEnabled", "dailySummaryEnabled", "quietHoursEnabled", "clientUpdatedAt", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "ConversationSession": {
+      "title": "ConversationSession",
+      "description": "Synced conversation thread metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "lastUpdated": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "summary", "lastUpdated", "deleted", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "ConversationMessage": {
+      "title": "ConversationMessage",
+      "description": "Individual message inside a user's conversation session.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "sender": { "type": "string", "enum": ["user", "yuzin"] },
+        "text": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "memoryExtracted": { "type": "string" },
+        "researched": { "type": "boolean" },
+        "researchSourcesJson": { "type": "string" },
+        "researchStatus": { "type": "string" },
+        "liveGemini": { "type": "boolean" },
+        "clientUpdatedAt": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sessionId", "sender", "text", "timestamp", "clientUpdatedAt", "deleted", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Synced long-term user memory across Yuzin's 5 cognitive layers.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string" },
+        "content": { "type": "string" },
+        "confidence": { "type": "string" },
+        "layer": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "sourceContext": { "type": "string" },
+        "lastAccessedAt": { "type": "integer" },
+        "clientUpdatedAt": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "content", "confidence", "layer", "timestamp", "lastAccessedAt", "clientUpdatedAt", "deleted", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "UserNote": {
+      "title": "UserNote",
+      "description": "Synced user note.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "noteCreatedAt": { "type": "integer" },
+        "clientUpdatedAt": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "content", "noteCreatedAt", "clientUpdatedAt", "deleted", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "UserTask": {
+      "title": "UserTask",
+      "description": "Synced user task.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "taskCreatedAt": { "type": "integer" },
+        "dueTimeEpochMillis": { "type": "integer" },
+        "clientUpdatedAt": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "completed", "taskCreatedAt", "clientUpdatedAt", "deleted", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "ScheduledReminder": {
+      "title": "ScheduledReminder",
+      "description": "Synced reminder with delivery/snooze state for cross-device notification dedup.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "dueTimeEpochMillis": { "type": "integer" },
+        "completed": { "type": "boolean" },
+        "snoozed": { "type": "boolean" },
+        "snoozeCount": { "type": "integer" },
+        "snoozeUntilEpochMillis": { "type": "integer" },
+        "recurrenceRule": { "type": "string" },
+        "category": { "type": "string" },
+        "reminderCreatedAt": { "type": "integer" },
+        "deliveredAt": { "type": "integer" },
+        "deliveredByDeviceId": { "type": "string" },
+        "status": { "type": "string" },
+        "contactDisplayName": { "type": "string" },
+        "contactPhoneNumber": { "type": "string" },
+        "clientUpdatedAt": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "dueTimeEpochMillis", "completed", "snoozed", "snoozeCount", "recurrenceRule", "category", "reminderCreatedAt", "status", "clientUpdatedAt", "deleted", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "ProactiveFollowUp": {
+      "title": "ProactiveFollowUp",
+      "description": "Synced user-approved proactive follow-up.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "normalizedKey": { "type": "string" },
+        "contextSnippet": { "type": "string" },
+        "category": { "type": "string" },
+        "suggestedTimeEpochMillis": { "type": "integer" },
+        "sourceSessionId": { "type": "string" },
+        "sourceTurnTimestamp": { "type": "integer" },
+        "status": { "type": "string" },
+        "userApproved": { "type": "boolean" },
+        "followUpAttempts": { "type": "integer" },
+        "lastFollowedUpAt": { "type": "integer" },
+        "snoozeUntilEpochMillis": { "type": "integer" },
+        "notificationDeliveredAt": { "type": "integer" },
+        "followUpCreatedAt": { "type": "integer" },
+        "clientUpdatedAt": { "type": "integer" },
+        "deleted": { "type": "boolean" },
+        "updatedByDeviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "normalizedKey", "category", "status", "userApproved", "followUpAttempts", "followUpCreatedAt", "clientUpdatedAt", "deleted", "updatedByDeviceId", "createdAt", "updatedAt"]
+    },
+    "UserDevice": {
+      "title": "UserDevice",
+      "description": "Registered Android device linked to a user account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "platform": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "notificationsActive": { "type": "boolean" },
+        "lastSeenAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceName", "platform", "appVersion", "notificationsActive", "lastSeenAt", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private root user account profile scoped strictly to authenticated UID."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Synced Yuzin personality, voice, and companion preferences."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ConversationSession" },
+      "description": "User-owned conversation sessions."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessage" },
+      "description": "User-owned conversation messages."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "User-owned long-term cognitive memories."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/UserNote" },
+      "description": "User-owned notes."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/UserTask" },
+      "description": "User-owned tasks."
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/ScheduledReminder" },
+      "description": "User-owned scheduled reminders."
+    },
+    "/users/{userId}/follow_ups/{followUpId}": {
+      "schema": { "$ref": "#/entities/ProactiveFollowUp" },
+      "description": "User-approved proactive follow-ups."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserDevice" },
+      "description": "Devices connected to the user's account."
+    }
+  }
+}

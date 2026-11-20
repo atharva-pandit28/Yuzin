@@ -244,17 +244,23 @@ class NeuralCloudTtsProvider(
     }
 
     override fun stop() {
-        mainHandler.post {
-            try {
-                mediaPlayer?.let { mp ->
-                    if (mp.isPlaying) mp.stop()
-                    mp.reset()
-                    mp.release()
-                }
-            } catch (_: Exception) {}
-            mediaPlayer = null
-            _isSpeaking.value = false
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            stopInternal()
+        } else {
+            mainHandler.post { stopInternal() }
         }
+    }
+
+    private fun stopInternal() {
+        try {
+            mediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+                mp.release()
+            }
+        } catch (_: Exception) {}
+        mediaPlayer = null
+        _isSpeaking.value = false
     }
 
     override fun shutdown() {

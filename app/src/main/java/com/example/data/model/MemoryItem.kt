@@ -58,7 +58,13 @@ data class MemoryItem(
     val layer: String = MemoryLayer.SEMANTIC.name, // "SHORT_TERM", "EPISODIC", "SEMANTIC", "PROJECT", "INTERACTION"
     val timestamp: Long = System.currentTimeMillis(),
     val sourceContext: String = "",
-    val lastAccessedAt: Long = System.currentTimeMillis()
+    val lastAccessedAt: Long = System.currentTimeMillis(),
+    val cloudId: String = java.util.UUID.randomUUID().toString(),
+    val ownerId: String = "local_user",
+    val updatedAt: Long = timestamp,
+    val syncStatus: String = SyncRecordStatus.LOCAL_ONLY,
+    val isDeleted: Boolean = false,
+    val updatedByDeviceId: String = ""
 ) {
     val memoryLayer: MemoryLayer
         get() = MemoryLayer.fromString(layer)

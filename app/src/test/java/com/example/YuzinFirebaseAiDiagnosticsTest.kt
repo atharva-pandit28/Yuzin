@@ -19,13 +19,14 @@ import org.robolectric.annotation.Config
 class YuzinFirebaseAiDiagnosticsTest {
 
     @Test
-    fun testAllEightDiagnosticCodesExist() {
+    fun testAllDiagnosticCodesExist() {
         val expectedCodes = listOf(
             AiDiagnosticCode.LIVE_SUCCESS,
             AiDiagnosticCode.FIREBASE_NOT_INITIALIZED,
             AiDiagnosticCode.APP_CHECK_FAILURE,
             AiDiagnosticCode.NETWORK_FAILURE,
             AiDiagnosticCode.MODEL_UNAVAILABLE,
+            AiDiagnosticCode.QUOTA_EXCEEDED,
             AiDiagnosticCode.REQUEST_TIMEOUT,
             AiDiagnosticCode.EMPTY_RESPONSE,
             AiDiagnosticCode.OFFLINE_LOCAL_MODE
@@ -128,9 +129,18 @@ class YuzinFirebaseAiDiagnosticsTest {
             primaryEx = ex,
             isConfigured = true
         )
-        assertEquals(AiDiagnosticCode.MODEL_UNAVAILABLE, diagnostic.code)
+        assertEquals(AiDiagnosticCode.QUOTA_EXCEEDED, diagnostic.code)
         assertEquals(429, diagnostic.httpStatusCode)
         assertFalse(diagnostic.isLiveGemini)
+        assertTrue(diagnostic.summary.contains("Quota", ignoreCase = true))
+    }
+
+    @Test
+    fun testLiveSuccessDiagnostic() {
+        val diagnostic = AiDiagnostic.liveSuccess("gemini-3.8-flash")
+        assertEquals(AiDiagnosticCode.LIVE_SUCCESS, diagnostic.code)
+        assertTrue(diagnostic.isLiveGemini)
+        assertEquals("gemini-3.8-flash", diagnostic.modelAttempted)
     }
 
     @Test

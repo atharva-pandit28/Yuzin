@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,7 +13,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -20,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,8 +50,18 @@ fun OnboardingScreen(
     var step by remember { mutableIntStateOf(1) }
     val totalSteps = 9
 
+    val context = LocalContext.current
+    val activityContext = remember(context) {
+        var cur: Context = context
+        while (cur is ContextWrapper && cur !is Activity) {
+            cur = cur.baseContext
+        }
+        cur
+    }
     val userProfile by viewModel.userProfile.collectAsState()
     val buttonStatuses by viewModel.buttonTestStatuses.collectAsState()
+    val authState by viewModel.authState.collectAsState()
+    val accountStatusMessage by viewModel.accountStatusMessage.collectAsState()
 
     var userNameInput by remember { mutableStateOf(userProfile.userName) }
     var aiNicknameInput by remember { mutableStateOf(userProfile.aiNickname) }
@@ -57,19 +73,21 @@ fun OnboardingScreen(
     var initialSecretNote by remember { mutableStateOf("") }
 
     val scrollState = rememberScrollState()
+    val colors = LocalYuzinColors.current
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(YuzinVoid)
+            .background(colors.background)
             .statusBarsPadding()
-            .navigationBarsPadding()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp)
-                .verticalScroll(scrollState),
+                .widthIn(max = 560.dp)
+                .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(modifier = Modifier.height(16.dp))
@@ -86,8 +104,8 @@ fun OnboardingScreen(
                         .weight(1f)
                         .height(6.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = YuzinCyanPrimary,
-                    trackColor = YuzinSurfaceElevated
+                    color = colors.primary,
+                    trackColor = colors.surfaceElevated
                 )
 
                 Spacer(modifier = Modifier.width(16.dp))
@@ -97,21 +115,30 @@ fun OnboardingScreen(
                         viewModel.completeOnboarding()
                         onFinished()
                     },
-                    modifier = Modifier.testTag("skip_onboarding_button")
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("skip_onboarding_button")
                 ) {
-                    Text("Skip", color = YuzinTextSecondary, fontSize = 14.sp)
+                    Text("Skip", color = colors.textSecondary, fontSize = 14.sp)
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(modifier = Modifier.height(16.dp))
 
-            // Friendly Orb
-            YuzinOrb(
-                state = OrbState.IDLE,
-                size = 140.dp
-            )
+                // Friendly Orb
+                YuzinOrb(
+                    state = OrbState.IDLE,
+                    size = 120.dp
+                )
 
-            Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(20.dp))
 
             // Step Content
             AnimatedContent(
@@ -136,13 +163,56 @@ fun OnboardingScreen(
                             OutlinedTextField(
                                 value = userNameInput,
                                 onValueChange = { userNameInput = it },
-                                placeholder = { Text("Your name or nickname", color = YuzinTextMuted) },
+                                placeholder = { Text("Your name or nickname", color = colors.textMuted) },
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("onboarding_user_name_input"),
                                 colors = outlinedFieldColors()
                             )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            val isSigningIn = authState is com.example.data.model.AuthState.SigningIn
+                            OutlinedButton(
+                                onClick = { viewModel.signInWithGoogle(activityContext) },
+                                enabled = !isSigningIn,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("onboarding_google_signin_btn"),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline)
+                            ) {
+                                if (isSigningIn) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Signing in…", color = colors.primary, fontSize = 13.sp)
+                                } else {
+                                    Icon(
+                                        Icons.Default.AccountCircle,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        "Already have an account? Sign in with Google",
+                                        color = colors.textSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                            if (!accountStatusMessage.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = accountStatusMessage.orEmpty(),
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
 
                         2 -> {
@@ -154,7 +224,7 @@ fun OnboardingScreen(
                             OutlinedTextField(
                                 value = aiNicknameInput,
                                 onValueChange = { aiNicknameInput = it },
-                                placeholder = { Text("e.g. Yuzin, Zee, Echo", color = YuzinTextMuted) },
+                                placeholder = { Text("e.g. Yuzin, Zee, Echo", color = colors.textMuted) },
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -181,8 +251,8 @@ fun OnboardingScreen(
                                         onClick = { languageChoice = lang },
                                         label = { Text(lang) },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = YuzinCyanPrimary.copy(alpha = 0.2f),
-                                            selectedLabelColor = YuzinCyanPrimary
+                                            selectedContainerColor = colors.primary.copy(alpha = 0.2f),
+                                            selectedLabelColor = colors.primary
                                         ),
                                         modifier = Modifier.padding(horizontal = 4.dp)
                                     )
@@ -206,16 +276,17 @@ fun OnboardingScreen(
                                         onClick = {
                                             viewModel.selectVoicePresentation(gender)
                                         },
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                         colors = ButtonDefaults.outlinedButtonColors(
-                                            containerColor = if (isSelected) YuzinVioletSecondary.copy(alpha = 0.25f) else Color.Transparent
+                                            containerColor = if (isSelected) colors.secondary.copy(alpha = 0.2f) else Color.Transparent
                                         ),
                                         border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(
                                             brush = androidx.compose.ui.graphics.SolidColor(
-                                                if (isSelected) YuzinVioletSecondary else YuzinSurfaceBorder
+                                                if (isSelected) colors.secondary else colors.outline
                                             )
                                         )
                                     ) {
-                                        Text(gender, color = if (isSelected) YuzinVioletGlow else YuzinTextPrimary)
+                                        Text(gender, color = if (isSelected) colors.secondary else colors.textPrimary)
                                     }
                                 }
                             }
@@ -226,10 +297,12 @@ fun OnboardingScreen(
                             FilledTonalButton(
                                 onClick = { viewModel.testVoice() },
                                 colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = YuzinSurfaceElevated,
-                                    contentColor = YuzinCyanPrimary
+                                    containerColor = colors.surfaceElevated,
+                                    contentColor = colors.primary
                                 ),
-                                modifier = Modifier.testTag("preview_voice_btn")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("preview_voice_btn")
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -247,9 +320,9 @@ fun OnboardingScreen(
                                         else -> ""
                                     },
                                     color = when (previewStatus.phase) {
-                                        TestButtonPhase.ERROR -> YuzinWarning
-                                        TestButtonPhase.DONE -> YuzinSuccess
-                                        else -> YuzinCyanPrimary
+                                        TestButtonPhase.ERROR -> StateWarning
+                                        TestButtonPhase.DONE -> StateSuccess
+                                        else -> colors.primary
                                     },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
@@ -272,13 +345,14 @@ fun OnboardingScreen(
                                         .clickable {
                                             selectedPresetName = preset.name
                                             viewModel.applyPreset(preset)
+                                            sarcasmLevel = preset.profile.sarcasm
                                         },
                                     colors = CardDefaults.cardColors(
-                                        containerColor = if (isSelected) YuzinSurfaceElevated else YuzinSurface
+                                        containerColor = if (isSelected) colors.surfaceElevated else colors.surface
                                     ),
                                     border = androidx.compose.foundation.BorderStroke(
                                         1.dp,
-                                        if (isSelected) YuzinCyanPrimary else YuzinSurfaceBorder
+                                        if (isSelected) colors.primary else colors.outline
                                     )
                                 ) {
                                     Row(
@@ -288,14 +362,14 @@ fun OnboardingScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 preset.name,
-                                                color = if (isSelected) YuzinCyanPrimary else YuzinTextPrimary,
+                                                color = if (isSelected) colors.primary else colors.textPrimary,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 15.sp
                                             )
-                                            Text(preset.description, color = YuzinTextSecondary, fontSize = 12.sp)
+                                            Text(preset.description, color = colors.textSecondary, fontSize = 12.sp)
                                         }
                                         if (isSelected) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = YuzinCyanPrimary)
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = colors.primary)
                                         }
                                     }
                                 }
@@ -310,7 +384,7 @@ fun OnboardingScreen(
                             Spacer(modifier = Modifier.height(24.dp))
                             Text(
                                 "Sarcasm Level: ${(sarcasmLevel * 100).toInt()}%",
-                                color = YuzinCyanPrimary,
+                                color = colors.primary,
                                 fontWeight = FontWeight.Medium
                             )
                             Slider(
@@ -319,9 +393,9 @@ fun OnboardingScreen(
                                 valueRange = 0f..1f,
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = SliderDefaults.colors(
-                                    thumbColor = YuzinCyanPrimary,
-                                    activeTrackColor = YuzinCyanPrimary,
-                                    inactiveTrackColor = YuzinSurfaceBorder
+                                    thumbColor = colors.primary,
+                                    activeTrackColor = colors.primary,
+                                    inactiveTrackColor = colors.outline
                                 )
                             )
                             Text(
@@ -330,7 +404,7 @@ fun OnboardingScreen(
                                     sarcasmLevel < 0.7f -> "Playful teasing, witty comebacks."
                                     else -> "Brutally sarcastic best-friend roasts."
                                 },
-                                color = YuzinTextSecondary,
+                                color = colors.textSecondary,
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center
                             )
@@ -354,11 +428,11 @@ fun OnboardingScreen(
                                         .padding(vertical = 6.dp)
                                         .clickable { debateChoice = option },
                                     colors = CardDefaults.cardColors(
-                                        containerColor = if (isSelected) YuzinSurfaceElevated else YuzinSurface
+                                        containerColor = if (isSelected) colors.surfaceElevated else colors.surface
                                     ),
                                     border = androidx.compose.foundation.BorderStroke(
                                         1.dp,
-                                        if (isSelected) YuzinVioletSecondary else YuzinSurfaceBorder
+                                        if (isSelected) colors.secondary else colors.outline
                                     )
                                 ) {
                                     Row(
@@ -367,12 +441,12 @@ fun OnboardingScreen(
                                     ) {
                                         Text(
                                             option,
-                                            color = if (isSelected) YuzinVioletGlow else YuzinTextPrimary,
+                                            color = if (isSelected) colors.secondary else colors.textPrimary,
                                             fontSize = 14.sp,
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (isSelected) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = YuzinVioletSecondary)
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = colors.secondary)
                                         }
                                     }
                                 }
@@ -388,7 +462,7 @@ fun OnboardingScreen(
                             OutlinedTextField(
                                 value = interestsInput,
                                 onValueChange = { interestsInput = it },
-                                placeholder = { Text("e.g. Cinema, AI, Space, Coding, Rock music", color = YuzinTextMuted) },
+                                placeholder = { Text("e.g. Cinema, AI, Space, Coding, Rock music", color = colors.textMuted) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(110.dp),
@@ -405,7 +479,7 @@ fun OnboardingScreen(
                             OutlinedTextField(
                                 value = initialSecretNote,
                                 onValueChange = { initialSecretNote = it },
-                                placeholder = { Text("A project you're working on, a big goal, or leave empty!", color = YuzinTextMuted) },
+                                placeholder = { Text("A project you're working on, a big goal, or leave empty!", color = colors.textMuted) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(110.dp),
@@ -416,55 +490,83 @@ fun OnboardingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+            }
 
-            // Navigation Next / Finish
-            Button(
-                onClick = {
-                    if (step < totalSteps) {
-                        step++
-                    } else {
-                        // Save complete profile
-                        val current = userProfile
-                        val updated = current.copy(
-                            userName = userNameInput.ifBlank { "Friend" },
-                            aiNickname = aiNicknameInput.ifBlank { "Yuzin" },
-                            primaryLanguage = languageChoice,
-                            currentPresetName = selectedPresetName,
-                            sarcasm = sarcasmLevel,
-                            interests = interestsInput,
-                            isOnboardingCompleted = true
-                        )
-                        viewModel.updateProfile(updated)
+            Spacer(modifier = Modifier.height(12.dp))
 
-                        if (initialSecretNote.isNotBlank()) {
-                            viewModel.addMemory(
-                                category = "Goal",
-                                content = initialSecretNote,
-                                confidence = "Confirmed"
-                            )
-                        }
-
-                        onFinished()
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .testTag("onboarding_continue_button"),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = YuzinCyanPrimary,
-                    contentColor = Color(0xFF001F29)
-                ),
-                shape = RoundedCornerShape(27.dp)
+            // Navigation Back / Next / Finish (pinned outside scroll)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (step < totalSteps) "Next" else "Meet Yuzin",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+                if (step > 1) {
+                    OutlinedButton(
+                        onClick = { step-- },
+                        modifier = Modifier
+                            .height(54.dp)
+                            .testTag("onboarding_back_button"),
+                        shape = RoundedCornerShape(27.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (step < totalSteps) {
+                            step++
+                        } else {
+                            // Map Step 7 disagreement preference cleanly to debate & tone
+                            val (mappedDebate, mappedTone) = when {
+                                debateChoice.startsWith("Challenge") -> 0.8f to "Direct & Challenging"
+                                debateChoice.startsWith("Mostly listen") -> 0.2f to "Gentle & Supportive"
+                                else -> 0.55f to "Balanced Companion"
+                            }
+                            val current = userProfile
+                            val updated = current.copy(
+                                userName = userNameInput.ifBlank { "Friend" },
+                                aiNickname = aiNicknameInput.ifBlank { "Yuzin" },
+                                primaryLanguage = languageChoice,
+                                currentPresetName = selectedPresetName,
+                                sarcasm = sarcasmLevel,
+                                debate = mappedDebate,
+                                conversationTone = mappedTone,
+                                interests = interestsInput,
+                                isOnboardingCompleted = true
+                            )
+                            viewModel.updateProfile(updated)
+
+                            if (initialSecretNote.isNotBlank()) {
+                                viewModel.addMemory(
+                                    category = "Goal",
+                                    content = initialSecretNote,
+                                    confidence = "Confirmed"
+                                )
+                            }
+
+                            onFinished()
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp)
+                        .testTag("onboarding_continue_button"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                    ),
+                    shape = RoundedCornerShape(27.dp)
+                ) {
+                    Text(
+                        text = if (step < totalSteps) "Next" else "Meet Yuzin",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -474,9 +576,10 @@ fun OnboardingScreen(
 
 @Composable
 private fun StepHeader(question: String, subtext: String) {
+    val colors = LocalYuzinColors.current
     Text(
         text = question,
-        color = YuzinTextPrimary,
+        color = colors.textPrimary,
         fontSize = 22.sp,
         fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Center
@@ -484,7 +587,7 @@ private fun StepHeader(question: String, subtext: String) {
     Spacer(modifier = Modifier.height(8.dp))
     Text(
         text = subtext,
-        color = YuzinTextSecondary,
+        color = colors.textSecondary,
         fontSize = 14.sp,
         textAlign = TextAlign.Center,
         lineHeight = 20.sp
@@ -492,11 +595,14 @@ private fun StepHeader(question: String, subtext: String) {
 }
 
 @Composable
-private fun outlinedFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = YuzinCyanPrimary,
-    unfocusedBorderColor = YuzinSurfaceBorder,
-    focusedTextColor = YuzinTextPrimary,
-    unfocusedTextColor = YuzinTextPrimary,
-    focusedContainerColor = YuzinSurface,
-    unfocusedContainerColor = YuzinSurface
-)
+private fun outlinedFieldColors(): TextFieldColors {
+    val colors = LocalYuzinColors.current
+    return OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.primary,
+        unfocusedBorderColor = colors.outline,
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        focusedContainerColor = colors.surface,
+        unfocusedContainerColor = colors.surface
+    )
+}

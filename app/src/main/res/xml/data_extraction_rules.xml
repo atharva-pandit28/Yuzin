@@ -1,19 +1,19 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <exclude domain="database" path="yuzin_database" />
+        <exclude domain="database" path="yuzin_database-wal" />
+        <exclude domain="database" path="yuzin_database-shm" />
+        <exclude domain="sharedpref" path="yuzin_device_prefs.xml" />
+        <exclude domain="sharedpref" path="yuzin_auth_prefs.xml" />
+        <exclude domain="sharedpref" path="yuzin_wake_prefs.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="database" path="yuzin_database" />
+        <exclude domain="database" path="yuzin_database-wal" />
+        <exclude domain="database" path="yuzin_database-shm" />
+        <exclude domain="sharedpref" path="yuzin_device_prefs.xml" />
+        <exclude domain="sharedpref" path="yuzin_auth_prefs.xml" />
+        <exclude domain="sharedpref" path="yuzin_wake_prefs.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

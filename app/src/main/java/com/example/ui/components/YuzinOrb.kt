@@ -18,6 +18,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.*
@@ -95,26 +99,39 @@ fun YuzinOrb(
         OrbState.ERROR -> 0.98f
     }
 
+    val colors = LocalYuzinColors.current
     val primaryColor = when (state) {
-        OrbState.IDLE -> YuzinCyanPrimary
-        OrbState.LISTENING -> Color(0xFF00FFCC)
-        OrbState.THINKING -> YuzinVioletSecondary
-        OrbState.SPEAKING -> Color(0xFF38BDF8)
-        OrbState.ERROR -> YuzinError
+        OrbState.IDLE -> colors.primary
+        OrbState.LISTENING -> colors.secondary
+        OrbState.THINKING -> colors.tertiary
+        OrbState.SPEAKING -> colors.primaryGlow
+        OrbState.ERROR -> StateError
     }
 
     val secondaryColor = when (state) {
-        OrbState.IDLE -> YuzinVioletSecondary
-        OrbState.LISTENING -> YuzinCyanPrimary
-        OrbState.THINKING -> Color(0xFFEC4899)
-        OrbState.SPEAKING -> YuzinVioletGlow
-        OrbState.ERROR -> YuzinWarning
+        OrbState.IDLE -> colors.secondary
+        OrbState.LISTENING -> colors.primary
+        OrbState.THINKING -> YuzinVioletGlow
+        OrbState.SPEAKING -> colors.primary
+        OrbState.ERROR -> StateWarning
+    }
+
+    val orbDescription = when (state) {
+        OrbState.IDLE -> "Yuzin orb idle, tap to talk"
+        OrbState.LISTENING -> "Yuzin orb listening, tap to cancel"
+        OrbState.THINKING -> "Yuzin orb thinking"
+        OrbState.SPEAKING -> "Yuzin orb speaking, tap to interrupt"
+        OrbState.ERROR -> "Yuzin orb attention needed, tap to retry voice input"
     }
 
     Box(
         modifier = modifier
             .size(size)
             .testTag("yuzin_orb")
+            .semantics {
+                contentDescription = orbDescription
+                role = Role.Button
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

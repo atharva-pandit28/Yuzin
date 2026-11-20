@@ -38,18 +38,22 @@ fun HistoryScreen(
 ) {
     val sessions by viewModel.allSessions.collectAsState()
     val currentSessionId by viewModel.currentSessionId.collectAsState()
+    val colors = LocalYuzinColors.current
 
     Scaffold(
-        containerColor = YuzinVoid,
+        containerColor = colors.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = YuzinVoid),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
                 title = {
-                    Text("Conversation History", color = YuzinTextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text("Conversation History", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = YuzinTextPrimary)
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
                     }
                 },
                 actions = {
@@ -58,9 +62,11 @@ fun HistoryScreen(
                             viewModel.startNewChat()
                             onSessionSelected()
                         },
-                        modifier = Modifier.testTag("history_start_new_chat")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("history_start_new_chat")
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = "New Chat", tint = YuzinCyanPrimary)
+                        Icon(Icons.Default.Add, contentDescription = "New Chat", tint = colors.primary)
                     }
                 }
             )
@@ -78,9 +84,9 @@ fun HistoryScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = YuzinTextMuted, modifier = Modifier.size(48.dp))
+                        Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(48.dp))
                         Spacer(modifier = Modifier.height(12.dp))
-                        Text("No conversations yet", color = YuzinTextSecondary, fontSize = 15.sp)
+                        Text("No conversations yet", color = colors.textSecondary, fontSize = 15.sp)
                     }
                 }
             } else {
@@ -103,17 +109,17 @@ fun HistoryScreen(
                                     onSessionSelected()
                                 },
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrent) YuzinSurfaceElevated else YuzinSurface
+                                containerColor = if (isCurrent) colors.surfaceElevated else colors.surface
                             ),
                             border = androidx.compose.foundation.BorderStroke(
                                 1.dp,
-                                if (isCurrent) YuzinCyanPrimary else YuzinSurfaceBorder
+                                if (isCurrent) colors.primary else colors.outline
                             )
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -121,32 +127,32 @@ fun HistoryScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             text = session.title,
-                                            color = if (isCurrent) YuzinCyanPrimary else YuzinTextPrimary,
+                                            color = if (isCurrent) colors.primary else colors.textPrimary,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 15.sp,
                                             maxLines = 1
                                         )
                                         if (isCurrent) {
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("(Current)", color = YuzinVioletGlow, fontSize = 11.sp)
+                                            Text("(Current)", color = colors.secondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = dateStr,
-                                        color = YuzinTextMuted,
+                                        color = colors.textMuted,
                                         fontSize = 11.sp
                                     )
                                 }
 
                                 IconButton(
                                     onClick = { viewModel.deleteSession(session.sessionId) },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Delete,
                                         contentDescription = "Delete Conversation",
-                                        tint = YuzinTextMuted,
+                                        tint = colors.textMuted,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }

@@ -16,7 +16,13 @@ data class ConversationMessage(
     val researchSourcesJson: String = "",
     val researchStatus: String = "NOT_ATTEMPTED",
     val isLiveGemini: Boolean = true,
-    val aiDiagnosticJson: String = ""
+    val aiDiagnosticJson: String = "",
+    val cloudId: String = java.util.UUID.randomUUID().toString(),
+    val ownerId: String = "local_user",
+    val updatedAt: Long = timestamp,
+    val syncStatus: String = SyncRecordStatus.LOCAL_ONLY,
+    val isDeleted: Boolean = false,
+    val updatedByDeviceId: String = ""
 )
 
 @Entity(tableName = "conversation_sessions")
@@ -24,5 +30,9 @@ data class ConversationSession(
     @PrimaryKey val sessionId: String,
     val title: String,
     val summary: String = "",
-    val lastUpdated: Long = System.currentTimeMillis()
+    val lastUpdated: Long = System.currentTimeMillis(),
+    val ownerId: String = "local_user",
+    val syncStatus: String = SyncRecordStatus.LOCAL_ONLY,
+    val isDeleted: Boolean = false,
+    val updatedByDeviceId: String = ""
 )

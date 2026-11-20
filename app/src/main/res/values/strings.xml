@@ -23,4 +23,10 @@
     <string name="btn_mic">Voice input</string>
     <string name="btn_stop_speaking">Interrupt</string>
     <string name="btn_clear_chat">Clear conversation</string>
+
+    <!-- Quick Activation, Shortcuts & Tile -->
+    <string name="shortcut_talk_to_yuzin_short">Talk to Yuzin</string>
+    <string name="shortcut_talk_to_yuzin_long">Talk to Yuzin</string>
+    <string name="shortcut_disabled_message">Voice shortcut is currently unavailable</string>
+    <string name="tile_talk_to_yuzin">Talk to Yuzin</string>
 </resources>

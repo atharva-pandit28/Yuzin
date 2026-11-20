@@ -20,9 +20,13 @@ import com.example.domain.speech.TtsEngineMode
 import com.example.ui.components.OrbState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 enum class TestButtonPhase {
     IDLE,
@@ -37,11 +41,54 @@ data class ButtonTestStatus(
     val message: String = ""
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+sealed interface PendingContactResolution {
+    val actionRequest: com.example.domain.action.ActionRequest
+    val queryName: String
+
+    data class AwaitingPermission(
+        override val actionRequest: com.example.domain.action.ActionRequest,
+        override val queryName: String
+    ) : PendingContactResolution
+
+    data class DisambiguateContact(
+        override val actionRequest: com.example.domain.action.ActionRequest,
+        override val queryName: String,
+        val candidates: List<com.example.domain.contacts.ContactCandidate>
+    ) : PendingContactResolution
+
+    data class DisambiguateNumber(
+        override val actionRequest: com.example.domain.action.ActionRequest,
+        override val queryName: String,
+        val candidate: com.example.domain.contacts.ContactCandidate
+    ) : PendingContactResolution
+
+    data class NoMatchChoice(
+        override val actionRequest: com.example.domain.action.ActionRequest,
+        override val queryName: String,
+        val permissionDenied: Boolean = false
+    ) : PendingContactResolution
+}
+
+data class DueCallReminderPrompt(
+    val reminder: com.example.data.model.ScheduledReminder,
+    val displayName: String,
+    val phoneNumber: String?,
+    val isContactAvailable: Boolean,
+    val unavailableReason: String? = null
+)
+
+@OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
 class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = AppDatabase.getInstance(application)
     val repository = YuzinRepository(database)
+
+    internal val authManager = com.example.domain.account.AuthManager(application)
+    internal val cloudSyncEngine = com.example.domain.account.CloudSyncEngine(
+        appContext = application,
+        repository = repository,
+        scope = viewModelScope
+    )
 
     val geminiService = GeminiApiService(application)
     private val conversationEngine = ConversationEngine(geminiService, application)
@@ -49,13 +96,46 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val _latestDiagnostic = MutableStateFlow<com.example.domain.ai.AiDiagnostic?>(null)
     val latestDiagnostic: StateFlow<com.example.domain.ai.AiDiagnostic?> = _latestDiagnostic.asStateFlow()
 
-    val speechService = SpeechRecognitionService(application)
-    val ttsService = TextToSpeechService(application)
+    private val _lastDiagnosticErrorCategory = MutableStateFlow("NONE")
+    private val _lastDiagnosticErrorTimestamp = MutableStateFlow<Long?>(null)
+    private val _safeDiagnostics = MutableStateFlow(com.example.util.SafeDiagnosticsSnapshot())
+    val safeDiagnostics: StateFlow<com.example.util.SafeDiagnosticsSnapshot> = _safeDiagnostics.asStateFlow()
 
-    // User Profile
-    val userProfile: StateFlow<UserProfile> = repository.userProfile
-        .map { it ?: UserProfile() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, UserProfile())
+    private val _speechService = MutableStateFlow(SpeechRecognitionService(application))
+    var speechService: SpeechRecognitionService
+        get() = _speechService.value
+        internal set(value) {
+            _speechService.value = value
+        }
+
+    private val _ttsService = MutableStateFlow(TextToSpeechService(application))
+    var ttsService: TextToSpeechService
+        get() = _ttsService.value
+        internal set(value) {
+            _ttsService.value = value
+        }
+
+    internal var clockMillisProvider: () -> Long = { System.currentTimeMillis() }
+
+    internal fun installVoiceServicesForTest(
+        speech: SpeechRecognitionService,
+        tts: TextToSpeechService
+    ) {
+        _speechService.value.shutdown()
+        _ttsService.value.shutdown()
+        _speechService.value = speech
+        _ttsService.value = tts
+    }
+
+    private val _localProfileOverride = MutableStateFlow<UserProfile?>(null)
+
+    // User Profile (instantaneous override reflection backed by Room)
+    val userProfile: StateFlow<UserProfile> = combine(
+        repository.userProfile,
+        _localProfileOverride
+    ) { dbProfile, override ->
+        if (override != null && dbProfile != override) override else (dbProfile ?: UserProfile())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, UserProfile())
 
     // Personality (derived from profile)
     val personality: StateFlow<PersonalityProfile> = userProfile
@@ -76,7 +156,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             if (sessionId.isBlank()) flowOf(emptyList())
             else repository.getMessagesForSession(sessionId)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     // Memories
     val memories: StateFlow<List<MemoryItem>> = repository.allMemories
@@ -98,9 +178,61 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     val allReminders: StateFlow<List<com.example.data.model.ScheduledReminder>> = repository.allReminders
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Pending confirmation action
+    // Phase 12: Proactive Follow-ups
+    val allFollowUps: StateFlow<List<com.example.data.model.ProactiveFollowUp>> = repository.allFollowUps
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Phase 10: Active Timers
+    val activeTimers: StateFlow<List<com.example.data.model.ActiveTimer>> = repository.activeTimers
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Phase 13: Account, Sync, Conflicts, Connected Devices, Migration & Deletion State
+    val authState: StateFlow<com.example.data.model.AuthState> = authManager.authState
+    val syncSummary: StateFlow<com.example.data.model.SyncStatusSummary> = cloudSyncEngine.syncSummary
+    val connectedDevices: StateFlow<List<com.example.data.model.ConnectedDeviceInfo>> = cloudSyncEngine.connectedDevices
+    val isNetworkOnline: StateFlow<Boolean> = cloudSyncEngine.isOnline
+
+    val syncConflicts: StateFlow<List<com.example.data.model.SyncConflictEntity>> = repository.activeConflicts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _pendingGuestMigration = MutableStateFlow<com.example.data.model.GuestMigrationSummary?>(null)
+    val pendingGuestMigration: StateFlow<com.example.data.model.GuestMigrationSummary?> = _pendingGuestMigration.asStateFlow()
+
+    private val _isMigrationInProgress = MutableStateFlow(false)
+    val isMigrationInProgress: StateFlow<Boolean> = _isMigrationInProgress.asStateFlow()
+
+    private val _accountStatusMessage = MutableStateFlow<String?>(null)
+    val accountStatusMessage: StateFlow<String?> = _accountStatusMessage.asStateFlow()
+
+    private val _accountDeletionState = MutableStateFlow<com.example.data.model.AccountDeletionState>(
+        com.example.data.model.AccountDeletionState.Idle
+    )
+    val accountDeletionState: StateFlow<com.example.data.model.AccountDeletionState> = _accountDeletionState.asStateFlow()
+
+    // Latest action execution feedback banner
+    private val _latestActionFeedback = MutableStateFlow<com.example.domain.action.ExecutionResult?>(null)
+    val latestActionFeedback: StateFlow<com.example.domain.action.ExecutionResult?> = _latestActionFeedback.asStateFlow()
+
+    // Pending confirmation or clarification action
     private val _pendingAction = MutableStateFlow<com.example.domain.action.ActionRequest?>(null)
     val pendingAction: StateFlow<com.example.domain.action.ActionRequest?> = _pendingAction.asStateFlow()
+
+    // Section 11: Contact-linked reminder disambiguation & due call confirmation
+    private val _pendingContactResolution = MutableStateFlow<PendingContactResolution?>(null)
+    val pendingContactResolution: StateFlow<PendingContactResolution?> = _pendingContactResolution.asStateFlow()
+
+    private val _dueCallReminderPrompt = MutableStateFlow<DueCallReminderPrompt?>(null)
+    val dueCallReminderPrompt: StateFlow<DueCallReminderPrompt?> = _dueCallReminderPrompt.asStateFlow()
+
+    // Phase 12: User-confirmed follow-up suggestion prompt (never auto-commits casual statements)
+    private val _pendingFollowUpSuggestion = MutableStateFlow<com.example.domain.proactive.FollowUpCandidate?>(null)
+    val pendingFollowUpSuggestion: StateFlow<com.example.domain.proactive.FollowUpCandidate?> = _pendingFollowUpSuggestion.asStateFlow()
+
+    private val _requestedActionsTab = MutableStateFlow<String?>(null)
+    val requestedActionsTab: StateFlow<String?> = _requestedActionsTab.asStateFlow()
+
+    private var pendingFollowUpSourceSessionId: String = ""
+    private val dismissedFollowUpKeys = mutableSetOf<String>()
 
     // Thinking / Generation state
     private val _isThinking = MutableStateFlow(false)
@@ -109,9 +241,55 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
-    // Message composer text state (persists across speech recognition & editing)
+    // Message composer text state (persists across editing)
     private val _composerText = MutableStateFlow("")
     val composerText: StateFlow<String> = _composerText.asStateFlow()
+
+    // Live interim voice transcript shown while listening/processing (never auto-sent on cancel)
+    private val _liveTranscript = MutableStateFlow("")
+    val liveTranscript: StateFlow<String> = _liveTranscript.asStateFlow()
+
+    private val _micPermissionDeniedPermanently = MutableStateFlow(false)
+    val micPermissionDeniedPermanently: StateFlow<Boolean> = _micPermissionDeniedPermanently.asStateFlow()
+
+    // Phase 11: Quick activation, shortcut entry, and foreground auto-listen coordination
+    private val _bypassOnboardingForVoiceEntry = MutableStateFlow(false)
+    val bypassOnboardingForVoiceEntry: StateFlow<Boolean> = _bypassOnboardingForVoiceEntry.asStateFlow()
+
+    private val _navigateToChatEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val navigateToChatEvents: SharedFlow<Unit> = _navigateToChatEvents.asSharedFlow()
+
+    private val _navigateToActionsEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val navigateToActionsEvents: SharedFlow<Unit> = _navigateToActionsEvents.asSharedFlow()
+
+    private val _requestMicPermissionEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val requestMicPermissionEvents: SharedFlow<Unit> = _requestMicPermissionEvents.asSharedFlow()
+
+    private var pendingVoiceEntryFromActivation = false
+    private var autoListenHandledInCurrentForeground = false
+    private var micPermissionRequestedInCurrentForeground = false
+    private var waitingForMicPermissionToStartListening = false
+    private var waitingForMicPermissionToEnableBackgroundService = false
+
+    private var lastConsumedUtteranceToken: Long = -1L
+    private var lastSubmittedVoiceTranscript: String = ""
+    private var lastSubmittedVoiceTimeMs: Long = 0L
+
+    private val activeOwnerGeneration = AtomicLong(0L)
+    private val accountTransitionMutex = Mutex()
+    private val profileSaveMutex = Mutex()
+    private var activeAiChatJob: Job? = null
+
+    private val _lastRetryablePrompt = MutableStateFlow<String?>(null)
+    val lastRetryablePrompt: StateFlow<String?> = _lastRetryablePrompt.asStateFlow()
+
+    val speechState: StateFlow<SpeechRecognitionState> = _speechService
+        .flatMapLatest { it.state }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SpeechRecognitionState.Idle)
+
+    val isSpeaking: StateFlow<Boolean> = _ttsService
+        .flatMapLatest { it.isSpeaking }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     fun updateComposerText(text: String) {
         _composerText.value = text
@@ -121,31 +299,66 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         _errorMessage.value = null
     }
 
+    fun clearMicPermissionError() {
+        _micPermissionDeniedPermanently.value = false
+        val current = _errorMessage.value ?: return
+        if (current.contains("microphone", ignoreCase = true) || current.contains("permission", ignoreCase = true)) {
+            _errorMessage.value = null
+        }
+    }
+
     // Audio level
-    val audioLevel = speechService.state.map {
+    val audioLevel = speechState.map {
         if (it is SpeechRecognitionState.Listening) it.rmsDb else 0f
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
 
     // Orb State (calculated)
     val orbState: StateFlow<OrbState> = combine(
-        speechService.state,
+        speechState,
         _isThinking,
-        ttsService.isSpeaking,
+        isSpeaking,
         _errorMessage
-    ) { speechState, thinking, speaking, error ->
+    ) { speech, thinking, speaking, error ->
         when {
-            speechState is SpeechRecognitionState.Listening -> OrbState.LISTENING
-            thinking -> OrbState.THINKING
+            speech is SpeechRecognitionState.Listening -> OrbState.LISTENING
+            speech is SpeechRecognitionState.Processing || thinking -> OrbState.THINKING
             speaking -> OrbState.SPEAKING
-            error != null && !error.contains("catch that", true) && !error.contains("hear any speech", true) && !error.contains("speech", true) && !error.contains("louder", true) -> OrbState.ERROR
+            error != null &&
+                !error.contains("catch that", true) &&
+                !error.contains("hear any speech", true) &&
+                !error.contains("no speech heard", true) &&
+                !error.contains("no words detected", true) -> OrbState.ERROR
             else -> OrbState.IDLE
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, OrbState.IDLE)
 
     init {
-        // Initialize default session and first profile
+        cloudSyncEngine.onRemindersConverged = {
+            viewModelScope.launch {
+                try {
+                    com.example.domain.proactive.ProactiveManager.rescheduleAllActiveReminders(
+                        getApplication(),
+                        repository
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        // Initialize active owner (signed-in UID or Guest "local_user"), default session & profile
         viewModelScope.launch {
-            repository.getUserProfileSync()
+            val initialAuth = authManager.authState.value
+            val initialOwner = (initialAuth as? com.example.data.model.AuthState.SignedIn)?.uid ?: "local_user"
+            repository.activeOwnerId = initialOwner
+            val loadedProfile = repository.getUserProfileSync()
+            if (loadedProfile.ownerId != initialOwner) {
+                val switched = repository.switchActiveOwner(
+                    newOwnerId = initialOwner,
+                    defaultDisplayName = (initialAuth as? com.example.data.model.AuthState.SignedIn)?.displayName,
+                    markNewAccountOnboarded = initialAuth is com.example.data.model.AuthState.SignedIn
+                )
+                _localProfileOverride.value = switched
+            }
             val sessions = repository.allSessions.first()
             if (sessions.isNotEmpty()) {
                 _currentSessionId.value = sessions.first().sessionId
@@ -153,44 +366,109 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 val newId = repository.createNewSession("First Conversation")
                 _currentSessionId.value = newId
             }
+            if (initialAuth is com.example.data.model.AuthState.SignedIn) {
+                cloudSyncEngine.startRealtimeObserver(initialAuth.uid)
+                cloudSyncEngine.syncForAccount(initialAuth, notificationsActive = !loadedProfile.globalNotificationsPaused)
+            } else {
+                cloudSyncEngine.setGuestSyncStatus()
+            }
         }
 
-        // Listen for speech recognition transcript - populates composer for user review and editing
+        // Auto-queue & push local edits cleanly when online and signed in
         viewModelScope.launch {
-            speechService.state.collect { state ->
+            repository.localMutationEvents
+                .debounce(1200L)
+                .collect { mutatedOwner ->
+                    val signedIn = authManager.authState.value as? com.example.data.model.AuthState.SignedIn
+                    if (signedIn != null && signedIn.uid == mutatedOwner && signedIn.uid == repository.activeOwnerId) {
+                        cloudSyncEngine.syncForAccount(
+                            signedIn,
+                            notificationsActive = !userProfile.value.globalNotificationsPaused
+                        )
+                    }
+                }
+        }
+
+        // Automatically resume sync when device reconnects to internet
+        viewModelScope.launch {
+            cloudSyncEngine.isOnline
+                .collect { online ->
+                    val signedIn = authManager.authState.value as? com.example.data.model.AuthState.SignedIn
+                    if (signedIn != null && signedIn.uid == repository.activeOwnerId) {
+                        if (online) {
+                            cloudSyncEngine.syncForAccount(
+                                signedIn,
+                                notificationsActive = !userProfile.value.globalNotificationsPaused
+                            )
+                        } else {
+                            cloudSyncEngine.refreshPendingStatus(signedIn.uid)
+                        }
+                    }
+                }
+        }
+
+        // Listen for speech recognition state changes and auto-submit recognized voice utterances once
+        viewModelScope.launch {
+            speechState.collect { state ->
                 when (state) {
+                    is SpeechRecognitionState.Idle,
+                    is SpeechRecognitionState.Starting -> {
+                        _liveTranscript.value = ""
+                    }
                     is SpeechRecognitionState.Listening -> {
+                        _liveTranscript.value = state.partialText
+                    }
+                    is SpeechRecognitionState.Processing -> {
                         if (state.partialText.isNotBlank()) {
-                            _composerText.value = state.partialText
+                            _liveTranscript.value = state.partialText
                         }
                     }
                     is SpeechRecognitionState.Success -> {
-                        _composerText.value = state.transcript
+                        _liveTranscript.value = ""
+                        val transcript = state.transcript.trim()
+                        val token = state.utteranceToken
                         speechService.resetState()
-                    }
-                    is SpeechRecognitionState.Error -> {
-                        _errorMessage.value = state.message
-                        viewModelScope.launch {
-                            kotlinx.coroutines.delay(3500L)
-                            if (_errorMessage.value == state.message) {
-                                _errorMessage.value = null
+                        if (transcript.isNotEmpty() && token != lastConsumedUtteranceToken) {
+                            val now = clockMillisProvider()
+                            val normalized = transcript.lowercase()
+                            val isRapidDuplicate = normalized == lastSubmittedVoiceTranscript &&
+                                (now - lastSubmittedVoiceTimeMs) < 3000L
+                            lastConsumedUtteranceToken = token
+                            if (!isRapidDuplicate) {
+                                lastSubmittedVoiceTranscript = normalized
+                                lastSubmittedVoiceTimeMs = now
+                                sendMessage(transcript, fromVoice = true)
                             }
                         }
                     }
-                    else -> {}
+                    is SpeechRecognitionState.Error -> {
+                        _liveTranscript.value = ""
+                        _errorMessage.value = state.message
+                        if (!state.isPermissionError) {
+                            val captured = state.message
+                            viewModelScope.launch {
+                                kotlinx.coroutines.delay(4000L)
+                                if (_errorMessage.value == captured) {
+                                    _errorMessage.value = null
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
         // Sync TTS engine mode with user profile
         viewModelScope.launch {
-            userProfile.collect { profile ->
+            combine(userProfile, _ttsService) { profile, tts ->
+                profile to tts
+            }.collect { (profile, tts) ->
                 val mode = if (profile.ttsEngineMode == "DEVICE_SYSTEM") {
                     TtsEngineMode.DEVICE_SYSTEM
                 } else {
                     TtsEngineMode.NEURAL_CLOUD
                 }
-                ttsService.setEngineMode(mode)
+                tts.setEngineMode(mode)
             }
         }
 
@@ -201,119 +479,269 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Auto-start wake service if user previously opted in
+        // Listen for explicit stop-listening signals (e.g., from notification action or QS tile)
         viewModelScope.launch {
+            com.example.domain.wake.WakePhraseManager.stopListeningSignals.collect {
+                pendingVoiceEntryFromActivation = false
+                waitingForMicPermissionToStartListening = false
+                waitingForMicPermissionToEnableBackgroundService = false
+                cancelVoiceInput()
+                stopSpeech()
+            }
+        }
+
+        // Listen for due contact-linked reminder events when app is active
+        viewModelScope.launch {
+            com.example.domain.proactive.ProactiveManager.dueReminderEvents.collect { reminderId ->
+                triggerDueReminderPrompt(reminderId)
+            }
+        }
+
+        // Publish launcher shortcut and restore opted-in services/alarms cleanly
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            com.example.domain.wake.QuickActivationHelper.publishDynamicTalkShortcut(appCtx)
             val initial = repository.getUserProfileSync()
-            if (initial?.wakeWordEnabled == true) {
-                com.example.domain.wake.WakePhraseManager.startWakeService(getApplication())
+            com.example.domain.wake.QuickActivationHelper.syncShortcutNotification(appCtx, initial)
+            if (initial.wakeWordEnabled &&
+                initial.backgroundListeningEnabled &&
+                !com.example.domain.wake.WakePhraseManager.isUserExplicitlyStopped(appCtx)
+            ) {
+                com.example.domain.wake.WakePhraseManager.startWakeService(appCtx, userInitiated = false)
+            }
+            try {
+                com.example.domain.proactive.ProactiveManager.rescheduleAllActiveReminders(
+                    appCtx,
+                    repository
+                )
+            } catch (_: Exception) {
+            }
+            refreshSafeDiagnostics()
+        }
+
+        // Track only redacted error categories & timestamps for device diagnostics (never raw prompts or PII)
+        viewModelScope.launch {
+            combine(
+                _latestDiagnostic,
+                syncSummary,
+                speechState,
+                com.example.domain.wake.WakePhraseManager.status,
+                _errorMessage
+            ) { aiDiag, sync, speech, wake, uiErr ->
+                com.example.util.SafeDiagnosticsCollector.classifyDiagnosticErrorCategory(
+                    aiDiagnostic = aiDiag,
+                    syncSummary = sync,
+                    speechState = speech,
+                    wakeStatus = wake,
+                    uiErrorMessage = uiErr
+                )
+            }.distinctUntilChanged().collect { category ->
+                if (!category.isNullOrBlank()) {
+                    _lastDiagnosticErrorCategory.value = category
+                    _lastDiagnosticErrorTimestamp.value = clockMillisProvider()
+                }
             }
         }
     }
 
-    fun sendMessage(text: String) {
+    fun shouldAutoSpeakResponse(profile: UserProfile = userProfile.value): Boolean {
+        return profile.spokenResponseEnabled && (profile.autoSpeakResponse || profile.voiceConversationEnabled)
+    }
+
+    fun sendMessage(text: String, fromVoice: Boolean = false) {
+        sendMessageInternal(text = text, fromVoice = fromVoice, skipDuplicateUserInsert = false)
+    }
+
+    fun stopAiGeneration() {
+        val currentJob = activeAiChatJob
+        activeAiChatJob = null
+        currentJob?.cancel()
+        _isThinking.value = false
+        ttsService.stop()
+    }
+
+    fun retryLastPrompt(promptOverride: String? = null) {
+        val candidate = promptOverride?.trim()?.takeIf { it.isNotBlank() }
+            ?: _lastRetryablePrompt.value?.takeIf { it.isNotBlank() }
+            ?: messages.value.lastOrNull { it.sender == "user" && it.text.isNotBlank() }?.text?.trim()
+            ?: return
+        val lastMessage = messages.value.lastOrNull()
+        val skipInsert = lastMessage?.sender == "user" && lastMessage.text.trim() == candidate
+        sendMessageInternal(text = candidate, fromVoice = false, skipDuplicateUserInsert = skipInsert)
+    }
+
+    private fun sendMessageInternal(
+        text: String,
+        fromVoice: Boolean = false,
+        skipDuplicateUserInsert: Boolean = false
+    ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
 
         val sessionId = _currentSessionId.value.ifBlank { return }
+        val requestGeneration = activeOwnerGeneration.get()
+        val requestOwnerId = repository.activeOwnerId
 
-        viewModelScope.launch {
+        activeAiChatJob?.cancel()
+        _lastRetryablePrompt.value = trimmed
+
+        lateinit var jobHandle: Job
+        jobHandle = viewModelScope.launch {
             _errorMessage.value = null
             // Interrupt if currently speaking
             ttsService.stop()
 
-            // 1. Save user message to database
-            repository.insertMessage(sessionId = sessionId, sender = "user", text = trimmed)
+            // 1. Save user message to database unless retrying an unanswered turn
+            if (!skipDuplicateUserInsert) {
+                repository.insertMessage(
+                    sessionId = sessionId,
+                    sender = "user",
+                    text = trimmed,
+                    ownerId = requestOwnerId
+                )
+            }
+            if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+                return@launch
+            }
 
             val profile = userProfile.value
 
-            // 1a. Handle response to pending confirmation action
-            val currentPending = _pendingAction.value
-            if (currentPending != null) {
-                val lower = trimmed.lowercase()
-                val isConfirm = listOf("confirm", "yes", "proceed", "haan", "theek hai", "करो", "sure", "do it", "ok").any { lower.contains(it) }
-                val isCancel = listOf("cancel", "no", "don't", "mat karo", "रद्द करो", "stop", "nevermind").any { lower.contains(it) }
+            // 1a-0. Handle response to due contact-linked call confirmation prompt
+            val activeDuePrompt = _dueCallReminderPrompt.value
+            if (activeDuePrompt != null) {
+                val lowerDue = trimmed.lowercase()
+                val wantsCall = listOf("call now", "yes", "haan", "call", "dial", "sure", "confirm", "ok")
+                    .any { lowerDue == it || lowerDue.startsWith("$it ") }
+                val wantsLater = listOf("later", "snooze", "not now", "baad mein")
+                    .any { lowerDue == it || lowerDue.contains(it) }
+                val wantsDismiss = listOf("no", "dismiss", "cancel", "don't", "skip", "mat karo")
+                    .any { lowerDue == it || lowerDue.startsWith("$it ") }
 
-                if (isConfirm) {
-                    confirmPendingAction()
+                if (wantsCall && activeDuePrompt.isContactAvailable && !activeDuePrompt.phoneNumber.isNullOrBlank()) {
+                    confirmDueCallNow()
                     return@launch
-                } else if (isCancel) {
-                    cancelPendingAction()
+                } else if (wantsLater) {
+                    snoozeDueCallPrompt()
+                    return@launch
+                } else if (wantsDismiss) {
+                    dismissDueCallPrompt()
                     return@launch
                 }
             }
 
+            // 1a-1. Handle response to pending contact resolution (permission / disambiguation / no-match)
+            val currentContactPending = _pendingContactResolution.value
+            if (currentContactPending != null) {
+                if (handlePendingContactReply(currentContactPending, trimmed, sessionId, profile)) {
+                    return@launch
+                }
+            }
+
+            // 1a. Handle response to pending confirmation OR clarification question
+            val currentPending = _pendingAction.value
+            if (currentPending != null) {
+                val lower = trimmed.lowercase()
+                val isConfirm = listOf("confirm", "yes", "proceed", "haan", "theek hai", "करो", "sure", "do it", "ok")
+                    .any { lower == it || lower.startsWith("$it ") || lower.endsWith(" $it") }
+                val isCancel = listOf("cancel", "no", "don't", "mat karo", "रद्द करो", "stop", "nevermind")
+                    .any { lower == it || lower.startsWith("$it ") || lower.endsWith(" $it") }
+
+                if (isCancel) {
+                    cancelPendingAction()
+                    return@launch
+                }
+
+                val ambiguityReason = currentPending.parameters["ambiguityReason"].orEmpty()
+                if (ambiguityReason.isNotBlank()) {
+                    val resolved = resolveClarificationReply(currentPending, trimmed, ambiguityReason)
+                    if (resolved != null) {
+                        _pendingAction.value = null
+                        if (resolved.parameters["isPastTime"] == "true") {
+                            val failMsg = "Cannot schedule in the past. Please provide a future time."
+                            repository.updateActionStatus(
+                                resolved.id,
+                                com.example.domain.action.ActionStatus.FAILED.name,
+                                failMsg
+                            )
+                            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(false, failMsg)
+                            replyAndSpeak(sessionId, profile, failMsg)
+                            return@launch
+                        }
+                        if (resolved.requiresConfirmation) {
+                            _pendingAction.value = resolved
+                            val prompt = resolved.confirmationMessage ?: "Could you clarify the exact time?"
+                            replyAndSpeak(sessionId, profile, prompt)
+                            return@launch
+                        }
+                        if (resolved.actionType == com.example.domain.action.ActionType.CREATE_REMINDER &&
+                            resolved.parameters["isCallReminder"] == "true"
+                        ) {
+                            resolveContactAndCreateReminder(resolved, sessionId, profile, actionAlreadyRecorded = true)
+                            return@launch
+                        }
+                        executeAndRecordResolvedAction(resolved, sessionId, profile, updateExisting = true)
+                        return@launch
+                    }
+                } else if (isConfirm) {
+                    confirmPendingAction()
+                    return@launch
+                }
+            }
+
+            // 1a-2. Handle direct reply to pending proactive follow-up suggestion
+            val activeFollowUpSuggestion = _pendingFollowUpSuggestion.value
+            if (activeFollowUpSuggestion != null) {
+                val lowerFollow = trimmed.lowercase()
+                val wantsConfirm = listOf("yes", "haan", "sure", "ok", "okay", "confirm", "save follow up", "follow up")
+                    .any { lowerFollow == it || lowerFollow.startsWith("$it ") }
+                val wantsReminder = lowerFollow.contains("remind") || lowerFollow.contains("reminder")
+                val wantsDismiss = listOf("no", "nope", "dismiss", "cancel", "skip", "nahi", "mat karo")
+                    .any { lowerFollow == it || lowerFollow.startsWith("$it ") }
+
+                if (wantsReminder && !wantsDismiss) {
+                    convertPendingFollowUpToReminder()
+                    return@launch
+                } else if (wantsConfirm) {
+                    confirmPendingFollowUpSuggestion()
+                    return@launch
+                } else if (wantsDismiss) {
+                    dismissPendingFollowUpSuggestion()
+                    return@launch
+                } else {
+                    _pendingFollowUpSuggestion.value = null
+                }
+            }
+
             // 1b. Check if user prompt is a phone action command
-            val actionRequest = com.example.domain.action.ActionParser.parseCommand(trimmed)
+            val actionRequest = com.example.domain.action.ActionParser.parseCommand(trimmed, clockMillisProvider())
             if (actionRequest != null) {
+                val sanitizedParams = sanitizeActionParams(actionRequest.parameters)
+                val sanitizedSummary = sanitizeActionText(actionRequest.summary)
+
                 if (actionRequest.requiresConfirmation) {
-                    _pendingAction.value = actionRequest
                     repository.recordAction(
                         com.example.data.model.ActionHistoryItem(
                             id = actionRequest.id,
                             actionType = actionRequest.actionType.name,
-                            summary = actionRequest.summary,
-                            parametersJson = actionRequest.parameters.toString(),
+                            summary = sanitizedSummary,
+                            parametersJson = sanitizedParams,
                             status = com.example.domain.action.ActionStatus.PENDING_CONFIRMATION.name,
                             resultMessage = "Awaiting user confirmation",
                             requiresConfirmation = true
                         )
                     )
-                    val confirmPrompt = actionRequest.confirmationMessage ?: "I'm ready to perform this action: ${actionRequest.summary}. Should I proceed?"
-                    repository.insertMessage(
-                        sessionId = sessionId,
-                        sender = "yuzin",
-                        text = confirmPrompt
-                    )
-                    if (profile.spokenResponseEnabled && profile.autoSpeakResponse) {
-                        ttsService.speak(
-                            text = confirmPrompt,
-                            speed = profile.speakingSpeed,
-                            pitch = profile.speakingPitch,
-                            voiceName = profile.voiceName,
-                            voiceGender = profile.voiceGender,
-                            languageCode = profile.primaryLanguage
-                        )
-                    }
+                    _pendingAction.value = actionRequest
+                    val confirmPrompt = actionRequest.confirmationMessage ?: "I'm ready to perform this action: $sanitizedSummary. Should I proceed?"
+                    replyAndSpeak(sessionId, profile, confirmPrompt)
+                    return@launch
+                } else if (actionRequest.actionType == com.example.domain.action.ActionType.CREATE_REMINDER &&
+                    actionRequest.parameters["isCallReminder"] == "true" &&
+                    actionRequest.parameters["isPastTime"] != "true"
+                ) {
+                    resolveContactAndCreateReminder(actionRequest, sessionId, profile, actionAlreadyRecorded = false)
                     return@launch
                 } else {
-                    // Non-destructive action - execute directly with immediate honest feedback
-                    val execResult = com.example.domain.action.ActionExecutor.executeAction(
-                        getApplication(),
-                        actionRequest,
-                        repository
-                    )
-                    val status = if (execResult.isSuccess) com.example.domain.action.ActionStatus.COMPLETED else com.example.domain.action.ActionStatus.FAILED
-                    repository.recordAction(
-                        com.example.data.model.ActionHistoryItem(
-                            id = actionRequest.id,
-                            actionType = actionRequest.actionType.name,
-                            summary = actionRequest.summary,
-                            parametersJson = actionRequest.parameters.toString(),
-                            status = status.name,
-                            resultMessage = execResult.message,
-                            requiresConfirmation = false
-                        )
-                    )
-                    val reply = if (execResult.isSuccess) {
-                        execResult.message
-                    } else {
-                        "Action could not be completed: ${execResult.message}"
-                    }
-                    repository.insertMessage(
-                        sessionId = sessionId,
-                        sender = "yuzin",
-                        text = reply
-                    )
-                    if (profile.spokenResponseEnabled && profile.autoSpeakResponse) {
-                        ttsService.speak(
-                            text = reply,
-                            speed = profile.speakingSpeed,
-                            pitch = profile.speakingPitch,
-                            voiceName = profile.voiceName,
-                            voiceGender = profile.voiceGender,
-                            languageCode = profile.primaryLanguage
-                        )
-                    }
+                    executeAndRecordResolvedAction(actionRequest, sessionId, profile, updateExisting = false)
                     return@launch
                 }
             }
@@ -389,16 +817,24 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 else -> com.example.domain.research.ResearchMode.AUTO
             }
 
-            val aiResponse = conversationEngine.getResponse(
-                userMessage = trimmed,
-                profile = profile,
-                personality = currentPersonality,
-                memories = currentMemories,
-                recentMessages = recent,
-                researchMode = mode
-            )
+            val aiResponse = try {
+                conversationEngine.getResponse(
+                    userMessage = trimmed,
+                    profile = profile,
+                    personality = currentPersonality,
+                    memories = currentMemories,
+                    recentMessages = recent,
+                    researchMode = mode
+                )
+            } finally {
+                if (activeOwnerGeneration.get() == requestGeneration) {
+                    _isThinking.value = false
+                }
+            }
 
-            _isThinking.value = false
+            if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+                return@launch
+            }
 
             // 4. Save AI reply with research metadata
             val memoryNote = if (aiResponse.extractedMemory != null) {
@@ -418,7 +854,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 researchSourcesJson = sourcesJson,
                 researchStatus = aiResponse.researchStatus.name,
                 isLiveGemini = aiResponse.isLiveGemini,
-                aiDiagnosticJson = aiResponse.diagnostic.toJson()
+                aiDiagnosticJson = aiResponse.diagnostic.toJson(),
+                ownerId = requestOwnerId
             )
 
             // 5. Save model-inferred memory to Room if safe and enabled
@@ -431,22 +868,61 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                             content = candidateContent,
                             confidence = com.example.data.model.MemoryCertainty.INFERRED.displayName,
                             layer = aiResponse.extractedLayer,
-                            sourceContext = "Learned during chat: \"$trimmed\""
+                            sourceContext = "Learned during chat: \"$trimmed\"",
+                            ownerId = requestOwnerId
                         )
                     )
                 }
             }
 
-            // 5. Spoken response playback
-            if (profile.spokenResponseEnabled && profile.autoSpeakResponse) {
+            if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+                return@launch
+            }
+
+            // 5b. Contextual Follow-Up Detection (Opt-in suggestion only — never auto-creates reminders)
+            val latestFollowProfile = userProfile.value
+            if (latestFollowProfile.proactiveEnabled && !latestFollowProfile.globalNotificationsPaused) {
+                val candidate = com.example.domain.proactive.ProactiveFollowUpEngine.detectCandidate(
+                    userMessage = trimmed,
+                    nowMillis = clockMillisProvider()
+                )
+                if (candidate != null && candidate.normalizedKey !in dismissedFollowUpKeys) {
+                    val dup = com.example.domain.proactive.ProactiveFollowUpEngine.findDuplicate(
+                        candidateKey = candidate.normalizedKey,
+                        candidateTitle = candidate.title,
+                        existingFollowUps = repository.getFollowUpsSync(requestOwnerId),
+                        existingReminders = repository.getActiveRemindersSync(),
+                        existingTasks = repository.getAllTasksSync(),
+                        ownerId = requestOwnerId
+                    )
+                    if (dup == null && activeOwnerGeneration.get() == requestGeneration && repository.activeOwnerId == requestOwnerId) {
+                        pendingFollowUpSourceSessionId = sessionId
+                        _pendingFollowUpSuggestion.value = candidate
+                    }
+                }
+            }
+
+            if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+                return@launch
+            }
+
+            // 6. Spoken response playback (only when Voice Conversation Mode or auto-speak is enabled)
+            val latestProfile = userProfile.value
+            if (shouldAutoSpeakResponse(latestProfile)) {
                 ttsService.speak(
                     text = aiResponse.replyText,
-                    speed = profile.speakingSpeed,
-                    pitch = profile.speakingPitch,
-                    voiceName = profile.voiceName,
-                    voiceGender = profile.voiceGender,
-                    languageCode = profile.primaryLanguage
+                    speed = latestProfile.speakingSpeed,
+                    pitch = latestProfile.speakingPitch,
+                    voiceName = latestProfile.voiceName,
+                    voiceGender = latestProfile.voiceGender,
+                    languageCode = latestProfile.primaryLanguage
                 )
+            }
+        }
+        activeAiChatJob = jobHandle
+        jobHandle.invokeOnCompletion {
+            if (activeAiChatJob === jobHandle) {
+                activeAiChatJob = null
             }
         }
     }
@@ -459,13 +935,43 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             "french", "fr" -> "fr-FR"
             "german", "de" -> "de-DE"
             "japanese", "ja" -> "ja-JP"
-            else -> "en-US"
+            else -> "en-IN"
+        }
+    }
+
+    fun onMicrophonePermissionResult(granted: Boolean, shouldShowRationale: Boolean) {
+        if (granted) {
+            clearMicPermissionError()
+            val shouldStartBackground = waitingForMicPermissionToEnableBackgroundService
+            val shouldStartVoice = waitingForMicPermissionToStartListening || !shouldStartBackground
+            waitingForMicPermissionToEnableBackgroundService = false
+            waitingForMicPermissionToStartListening = false
+
+            if (shouldStartBackground) {
+                setBackgroundListeningEnabled(true)
+            }
+            if (shouldStartVoice) {
+                startVoiceInput()
+            }
+        } else {
+            waitingForMicPermissionToStartListening = false
+            waitingForMicPermissionToEnableBackgroundService = false
+            _micPermissionDeniedPermanently.value = !shouldShowRationale
+            _errorMessage.value = if (!shouldShowRationale) {
+                "Microphone access is disabled. Open App Settings to allow Microphone permission."
+            } else {
+                "Microphone permission is required for voice input."
+            }
         }
     }
 
     fun startVoiceInput() {
         _errorMessage.value = null
-        if (ttsService.isSpeaking.value && userProfile.value.interruptWhileSpeaking) {
+        if (!speechService.hasRecordAudioPermission()) {
+            _errorMessage.value = "Microphone permission is required for voice input."
+            return
+        }
+        if (isSpeaking.value) {
             ttsService.stop()
         }
         val localeCode = resolveLanguageLocaleCode(userProfile.value.primaryLanguage)
@@ -476,13 +982,22 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         speechService.stopListening()
     }
 
+    fun cancelVoiceInput() {
+        _liveTranscript.value = ""
+        speechService.cancelListening()
+    }
+
     fun toggleVoiceInput() {
-        if (speechService.state.value is SpeechRecognitionState.Listening) {
-            stopVoiceInput()
-        } else if (ttsService.isSpeaking.value) {
-            interruptSpeaking()
-        } else {
-            startVoiceInput()
+        when (speechState.value) {
+            is SpeechRecognitionState.Starting,
+            is SpeechRecognitionState.Listening,
+            is SpeechRecognitionState.Processing -> cancelVoiceInput()
+            else -> {
+                if (isSpeaking.value) {
+                    interruptSpeaking()
+                }
+                startVoiceInput()
+            }
         }
     }
 
@@ -502,8 +1017,20 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             pitch = profile.speakingPitch,
             voiceName = profile.voiceName,
             voiceGender = profile.voiceGender,
-            languageCode = profile.primaryLanguage
+            languageCode = profile.primaryLanguage,
+            onError = { err ->
+                _errorMessage.value = err
+            }
         )
+    }
+
+    fun replayLastResponse() {
+        val lastAssistant = messages.value.lastOrNull { it.sender == "yuzin" && it.text.isNotBlank() }
+        if (lastAssistant != null) {
+            replaySpeech(lastAssistant.text)
+        } else {
+            _errorMessage.value = "No assistant response available to replay yet."
+        }
     }
 
     fun setTtsEngineMode(mode: TtsEngineMode) {
@@ -512,12 +1039,158 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         updateProfile(current.copy(ttsEngineMode = mode.name))
     }
 
+    fun setSpeakingSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.6f, 1.8f)
+        val current = userProfile.value
+        updateProfile(current.copy(speakingSpeed = clamped))
+    }
+
     fun handleWakeActivation(trailingCommand: String) {
+        _bypassOnboardingForVoiceEntry.value = true
+        setVoiceConversationEnabled(true)
+        _navigateToChatEvents.tryEmit(Unit)
         if (trailingCommand.isNotBlank()) {
-            sendMessage(trailingCommand)
+            sendMessage(trailingCommand, fromVoice = true)
         } else {
             startVoiceInput()
         }
+    }
+
+    /**
+     * Handles launches from Home Screen Shortcut ("Talk to Yuzin"), Quick Settings Tile,
+     * or Persistent Notification actions ("Talk to Yuzin" / "Open Chat").
+     */
+    fun handleQuickActivationIntent(
+        action: String?,
+        startListeningExtra: Boolean = false,
+        trailingCommand: String = ""
+    ) {
+        when {
+            action == com.example.domain.wake.QuickActivationHelper.ACTION_TALK_TO_YUZIN || startListeningExtra -> {
+                _bypassOnboardingForVoiceEntry.value = true
+                setVoiceConversationEnabled(true)
+                _navigateToChatEvents.tryEmit(Unit)
+                if (trailingCommand.isNotBlank()) {
+                    sendMessage(trailingCommand, fromVoice = true)
+                } else {
+                    pendingVoiceEntryFromActivation = true
+                    waitingForMicPermissionToStartListening = true
+                }
+            }
+            action == com.example.domain.wake.QuickActivationHelper.ACTION_OPEN_CHAT -> {
+                _bypassOnboardingForVoiceEntry.value = true
+                _navigateToChatEvents.tryEmit(Unit)
+            }
+            action == com.example.domain.proactive.ProactiveManager.ACTION_OPEN_BRIEFING -> {
+                _bypassOnboardingForVoiceEntry.value = true
+                _requestedActionsTab.value = "PROACTIVE"
+                loadDailySummaryPreview()
+                _navigateToActionsEvents.tryEmit(Unit)
+                com.example.domain.proactive.ProactiveManager.dismissProactiveNotifications(
+                    getApplication(),
+                    com.example.domain.proactive.ProactiveManager.BRIEFING_NOTIFICATION_ID
+                )
+            }
+            action == com.example.domain.proactive.ProactiveManager.ACTION_OPEN_FOLLOWUP_CHAT -> {
+                _bypassOnboardingForVoiceEntry.value = true
+                _navigateToChatEvents.tryEmit(Unit)
+            }
+        }
+    }
+
+    fun onFollowUpNotificationOpened(followUpId: Long, sourceSessionId: String) {
+        viewModelScope.launch {
+            if (sourceSessionId.isNotBlank()) {
+                selectSession(sourceSessionId)
+            }
+            com.example.domain.proactive.ProactiveManager.dismissProactiveNotifications(
+                getApplication(),
+                com.example.domain.proactive.ProactiveManager.CHECKIN_NOTIFICATION_ID
+            )
+            if (followUpId > 0L) {
+                val followUp = repository.getFollowUpById(followUpId)
+                if (followUp != null && followUp.status in setOf("APPROVED", "SNOOZED")) {
+                    val msg = com.example.domain.proactive.ProactiveCheckInEngine.formatFollowUpMessage(
+                        followUp,
+                        userProfile.value
+                    )
+                    val targetSession = sourceSessionId.ifBlank { _currentSessionId.value }
+                    if (targetSession.isNotBlank()) {
+                        val recent = repository.getRecentMessagesSync(targetSession).takeLast(3)
+                        if (recent.none { it.text == msg }) {
+                            repository.insertMessage(targetSession, "yuzin", msg)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun consumeRequestedActionsTab() {
+        _requestedActionsTab.value = null
+    }
+
+    /**
+     * Called when MainActivity reaches foreground (ON_RESUME).
+     * Starts listening once per foreground transition when either:
+     * - Launched via "Talk to Yuzin" shortcut / tile / notification, OR
+     * - User opted into "Start listening automatically when Yuzin opens".
+     * Never loops across recomposition or configuration changes.
+     */
+    fun onAppForegrounded(hasMicPermission: Boolean = speechService.hasRecordAudioPermission()) {
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            val profile = _localProfileOverride.value ?: repository.getUserProfileSync()
+            com.example.domain.wake.QuickActivationHelper.syncShortcutNotification(appCtx, profile)
+            (authManager.authState.value as? com.example.data.model.AuthState.SignedIn)?.let { user ->
+                cloudSyncEngine.syncForAccount(user, notificationsActive = !profile.globalNotificationsPaused)
+            }
+
+            // Restore background wake service if opted in and OS blocked background boot start
+            if (profile.wakeWordEnabled &&
+                profile.backgroundListeningEnabled &&
+                !com.example.domain.wake.WakePhraseManager.isUserExplicitlyStopped(appCtx) &&
+                !com.example.domain.wake.WakePhraseService.isServiceRunning.get() &&
+                hasMicPermission
+            ) {
+                com.example.domain.wake.WakePhraseManager.startWakeService(appCtx, userInitiated = false)
+            }
+
+            if (pendingVoiceEntryFromActivation) {
+                pendingVoiceEntryFromActivation = false
+                autoListenHandledInCurrentForeground = true
+                if (hasMicPermission) {
+                    startVoiceInput()
+                } else if (!micPermissionRequestedInCurrentForeground) {
+                    micPermissionRequestedInCurrentForeground = true
+                    waitingForMicPermissionToStartListening = true
+                    _requestMicPermissionEvents.tryEmit(Unit)
+                }
+                return@launch
+            }
+
+            if (profile.autoListenOnOpen && !autoListenHandledInCurrentForeground) {
+                autoListenHandledInCurrentForeground = true
+                if (hasMicPermission) {
+                    startVoiceInput()
+                } else if (!micPermissionRequestedInCurrentForeground) {
+                    micPermissionRequestedInCurrentForeground = true
+                    waitingForMicPermissionToStartListening = true
+                    _requestMicPermissionEvents.tryEmit(Unit)
+                }
+            }
+        }
+    }
+
+    /**
+     * Called when MainActivity leaves foreground (excluding configuration changes).
+     * Pauses/stops active single-turn speech recognition and resets per-visit auto-listen guard.
+     */
+    fun onAppBackgrounded() {
+        autoListenHandledInCurrentForeground = false
+        micPermissionRequestedInCurrentForeground = false
+        waitingForMicPermissionToStartListening = false
+        cancelVoiceInput()
     }
 
     fun setConversationGear(gear: String) {
@@ -540,19 +1213,106 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         updateProfile(current.copy(wakeWordPhrase = phrase.trim()))
     }
 
-    fun setWakeWordEnabled(enabled: Boolean) {
+    fun setAutoListenOnOpen(enabled: Boolean) {
         val current = userProfile.value
-        updateProfile(current.copy(wakeWordEnabled = enabled))
+        updateProfile(current.copy(autoListenOnOpen = enabled))
+    }
+
+    fun setNotificationShortcutEnabled(enabled: Boolean) {
+        val appCtx = getApplication<Application>()
+        val current = userProfile.value
+        val updated = current.copy(notificationShortcutEnabled = enabled)
+        updateProfile(updated)
+        com.example.domain.wake.QuickActivationHelper.syncShortcutNotification(appCtx, updated)
+    }
+
+    fun setBackgroundListeningEnabled(enabled: Boolean) {
+        val appCtx = getApplication<Application>()
+        val current = userProfile.value
         if (enabled) {
-            com.example.domain.wake.WakePhraseManager.startWakeService(getApplication())
+            if (!com.example.domain.wake.WakePhraseManager.hasRecordAudioPermission(appCtx)) {
+                waitingForMicPermissionToEnableBackgroundService = true
+                _requestMicPermissionEvents.tryEmit(Unit)
+                return
+            }
+            val updated = current.copy(
+                backgroundListeningEnabled = true,
+                wakeWordEnabled = true
+            )
+            updateProfile(updated)
+            com.example.domain.wake.WakePhraseManager.startWakeService(appCtx, userInitiated = true)
+            com.example.domain.wake.QuickActivationHelper.syncShortcutNotification(appCtx, updated)
         } else {
-            com.example.domain.wake.WakePhraseManager.stopWakeService(getApplication())
+            val updated = current.copy(backgroundListeningEnabled = false)
+            updateProfile(updated)
+            com.example.domain.wake.WakePhraseManager.stopWakeService(appCtx, explicitUserStop = true)
+            com.example.domain.wake.QuickActivationHelper.syncShortcutNotification(appCtx, updated)
+        }
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        val appCtx = getApplication<Application>()
+        val current = userProfile.value
+        val updated = current.copy(
+            wakeWordEnabled = enabled,
+            backgroundListeningEnabled = if (!enabled) false else current.backgroundListeningEnabled
+        )
+        updateProfile(updated)
+        if (enabled && updated.backgroundListeningEnabled) {
+            com.example.domain.wake.WakePhraseManager.startWakeService(appCtx, userInitiated = true)
+        } else if (!enabled) {
+            com.example.domain.wake.WakePhraseManager.stopWakeService(appCtx, explicitUserStop = true)
+        }
+        com.example.domain.wake.QuickActivationHelper.syncShortcutNotification(appCtx, updated)
+    }
+
+    fun stopAllListeningImmediately() {
+        val appCtx = getApplication<Application>()
+        pendingVoiceEntryFromActivation = false
+        waitingForMicPermissionToStartListening = false
+        waitingForMicPermissionToEnableBackgroundService = false
+        cancelVoiceInput()
+        stopSpeech()
+        val updated = userProfile.value.copy(
+            wakeWordEnabled = false,
+            backgroundListeningEnabled = false
+        )
+        updateProfile(updated)
+        com.example.domain.wake.WakePhraseManager.stopWakeService(appCtx, explicitUserStop = true)
+        com.example.domain.wake.QuickActivationHelper.syncShortcutNotification(appCtx, updated)
+    }
+
+    fun setVoiceConversationEnabled(enabled: Boolean) {
+        val current = userProfile.value
+        if (enabled) {
+            updateProfile(
+                current.copy(
+                    voiceConversationEnabled = true,
+                    spokenResponseEnabled = true,
+                    autoSpeakResponse = true
+                )
+            )
+        } else {
+            updateProfile(
+                current.copy(
+                    voiceConversationEnabled = false,
+                    autoSpeakResponse = false
+                )
+            )
+            stopSpeech()
+            cancelVoiceInput()
         }
     }
 
     fun toggleSpokenResponse(enabled: Boolean) {
         val current = userProfile.value
-        updateProfile(current.copy(spokenResponseEnabled = enabled))
+        updateProfile(
+            current.copy(
+                spokenResponseEnabled = enabled,
+                autoSpeakResponse = enabled,
+                voiceConversationEnabled = if (!enabled) false else current.voiceConversationEnabled
+            )
+        )
         if (!enabled) {
             ttsService.stop()
         }
@@ -560,7 +1320,16 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAutoSpeakResponse(enabled: Boolean) {
         val current = userProfile.value
-        updateProfile(current.copy(autoSpeakResponse = enabled))
+        updateProfile(
+            current.copy(
+                autoSpeakResponse = enabled,
+                spokenResponseEnabled = if (enabled) true else current.spokenResponseEnabled,
+                voiceConversationEnabled = if (!enabled) false else current.voiceConversationEnabled
+            )
+        )
+        if (!enabled) {
+            ttsService.stop()
+        }
     }
 
     private val _buttonTestStatuses = MutableStateFlow<Map<String, ButtonTestStatus>>(emptyMap())
@@ -621,8 +1390,22 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateProfile(newProfile: UserProfile) {
+        val currentOwner = repository.activeOwnerId
+        val withOwner = if (newProfile.ownerId != currentOwner) {
+            newProfile.copy(ownerId = currentOwner)
+        } else {
+            newProfile
+        }
+        _localProfileOverride.value = withOwner
         viewModelScope.launch {
-            repository.saveUserProfile(newProfile)
+            profileSaveMutex.withLock {
+                val targetOwner = repository.activeOwnerId
+                if (withOwner.ownerId != targetOwner) return@withLock
+                val latestToSave = _localProfileOverride.value
+                    ?.takeIf { it.ownerId == targetOwner }
+                    ?: withOwner
+                repository.saveUserProfile(latestToSave)
+            }
         }
     }
 
@@ -808,9 +1591,22 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAllData() {
         viewModelScope.launch {
-            repository.clearAllData()
-            val newId = repository.createNewSession()
-            _currentSessionId.value = newId
+            accountTransitionMutex.withLock {
+                val appCtx = getApplication<Application>()
+                val owner = repository.activeOwnerId
+                val outgoingReminders = repository.getRemindersRawSync(owner)
+                val outgoingTimers = repository.getTimersForOwnerSync(owner)
+                cancelWorkAndResetTransientStateOnOwnerChange()
+                _localProfileOverride.value = null
+                com.example.domain.proactive.ProactiveManager.cancelOwnerScheduledAlarms(
+                    appCtx,
+                    outgoingReminders,
+                    outgoingTimers
+                )
+                repository.clearAllData()
+                val newId = repository.createNewSession()
+                _currentSessionId.value = newId
+            }
         }
     }
 
@@ -820,6 +1616,663 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearErrorMessage() {
         _errorMessage.value = null
+    }
+
+    private suspend fun replyAndSpeak(
+        sessionId: String,
+        profile: UserProfile,
+        text: String,
+        expectedOwnerId: String = repository.activeOwnerId,
+        expectedGeneration: Long = activeOwnerGeneration.get()
+    ) {
+        if (activeOwnerGeneration.get() != expectedGeneration || repository.activeOwnerId != expectedOwnerId) {
+            return
+        }
+        if (sessionId.isNotBlank()) {
+            repository.insertMessage(
+                sessionId = sessionId,
+                sender = "yuzin",
+                text = text,
+                ownerId = expectedOwnerId
+            )
+        }
+        if (activeOwnerGeneration.get() == expectedGeneration &&
+            repository.activeOwnerId == expectedOwnerId &&
+            shouldAutoSpeakResponse(userProfile.value)
+        ) {
+            ttsService.speak(
+                text = text,
+                speed = profile.speakingSpeed,
+                pitch = profile.speakingPitch,
+                voiceName = profile.voiceName,
+                voiceGender = profile.voiceGender,
+                languageCode = profile.primaryLanguage
+            )
+        }
+    }
+
+    private fun resolveClarificationReply(
+        pending: com.example.domain.action.ActionRequest,
+        reply: String,
+        ambiguityReason: String
+    ): com.example.domain.action.ActionRequest? {
+        val now = clockMillisProvider()
+        return when (pending.actionType) {
+            com.example.domain.action.ActionType.CREATE_REMINDER,
+            com.example.domain.action.ActionType.MANAGE_REMINDER -> {
+                val targetDate = pending.parameters["targetDateMillis"]?.toLongOrNull()
+                val currentDue = pending.parameters["dueTime"]?.toLongOrNull()
+                val parsed = com.example.domain.proactive.ProactiveTimeParser.parseTimeClarification(
+                    reply = reply,
+                    baseTimeMillis = now,
+                    pendingDateMillis = targetDate,
+                    pendingDueMillis = currentDue
+                ) ?: return null
+                val updatedParams = pending.parameters.toMutableMap().apply {
+                    put("dueTime", parsed.epochMillis.toString())
+                    put("isPastTime", parsed.isPastTime.toString())
+                    if (parsed.recurrenceRule != "NONE") {
+                        put("recurrenceRule", parsed.recurrenceRule)
+                    }
+                    if (!parsed.isAmPmAmbiguous && parsed.hasExplicitTime) {
+                        remove("ambiguityReason")
+                    } else {
+                        put("ambiguityReason", "AM_PM_AMBIGUOUS")
+                    }
+                }
+                pending.copy(
+                    parameters = updatedParams,
+                    requiresConfirmation = parsed.isAmPmAmbiguous && !parsed.isPastTime,
+                    confirmationMessage = if (parsed.isAmPmAmbiguous && !parsed.isPastTime) {
+                        "Did you mean AM or PM for that time?"
+                    } else null
+                )
+            }
+            com.example.domain.action.ActionType.SET_TIMER -> {
+                if (ambiguityReason != "MISSING_DURATION") return null
+                val match = Regex("""(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)?""", RegexOption.IGNORE_CASE).find(reply)
+                    ?: return null
+                val amount = match.groupValues[1].toIntOrNull() ?: return null
+                if (amount <= 0) return null
+                val unit = match.groupValues[2].lowercase()
+                val seconds = when {
+                    unit.startsWith("h") -> amount * 3600
+                    unit.startsWith("s") -> amount
+                    else -> amount * 60
+                }
+                val mins = maxOf(1, seconds / 60)
+                val updatedParams = pending.parameters.toMutableMap().apply {
+                    put("durationMinutes", mins.toString())
+                    put("durationSeconds", seconds.toString())
+                    remove("ambiguityReason")
+                }
+                pending.copy(
+                    parameters = updatedParams,
+                    requiresConfirmation = false,
+                    confirmationMessage = null
+                )
+            }
+            com.example.domain.action.ActionType.CREATE_NOTE -> {
+                if (ambiguityReason != "MISSING_CONTENT" || reply.isBlank()) return null
+                val title = if (reply.length > 36) reply.take(34) + "…" else reply
+                val updatedParams = pending.parameters.toMutableMap().apply {
+                    put("title", title)
+                    put("content", reply)
+                    remove("ambiguityReason")
+                }
+                pending.copy(
+                    parameters = updatedParams,
+                    summary = "Save Note: \"$title\"",
+                    requiresConfirmation = false,
+                    confirmationMessage = null
+                )
+            }
+            else -> null
+        }
+    }
+
+    private fun sanitizeActionText(raw: String): String {
+        return com.example.domain.memory.MemoryPrivacyFilter.sanitize(raw)
+    }
+
+    private fun sanitizeActionParams(params: Map<String, String>): String {
+        val redacted = params.mapValues { (key, value) ->
+            val lowerKey = key.lowercase()
+            if (lowerKey.contains("password") || lowerKey.contains("token") ||
+                lowerKey.contains("secret") || lowerKey.contains("pin") ||
+                lowerKey.contains("phone") || lowerKey.contains("lookupuri") ||
+                com.example.domain.memory.MemoryPrivacyFilter.containsSensitiveData(value)
+            ) {
+                "[REDACTED]"
+            } else {
+                com.example.domain.memory.MemoryPrivacyFilter.sanitize(value)
+            }
+        }
+        return redacted.toString()
+    }
+
+    private suspend fun executeAndRecordResolvedAction(
+        request: com.example.domain.action.ActionRequest,
+        sessionId: String,
+        profile: UserProfile,
+        updateExisting: Boolean
+    ) {
+        val requestGeneration = activeOwnerGeneration.get()
+        val requestOwnerId = repository.activeOwnerId
+        val sanitizedParams = sanitizeActionParams(request.parameters)
+        val sanitizedSummary = sanitizeActionText(request.summary)
+        val execResult = com.example.domain.action.ActionExecutor.executeAction(
+            getApplication(),
+            request,
+            repository,
+            clockMillisProvider()
+        )
+        if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+            return
+        }
+        val status = if (execResult.isSuccess) com.example.domain.action.ActionStatus.COMPLETED else com.example.domain.action.ActionStatus.FAILED
+        if (updateExisting) {
+            repository.updateActionStatus(request.id, status.name, sanitizeActionText(execResult.message))
+        } else {
+            repository.recordAction(
+                com.example.data.model.ActionHistoryItem(
+                    id = request.id,
+                    actionType = request.actionType.name,
+                    summary = sanitizedSummary,
+                    parametersJson = sanitizedParams,
+                    status = status.name,
+                    resultMessage = sanitizeActionText(execResult.message),
+                    requiresConfirmation = false,
+                    ownerId = requestOwnerId
+                )
+            )
+        }
+        _latestActionFeedback.value = execResult
+        val reply = if (execResult.isSuccess) {
+            execResult.message
+        } else {
+            "Action could not be completed: ${execResult.message}"
+        }
+        replyAndSpeak(sessionId, profile, reply, expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+    }
+
+    private suspend fun resolveContactAndCreateReminder(
+        request: com.example.domain.action.ActionRequest,
+        sessionId: String,
+        profile: UserProfile,
+        actionAlreadyRecorded: Boolean
+    ) {
+        val queryName = request.parameters["contactQueryName"].orEmpty().trim()
+        if (queryName.isBlank()) {
+            executeAndRecordResolvedAction(request, sessionId, profile, updateExisting = actionAlreadyRecorded)
+            return
+        }
+
+        if (!actionAlreadyRecorded) {
+            repository.recordAction(
+                com.example.data.model.ActionHistoryItem(
+                    id = request.id,
+                    actionType = request.actionType.name,
+                    summary = sanitizeActionText(request.summary),
+                    parametersJson = sanitizeActionParams(request.parameters),
+                    status = com.example.domain.action.ActionStatus.PENDING_CONFIRMATION.name,
+                    resultMessage = "Resolving contact locally",
+                    requiresConfirmation = true
+                )
+            )
+        }
+
+        when (val match = com.example.domain.contacts.ContactLookupService.searchContactsByName(getApplication(), queryName)) {
+            is com.example.domain.contacts.ContactMatchResult.PermissionRequired -> {
+                _pendingContactResolution.value = PendingContactResolution.AwaitingPermission(request, queryName)
+                val prompt = "To link \"$queryName\" from your local contacts to this reminder, I need Contacts permission (READ_CONTACTS). Contacts stay strictly on your device. Tap Allow Contacts below, or choose Normal Reminder."
+                replyAndSpeak(sessionId, profile, prompt)
+            }
+            is com.example.domain.contacts.ContactMatchResult.SingleMatch -> {
+                val updated = attachContactToRequest(request, match.candidate, match.phoneOption)
+                _pendingContactResolution.value = null
+                executeAndRecordResolvedAction(updated, sessionId, profile, updateExisting = true)
+            }
+            is com.example.domain.contacts.ContactMatchResult.MultipleContacts -> {
+                _pendingContactResolution.value = PendingContactResolution.DisambiguateContact(
+                    actionRequest = request,
+                    queryName = queryName,
+                    candidates = match.candidates
+                )
+                val options = match.candidates.take(6).mapIndexed { idx, c ->
+                    val previewNum = c.phoneNumbers.firstOrNull()?.phoneNumber ?: "No number"
+                    val extraCount = if (c.phoneNumbers.size > 1) " (+${c.phoneNumbers.size - 1} more)" else ""
+                    "${idx + 1}. ${c.displayName} ($previewNum$extraCount)"
+                }.joinToString("\n")
+                replyAndSpeak(sessionId, profile, "I found multiple contacts matching \"$queryName\". Which one do you mean?\n$options")
+            }
+            is com.example.domain.contacts.ContactMatchResult.MultiplePhoneNumbers -> {
+                _pendingContactResolution.value = PendingContactResolution.DisambiguateNumber(
+                    actionRequest = request,
+                    queryName = match.candidate.displayName,
+                    candidate = match.candidate
+                )
+                val options = match.candidate.phoneNumbers.take(6).mapIndexed { idx, opt ->
+                    "${idx + 1}. ${opt.label}: ${opt.phoneNumber}"
+                }.joinToString("\n")
+                replyAndSpeak(sessionId, profile, "I found multiple phone numbers for ${match.candidate.displayName}. Which number should I link?\n$options")
+            }
+            is com.example.domain.contacts.ContactMatchResult.NoMatch -> {
+                _pendingContactResolution.value = PendingContactResolution.NoMatchChoice(
+                    actionRequest = request,
+                    queryName = queryName,
+                    permissionDenied = false
+                )
+                replyAndSpeak(
+                    sessionId,
+                    profile,
+                    "I couldn't find \"$queryName\" in your contacts. Would you like to provide a phone number to link, or save a normal reminder without contact details?"
+                )
+            }
+        }
+    }
+
+    private fun attachContactToRequest(
+        request: com.example.domain.action.ActionRequest,
+        candidate: com.example.domain.contacts.ContactCandidate,
+        phoneOption: com.example.domain.contacts.ContactPhoneOption
+    ): com.example.domain.action.ActionRequest {
+        val currentTitle = request.parameters["title"].orEmpty()
+        val updatedTitle = if (currentTitle.startsWith("call ", ignoreCase = true)) {
+            "call ${candidate.displayName}"
+        } else {
+            currentTitle.ifBlank { "call ${candidate.displayName}" }
+        }
+        val params = request.parameters.toMutableMap().apply {
+            put("title", updatedTitle)
+            put("contactLookupUri", candidate.lookupUri)
+            put("contactDisplayName", candidate.displayName)
+            put("contactPhoneNumber", phoneOption.phoneNumber)
+        }
+        return request.copy(
+            parameters = params,
+            summary = "Remind to: \"$updatedTitle\""
+        )
+    }
+
+    private suspend fun handlePendingContactReply(
+        pending: PendingContactResolution,
+        trimmed: String,
+        sessionId: String,
+        profile: UserProfile
+    ): Boolean {
+        val lower = trimmed.lowercase()
+        if (lower in setOf("cancel", "nevermind", "stop", "mat karo")) {
+            cancelPendingContactResolution()
+            return true
+        }
+
+        val wantsNormal = lower.contains("normal") || lower.contains("without contact") ||
+            lower.contains("no number") || lower.contains("plain reminder") || lower.contains("skip contact")
+        if (wantsNormal) {
+            saveReminderWithoutContact()
+            return true
+        }
+
+        when (pending) {
+            is PendingContactResolution.DisambiguateContact -> {
+                val index = parseOneBasedChoice(trimmed, pending.candidates.size)
+                val chosen = if (index != null) {
+                    pending.candidates[index]
+                } else {
+                    pending.candidates.singleOrNull { it.displayName.equals(trimmed, ignoreCase = true) }
+                        ?: pending.candidates.singleOrNull { it.displayName.contains(trimmed, ignoreCase = true) }
+                }
+                if (chosen != null) {
+                    selectContactCandidate(chosen)
+                    return true
+                }
+            }
+            is PendingContactResolution.DisambiguateNumber -> {
+                val index = parseOneBasedChoice(trimmed, pending.candidate.phoneNumbers.size)
+                val chosen = if (index != null) {
+                    pending.candidate.phoneNumbers[index]
+                } else {
+                    pending.candidate.phoneNumbers.find {
+                        it.label.equals(trimmed, ignoreCase = true) ||
+                            it.phoneNumber.contains(trimmed) ||
+                            it.normalizedNumber.endsWith(trimmed.filter { ch -> ch.isDigit() }.takeLast(4).ifBlank { "____" })
+                    }
+                }
+                if (chosen != null) {
+                    selectContactPhoneNumber(pending.candidate, chosen)
+                    return true
+                }
+            }
+            is PendingContactResolution.NoMatchChoice -> {
+                if (com.example.domain.contacts.ContactLookupService.isValidManualPhoneNumber(trimmed)) {
+                    submitManualContactNumber(trimmed)
+                    return true
+                }
+            }
+            is PendingContactResolution.AwaitingPermission -> Unit
+        }
+        return false
+    }
+
+    private fun parseOneBasedChoice(input: String, maxCount: Int): Int? {
+        val clean = input.trim().lowercase()
+        val num = Regex("""^(?:option\s*)?(\d+)$""").find(clean)?.groupValues?.get(1)?.toIntOrNull()
+        if (num != null && num in 1..maxCount) return num - 1
+        return when (clean) {
+            "first", "1st" -> 0.takeIf { it < maxCount }
+            "second", "2nd" -> 1.takeIf { it < maxCount }
+            "third", "3rd" -> 2.takeIf { it < maxCount }
+            else -> null
+        }
+    }
+
+    fun onContactsPermissionResult(granted: Boolean) {
+        viewModelScope.launch {
+            val sessionId = _currentSessionId.value
+            val profile = userProfile.value
+            val pending = _pendingContactResolution.value
+            if (pending is PendingContactResolution.AwaitingPermission) {
+                if (granted) {
+                    _pendingContactResolution.value = null
+                    resolveContactAndCreateReminder(
+                        request = pending.actionRequest,
+                        sessionId = sessionId,
+                        profile = profile,
+                        actionAlreadyRecorded = true
+                    )
+                } else {
+                    _pendingContactResolution.value = PendingContactResolution.NoMatchChoice(
+                        actionRequest = pending.actionRequest,
+                        queryName = pending.queryName,
+                        permissionDenied = true
+                    )
+                    replyAndSpeak(
+                        sessionId,
+                        profile,
+                        "Contacts permission was denied, so I couldn't search for \"${pending.queryName}\". You can enter a phone number manually or save a normal reminder without contact details."
+                    )
+                }
+                return@launch
+            }
+
+            // Also handle permission re-grant while a due reminder prompt is showing
+            val currentDue = _dueCallReminderPrompt.value
+            if (granted && currentDue != null && !currentDue.isContactAvailable) {
+                triggerDueReminderPrompt(currentDue.reminder.id)
+            }
+        }
+    }
+
+    fun selectContactCandidate(candidate: com.example.domain.contacts.ContactCandidate) {
+        val pending = _pendingContactResolution.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            if (candidate.phoneNumbers.size == 1) {
+                _pendingContactResolution.value = null
+                val updated = attachContactToRequest(pending.actionRequest, candidate, candidate.phoneNumbers.first())
+                executeAndRecordResolvedAction(updated, sessionId, profile, updateExisting = true)
+            } else if (candidate.phoneNumbers.size > 1) {
+                _pendingContactResolution.value = PendingContactResolution.DisambiguateNumber(
+                    actionRequest = pending.actionRequest,
+                    queryName = candidate.displayName,
+                    candidate = candidate
+                )
+                val options = candidate.phoneNumbers.take(6).mapIndexed { idx, opt ->
+                    "${idx + 1}. ${opt.label}: ${opt.phoneNumber}"
+                }.joinToString("\n")
+                replyAndSpeak(sessionId, profile, "Which number for ${candidate.displayName} should I link?\n$options")
+            } else {
+                _pendingContactResolution.value = PendingContactResolution.NoMatchChoice(
+                    actionRequest = pending.actionRequest,
+                    queryName = candidate.displayName,
+                    permissionDenied = false
+                )
+                replyAndSpeak(
+                    sessionId,
+                    profile,
+                    "${candidate.displayName} has no saved phone number. Enter a phone number manually or save a normal reminder without contact details."
+                )
+            }
+        }
+    }
+
+    fun selectContactPhoneNumber(
+        candidate: com.example.domain.contacts.ContactCandidate,
+        phoneOption: com.example.domain.contacts.ContactPhoneOption
+    ) {
+        val pending = _pendingContactResolution.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            _pendingContactResolution.value = null
+            val updated = attachContactToRequest(pending.actionRequest, candidate, phoneOption)
+            executeAndRecordResolvedAction(updated, sessionId, profile, updateExisting = true)
+        }
+    }
+
+    fun submitManualContactNumber(rawPhoneNumber: String) {
+        val pending = _pendingContactResolution.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            if (!com.example.domain.contacts.ContactLookupService.isValidManualPhoneNumber(rawPhoneNumber)) {
+                replyAndSpeak(sessionId, profile, "Please enter a valid phone number (at least 6 digits), or choose Save Without Contact.")
+                return@launch
+            }
+            _pendingContactResolution.value = null
+            val updatedParams = pending.actionRequest.parameters.toMutableMap().apply {
+                put("contactDisplayName", pending.queryName.ifBlank { "Manual Number" })
+                put("contactPhoneNumber", rawPhoneNumber.trim())
+                remove("contactLookupUri")
+            }
+            val updated = pending.actionRequest.copy(parameters = updatedParams)
+            executeAndRecordResolvedAction(updated, sessionId, profile, updateExisting = true)
+        }
+    }
+
+    fun saveReminderWithoutContact() {
+        val pending = _pendingContactResolution.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            _pendingContactResolution.value = null
+            val updatedParams = pending.actionRequest.parameters.toMutableMap().apply {
+                remove("contactLookupUri")
+                remove("contactDisplayName")
+                remove("contactPhoneNumber")
+                put("isCallReminder", "false")
+            }
+            val updated = pending.actionRequest.copy(parameters = updatedParams)
+            executeAndRecordResolvedAction(updated, sessionId, profile, updateExisting = true)
+        }
+    }
+
+    fun cancelPendingContactResolution() {
+        val pending = _pendingContactResolution.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            _pendingContactResolution.value = null
+            repository.updateActionStatus(
+                pending.actionRequest.id,
+                com.example.domain.action.ActionStatus.CANCELLED.name,
+                "Cancelled by user"
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(
+                isSuccess = false,
+                message = "Cancelled reminder setup."
+            )
+            replyAndSpeak(sessionId, profile, "Understood, cancelled that reminder.")
+        }
+    }
+
+    fun onReminderNotificationOpened(reminderId: Long) {
+        if (reminderId <= 0L) return
+        viewModelScope.launch {
+            triggerDueReminderPrompt(reminderId)
+        }
+    }
+
+    suspend fun triggerDueReminderPrompt(reminderId: Long) {
+        val requestGeneration = activeOwnerGeneration.get()
+        val requestOwnerId = repository.activeOwnerId
+        val rem = repository.getReminderById(reminderId) ?: return
+        if (rem.ownerId != requestOwnerId || rem.isDeleted || rem.isCompleted || rem.status == "CANCELLED") return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+
+        val verification = com.example.domain.contacts.ContactLookupService.verifyContactStillAvailable(getApplication(), rem)
+        if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+            return
+        }
+        when (verification) {
+            is com.example.domain.contacts.ContactVerificationResult.Verified -> {
+                _dueCallReminderPrompt.value = DueCallReminderPrompt(
+                    reminder = rem,
+                    displayName = verification.displayName,
+                    phoneNumber = verification.phoneNumber,
+                    isContactAvailable = true
+                )
+                val msg = "Time to call ${verification.displayName}. Would you like me to call ${verification.displayName} on ${verification.phoneNumber}?"
+                replyAndSpeak(sessionId, profile, msg, expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+            }
+            is com.example.domain.contacts.ContactVerificationResult.PermissionRevoked -> {
+                val name = rem.contactDisplayName?.ifBlank { null } ?: rem.title
+                val reason = "Contacts permission was revoked, so I can't verify the saved number for $name."
+                _dueCallReminderPrompt.value = DueCallReminderPrompt(
+                    reminder = rem,
+                    displayName = name,
+                    phoneNumber = null,
+                    isContactAvailable = false,
+                    unavailableReason = reason
+                )
+                replyAndSpeak(sessionId, profile, "Time to call $name. $reason Please grant Contacts permission or update the reminder.", expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+            }
+            is com.example.domain.contacts.ContactVerificationResult.ContactMissingOrChanged -> {
+                val name = rem.contactDisplayName?.ifBlank { null } ?: rem.title
+                _dueCallReminderPrompt.value = DueCallReminderPrompt(
+                    reminder = rem,
+                    displayName = name,
+                    phoneNumber = null,
+                    isContactAvailable = false,
+                    unavailableReason = verification.reason
+                )
+                replyAndSpeak(sessionId, profile, "Time to call $name. ${verification.reason}", expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+            }
+        }
+    }
+
+    fun confirmDueCallNow() {
+        val prompt = _dueCallReminderPrompt.value ?: return
+        val requestGeneration = activeOwnerGeneration.get()
+        val requestOwnerId = repository.activeOwnerId
+        if (prompt.reminder.ownerId != requestOwnerId || prompt.reminder.isDeleted) {
+            _dueCallReminderPrompt.value = null
+            return
+        }
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            val freshReminder = repository.getReminderById(prompt.reminder.id)
+            if (freshReminder == null || freshReminder.ownerId != requestOwnerId || freshReminder.isDeleted || freshReminder.isCompleted || freshReminder.status == "CANCELLED") {
+                _dueCallReminderPrompt.value = null
+                return@launch
+            }
+            val verification = com.example.domain.contacts.ContactLookupService.verifyContactStillAvailable(
+                getApplication(),
+                freshReminder
+            )
+            if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+                return@launch
+            }
+            when (verification) {
+                is com.example.domain.contacts.ContactVerificationResult.Verified -> {
+                    val opened = com.example.domain.contacts.ContactLookupService.openDialer(
+                        getApplication(),
+                        verification.phoneNumber
+                    )
+                    com.example.domain.proactive.ProactiveManager.dismissReminderNotification(getApplication(), freshReminder.id)
+                    if (freshReminder.recurrenceRule == "NONE") {
+                        repository.markReminderCompleted(freshReminder.id)
+                    }
+                    _dueCallReminderPrompt.value = null
+                    val msg = if (opened) {
+                        "Opening phone dialer for ${verification.displayName} (${verification.phoneNumber})."
+                    } else {
+                        "Could not open a phone dialer app on this device."
+                    }
+                    _latestActionFeedback.value = com.example.domain.action.ExecutionResult(opened, msg)
+                    recordAction(
+                        actionType = "MANAGE_REMINDER",
+                        summary = "Dial confirmed for ${verification.displayName}",
+                        status = if (opened) "COMPLETED" else "FAILED",
+                        resultMessage = if (opened) "Opened dialer" else msg
+                    )
+                    replyAndSpeak(sessionId, profile, msg, expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+                }
+                is com.example.domain.contacts.ContactVerificationResult.PermissionRevoked -> {
+                    _dueCallReminderPrompt.value = prompt.copy(
+                        isContactAvailable = false,
+                        phoneNumber = null,
+                        unavailableReason = "Contacts permission was revoked. Grant permission or edit the reminder."
+                    )
+                    replyAndSpeak(sessionId, profile, "Contacts permission was revoked, so I can't verify the number before calling.", expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+                }
+                is com.example.domain.contacts.ContactVerificationResult.ContactMissingOrChanged -> {
+                    _dueCallReminderPrompt.value = prompt.copy(
+                        isContactAvailable = false,
+                        phoneNumber = null,
+                        unavailableReason = verification.reason
+                    )
+                    replyAndSpeak(sessionId, profile, verification.reason, expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+                }
+            }
+        }
+    }
+
+    fun snoozeDueCallPrompt(snoozeMinutes: Int = 15) {
+        val prompt = _dueCallReminderPrompt.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            _dueCallReminderPrompt.value = null
+            com.example.domain.proactive.ProactiveManager.dismissReminderNotification(getApplication(), prompt.reminder.id)
+            val now = clockMillisProvider()
+            repository.snoozeReminder(prompt.reminder.id, snoozeMinutes, now)
+            val updated = repository.getReminderById(prompt.reminder.id)
+            if (updated != null) {
+                com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), updated, now)
+            }
+            val msg = "Snoozed reminder to call ${prompt.displayName} for $snoozeMinutes minutes."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
+            replyAndSpeak(sessionId, profile, msg)
+        }
+    }
+
+    fun dismissDueCallPrompt() {
+        val prompt = _dueCallReminderPrompt.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            _dueCallReminderPrompt.value = null
+            com.example.domain.proactive.ProactiveManager.dismissReminderNotification(getApplication(), prompt.reminder.id)
+            if (prompt.reminder.recurrenceRule == "NONE") {
+                repository.markReminderCompleted(prompt.reminder.id)
+            }
+            val msg = "Dismissed call reminder for ${prompt.displayName}."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
+            replyAndSpeak(sessionId, profile, msg)
+        }
+    }
+
+    fun clearDueCallPromptOnly() {
+        _dueCallReminderPrompt.value = null
+    }
+
+    fun clearActionFeedback() {
+        _latestActionFeedback.value = null
     }
 
     // Action Confirmation & Execution
@@ -833,29 +2286,19 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             val execResult = com.example.domain.action.ActionExecutor.executeAction(
                 getApplication(),
                 action,
-                repository
+                repository,
+                clockMillisProvider()
             )
             val status = if (execResult.isSuccess) com.example.domain.action.ActionStatus.COMPLETED else com.example.domain.action.ActionStatus.FAILED
-            repository.updateActionStatus(action.id, status.name, execResult.message)
+            repository.updateActionStatus(action.id, status.name, sanitizeActionText(execResult.message))
+            _latestActionFeedback.value = execResult
 
             val reply = if (execResult.isSuccess) {
                 "Confirmed! ${execResult.message}"
             } else {
                 "Action failed: ${execResult.message}"
             }
-            if (sessionId.isNotBlank()) {
-                repository.insertMessage(sessionId = sessionId, sender = "yuzin", text = reply)
-            }
-            if (profile.spokenResponseEnabled && profile.autoSpeakResponse) {
-                ttsService.speak(
-                    text = reply,
-                    speed = profile.speakingSpeed,
-                    pitch = profile.speakingPitch,
-                    voiceName = profile.voiceName,
-                    voiceGender = profile.voiceGender,
-                    languageCode = profile.primaryLanguage
-                )
-            }
+            replyAndSpeak(sessionId, profile, reply)
         }
     }
 
@@ -871,39 +2314,85 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 com.example.domain.action.ActionStatus.CANCELLED.name,
                 "Cancelled by user"
             )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(
+                isSuccess = false,
+                message = "Cancelled: ${sanitizeActionText(action.summary)}"
+            )
             val reply = "Understood, cancelled action: ${action.summary}."
-            if (sessionId.isNotBlank()) {
-                repository.insertMessage(sessionId = sessionId, sender = "yuzin", text = reply)
-            }
-            if (profile.spokenResponseEnabled && profile.autoSpeakResponse) {
-                ttsService.speak(
-                    text = reply,
-                    speed = profile.speakingSpeed,
-                    pitch = profile.speakingPitch,
-                    voiceName = profile.voiceName,
-                    voiceGender = profile.voiceGender,
-                    languageCode = profile.primaryLanguage
+            replyAndSpeak(sessionId, profile, reply)
+        }
+    }
+
+    // Timers (UI + Persistent Room + AlarmManager)
+    fun startTimer(durationSeconds: Int, label: String = "Yuzin Timer") {
+        viewModelScope.launch {
+            val req = com.example.domain.action.ActionRequest(
+                actionType = com.example.domain.action.ActionType.SET_TIMER,
+                parameters = mapOf(
+                    "durationSeconds" to durationSeconds.toString(),
+                    "durationMinutes" to maxOf(1, durationSeconds / 60).toString(),
+                    "label" to label.ifBlank { "Yuzin Timer" }
+                ),
+                summary = "Start timer \"$label\" (${com.example.domain.action.ActionExecutor.formatDuration(durationSeconds * 1000L)})"
+            )
+            val result = com.example.domain.action.ActionExecutor.executeAction(
+                getApplication(),
+                req,
+                repository,
+                clockMillisProvider()
+            )
+            _latestActionFeedback.value = result
+            repository.recordAction(
+                com.example.data.model.ActionHistoryItem(
+                    id = req.id,
+                    actionType = req.actionType.name,
+                    summary = sanitizeActionText(req.summary),
+                    parametersJson = sanitizeActionParams(req.parameters),
+                    status = if (result.isSuccess) "COMPLETED" else "FAILED",
+                    resultMessage = sanitizeActionText(result.message),
+                    requiresConfirmation = false
                 )
-            }
+            )
+        }
+    }
+
+    fun cancelTimer(timerId: Long) {
+        viewModelScope.launch {
+            val existing = repository.getTimerById(timerId)
+            repository.updateTimerStatus(timerId, "CANCELLED")
+            com.example.domain.proactive.ProactiveManager.cancelTimerAlarm(getApplication(), timerId)
+            val msg = "Cancelled timer \"${existing?.label ?: "Timer"}\"."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
+            recordAction("MANAGE_TIMER", msg, "COMPLETED", msg)
         }
     }
 
     // Notes
     fun createNote(title: String, content: String) {
         viewModelScope.launch {
-            repository.addNote(title, content)
+            val id = repository.addNote(title, content)
+            val success = id > 0
+            val msg = if (success) "Saved note \"$title\"." else "Failed to save note."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(success, msg)
+            recordAction("CREATE_NOTE", "Save Note: ${sanitizeActionText(title)}", if (success) "COMPLETED" else "FAILED", msg)
         }
     }
 
     fun updateNote(note: com.example.data.model.UserNote) {
         viewModelScope.launch {
             repository.updateNote(note)
+            val msg = "Updated note \"${note.title}\"."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
+            recordAction("MANAGE_NOTE", "Update Note: ${sanitizeActionText(note.title)}", "COMPLETED", msg)
         }
     }
 
     fun deleteNote(id: Long) {
         viewModelScope.launch {
             repository.deleteNote(id)
+            val msg = "Deleted note."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
+            recordAction("MANAGE_NOTE", "Delete Note", "COMPLETED", msg)
         }
     }
 
@@ -914,21 +2403,39 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Tasks
-    fun addTask(title: String) {
+    fun addTask(title: String, dueTimeEpochMillis: Long? = null) {
         viewModelScope.launch {
-            repository.addTask(title)
+            val id = repository.addTask(title, dueTimeEpochMillis)
+            val success = id > 0
+            val msg = if (success) "Added task \"$title\"." else "Failed to add task."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(success, msg)
+            recordAction("MANAGE_TASK", "Add Task: ${sanitizeActionText(title)}", if (success) "COMPLETED" else "FAILED", msg)
+        }
+    }
+
+    fun updateTaskDeadline(id: Long, dueTimeEpochMillis: Long?) {
+        viewModelScope.launch {
+            repository.updateTaskDeadline(id, dueTimeEpochMillis)
+            val msg = if (dueTimeEpochMillis != null) "Updated task deadline." else "Cleared task deadline."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
+            recordAction("MANAGE_TASK", "Update Task Deadline", "COMPLETED", msg)
         }
     }
 
     fun toggleTask(id: Long, completed: Boolean) {
         viewModelScope.launch {
             repository.updateTaskStatus(id, completed)
+            val msg = if (completed) "Marked task completed." else "Reopened task."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
         }
     }
 
     fun deleteTask(id: Long) {
         viewModelScope.launch {
             repository.deleteTask(id)
+            val msg = "Deleted task."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
+            recordAction("MANAGE_TASK", "Delete Task", "COMPLETED", msg)
         }
     }
 
@@ -955,41 +2462,105 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 com.example.data.model.ActionHistoryItem(
                     id = java.util.UUID.randomUUID().toString(),
                     actionType = actionType,
-                    summary = summary,
+                    summary = sanitizeActionText(summary),
                     parametersJson = "{}",
                     status = status,
-                    resultMessage = resultMessage,
+                    resultMessage = sanitizeActionText(resultMessage),
                     requiresConfirmation = false
                 )
             )
         }
     }
 
-    // Phase 6: Scheduled Reminders CRUD & Proactive Automation
+    // Phase 6, 10 & 11: Scheduled Reminders CRUD & Proactive Automation
     fun createReminder(
         title: String,
         dueTimeEpochMillis: Long,
         description: String = "",
-        recurrenceRule: String = "NONE"
+        recurrenceRule: String = "NONE",
+        contactLookupUri: String? = null,
+        contactDisplayName: String? = null,
+        contactPhoneNumber: String? = null
     ) {
         viewModelScope.launch {
+            val now = clockMillisProvider()
+            if (title.isBlank()) {
+                _latestActionFeedback.value = com.example.domain.action.ExecutionResult(false, "Reminder title cannot be empty.")
+                return@launch
+            }
+            if (dueTimeEpochMillis <= now) {
+                val msg = "Cannot schedule reminder in the past."
+                _latestActionFeedback.value = com.example.domain.action.ExecutionResult(false, msg)
+                recordAction("CREATE_REMINDER", "Create Reminder: $title", "FAILED", msg)
+                return@launch
+            }
             val id = repository.addReminder(
                 title = title,
                 dueTimeEpochMillis = dueTimeEpochMillis,
                 description = description,
-                recurrenceRule = recurrenceRule
+                recurrenceRule = recurrenceRule,
+                contactLookupUri = contactLookupUri,
+                contactDisplayName = contactDisplayName,
+                contactPhoneNumber = contactPhoneNumber
             )
             val reminder = repository.getReminderById(id)
             if (reminder != null) {
-                com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), reminder)
+                val alarmResult = com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), reminder, now)
+                if (!alarmResult.scheduled) {
+                    repository.deleteReminder(id)
+                    _latestActionFeedback.value = com.example.domain.action.ExecutionResult(false, alarmResult.reason)
+                    recordAction("CREATE_REMINDER", "Create Reminder: $title", "FAILED", alarmResult.reason)
+                } else {
+                    val note = if (!alarmResult.isExact) " (approximate alarm; grant exact alarm permission for exact timing)" else ""
+                    val msg = "Scheduled reminder \"$title\"$note."
+                    _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
+                    recordAction("CREATE_REMINDER", "Create Reminder: $title", "COMPLETED", msg)
+                }
             }
         }
     }
 
+    fun updateReminderContact(
+        reminderId: Long,
+        contactLookupUri: String?,
+        contactDisplayName: String?,
+        contactPhoneNumber: String?
+    ) {
+        viewModelScope.launch {
+            repository.updateReminderContact(reminderId, contactLookupUri, contactDisplayName, contactPhoneNumber)
+            val msg = if (contactPhoneNumber.isNullOrBlank()) {
+                "Removed contact link from reminder."
+            } else {
+                "Linked ${contactDisplayName ?: "contact"} to reminder."
+            }
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
+            recordAction("MANAGE_REMINDER", msg, "COMPLETED", msg)
+        }
+    }
+
+    fun removeReminderContact(reminderId: Long) {
+        updateReminderContact(reminderId, null, null, null)
+    }
+
     fun updateReminder(reminder: com.example.data.model.ScheduledReminder) {
         viewModelScope.launch {
+            val now = clockMillisProvider()
+            if (reminder.dueTimeEpochMillis <= now && !reminder.isCompleted) {
+                val msg = "Cannot reschedule reminder to a past time."
+                _latestActionFeedback.value = com.example.domain.action.ExecutionResult(false, msg)
+                recordAction("MANAGE_REMINDER", "Edit Reminder: ${reminder.title}", "FAILED", msg)
+                return@launch
+            }
             repository.updateReminder(reminder)
-            com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), reminder)
+            val alarmResult = com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), reminder, now)
+            val msg = if (alarmResult.scheduled) {
+                val note = if (!alarmResult.isExact) " (approximate alarm)" else ""
+                "Updated reminder \"${reminder.title}\"$note."
+            } else {
+                "Reminder saved, but alarm failed: ${alarmResult.reason}"
+            }
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(alarmResult.scheduled, msg)
+            recordAction("MANAGE_REMINDER", "Edit Reminder: ${reminder.title}", if (alarmResult.scheduled) "COMPLETED" else "FAILED", msg)
         }
     }
 
@@ -997,16 +2568,19 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.markReminderCompleted(id)
             com.example.domain.proactive.ProactiveManager.cancelReminderAlarm(getApplication(), id)
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Reminder marked completed.")
         }
     }
 
     fun snoozeReminder(id: Long, snoozeMinutes: Int = 15) {
         viewModelScope.launch {
-            repository.snoozeReminder(id, snoozeMinutes)
+            val now = clockMillisProvider()
+            repository.snoozeReminder(id, snoozeMinutes, now)
             val updated = repository.getReminderById(id)
             if (updated != null) {
-                com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), updated)
+                com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), updated, now)
             }
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Snoozed reminder for $snoozeMinutes minutes.")
         }
     }
 
@@ -1014,42 +2588,71 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.deleteReminder(id)
             com.example.domain.proactive.ProactiveManager.cancelReminderAlarm(getApplication(), id)
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Reminder deleted.")
+            recordAction("MANAGE_REMINDER", "Delete Reminder", "COMPLETED", "Deleted reminder")
         }
     }
 
     fun clearAllReminders() {
         viewModelScope.launch {
+            val active = repository.getActiveRemindersSync()
+            active.forEach { com.example.domain.proactive.ProactiveManager.cancelReminderAlarm(getApplication(), it.id) }
             repository.clearAllReminders()
+        }
+    }
+
+    private fun saveProfileAndSyncProactive(updated: UserProfile) {
+        _localProfileOverride.value = updated
+        viewModelScope.launch {
+            repository.saveUserProfile(updated)
+            val appCtx = getApplication<Application>()
+            if (!updated.proactiveEnabled || updated.globalNotificationsPaused) {
+                com.example.domain.proactive.ProactiveManager.cancelAllProactiveAlarms(appCtx)
+            } else {
+                com.example.domain.proactive.ProactiveManager.rescheduleAllProactiveWork(
+                    appCtx,
+                    repository,
+                    clockMillisProvider()
+                )
+            }
         }
     }
 
     // Proactive Companion & Quiet Hours Controls
     fun setProactiveEnabled(enabled: Boolean) {
         val curr = userProfile.value
-        updateProfile(curr.copy(proactiveEnabled = enabled))
+        saveProfileAndSyncProactive(curr.copy(proactiveEnabled = enabled))
     }
 
     fun setCheckInsEnabled(enabled: Boolean) {
         val curr = userProfile.value
-        updateProfile(curr.copy(checkInsEnabled = enabled))
+        saveProfileAndSyncProactive(curr.copy(checkInsEnabled = enabled))
     }
 
     fun setCheckInFrequency(freq: String) {
         val curr = userProfile.value
-        updateProfile(curr.copy(checkInFrequency = freq))
+        saveProfileAndSyncProactive(curr.copy(checkInFrequency = freq))
     }
 
     fun setDailySummaryEnabled(enabled: Boolean) {
         val curr = userProfile.value
-        updateProfile(curr.copy(dailySummaryEnabled = enabled))
+        saveProfileAndSyncProactive(curr.copy(dailySummaryEnabled = enabled))
     }
 
-    fun setDailySummaryPreferences(morningH: Int, morningM: Int, pref: String) {
+    fun setDailySummaryPreferences(
+        morningH: Int,
+        morningM: Int,
+        pref: String,
+        eveningH: Int = userProfile.value.eveningSummaryHour,
+        eveningM: Int = userProfile.value.eveningSummaryMinute
+    ) {
         val curr = userProfile.value
-        updateProfile(
+        saveProfileAndSyncProactive(
             curr.copy(
-                morningSummaryHour = morningH,
-                morningSummaryMinute = morningM,
+                morningSummaryHour = morningH.coerceIn(0, 23),
+                morningSummaryMinute = morningM.coerceIn(0, 59),
+                eveningSummaryHour = eveningH.coerceIn(0, 23),
+                eveningSummaryMinute = eveningM.coerceIn(0, 59),
                 dailySummaryPreference = pref
             )
         )
@@ -1064,13 +2667,13 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         allowUrgent: Boolean
     ) {
         val curr = userProfile.value
-        updateProfile(
+        saveProfileAndSyncProactive(
             curr.copy(
                 quietHoursEnabled = enabled,
-                quietHoursStartHour = startH,
-                quietHoursStartMinute = startM,
-                quietHoursEndHour = endH,
-                quietHoursEndMinute = endM,
+                quietHoursStartHour = startH.coerceIn(0, 23),
+                quietHoursStartMinute = startM.coerceIn(0, 59),
+                quietHoursEndHour = endH.coerceIn(0, 23),
+                quietHoursEndMinute = endM.coerceIn(0, 59),
                 allowUrgentDuringQuietHours = allowUrgent
             )
         )
@@ -1078,7 +2681,28 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setGlobalNotificationsPaused(paused: Boolean) {
         val curr = userProfile.value
-        updateProfile(curr.copy(globalNotificationsPaused = paused))
+        saveProfileAndSyncProactive(curr.copy(globalNotificationsPaused = paused))
+    }
+
+    fun setGranularNotificationControls(
+        remindersEnabled: Boolean = userProfile.value.reminderNotificationsEnabled,
+        followUpsEnabled: Boolean = userProfile.value.followUpNotificationsEnabled,
+        briefingsEnabled: Boolean = userProfile.value.briefingNotificationsEnabled
+    ) {
+        val curr = userProfile.value
+        saveProfileAndSyncProactive(
+            curr.copy(
+                reminderNotificationsEnabled = remindersEnabled,
+                followUpNotificationsEnabled = followUpsEnabled,
+                briefingNotificationsEnabled = briefingsEnabled
+            )
+        )
+    }
+
+    fun setCalendarAccessForBriefingEnabled(enabled: Boolean) {
+        val curr = userProfile.value
+        updateProfile(curr.copy(calendarAccessForBriefingEnabled = enabled))
+        loadDailySummaryPreview()
     }
 
     fun recordNotificationPermissionStatus(denied: Boolean) {
@@ -1089,6 +2713,240 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 notificationPermissionDenied = denied
             )
         )
+    }
+
+    // Phase 12: Contextual Follow-Up Actions (User-Approved Only)
+    fun confirmPendingFollowUpSuggestion(scheduledTimeMillis: Long? = null) {
+        val candidate = _pendingFollowUpSuggestion.value ?: return
+        val sessionId = pendingFollowUpSourceSessionId.ifBlank { _currentSessionId.value }
+        _pendingFollowUpSuggestion.value = null
+        viewModelScope.launch {
+            val targetTime = scheduledTimeMillis ?: candidate.suggestedTimeEpochMillis
+            val result = repository.addFollowUp(
+                title = candidate.title,
+                contextSnippet = candidate.contextSnippet,
+                category = candidate.category,
+                suggestedTimeEpochMillis = targetTime,
+                sourceSessionId = sessionId,
+                isUserApproved = true
+            )
+            val msg = if (result.isDuplicate) {
+                "You already have an active follow-up for \"${candidate.title}\"."
+            } else {
+                "Saved follow-up for \"${candidate.title}\"."
+            }
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(!result.isDuplicate, msg)
+            com.example.domain.proactive.ProactiveManager.rescheduleAllProactiveWork(
+                getApplication(),
+                repository,
+                clockMillisProvider()
+            )
+            if (sessionId.isNotBlank()) {
+                replyAndSpeak(sessionId, userProfile.value, msg)
+            }
+        }
+    }
+
+    fun convertPendingFollowUpToReminder(dueTimeMillis: Long? = null) {
+        val candidate = _pendingFollowUpSuggestion.value ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        _pendingFollowUpSuggestion.value = null
+        viewModelScope.launch {
+            val now = clockMillisProvider()
+            val candidateTime = dueTimeMillis ?: candidate.suggestedTimeEpochMillis
+            if (candidateTime != null && (!candidate.isTimingUnclear || dueTimeMillis != null) && candidateTime > now) {
+                val contactQuery = com.example.domain.action.ActionParser.extractCallContactQuery(
+                    candidate.title,
+                    candidate.contextSnippet
+                )
+                if (contactQuery != null) {
+                    val req = com.example.domain.action.ActionRequest(
+                        actionType = com.example.domain.action.ActionType.CREATE_REMINDER,
+                        parameters = mapOf(
+                            "title" to candidate.title,
+                            "dueTime" to candidateTime.toString(),
+                            "recurrenceRule" to "NONE",
+                            "isCallReminder" to "true",
+                            "contactQueryName" to contactQuery
+                        ),
+                        summary = "Remind to: \"${candidate.title}\""
+                    )
+                    resolveContactAndCreateReminder(req, sessionId, profile, actionAlreadyRecorded = false)
+                } else {
+                    createReminder(candidate.title, candidateTime, candidate.contextSnippet)
+                    replyAndSpeak(sessionId, profile, "Created a reminder for \"${candidate.title}\".")
+                }
+            } else {
+                val params = mutableMapOf(
+                    "title" to candidate.title,
+                    "ambiguityReason" to "MISSING_TIME",
+                    "recurrenceRule" to "NONE"
+                )
+                if (candidate.suggestedTimeEpochMillis != null) {
+                    params["targetDateMillis"] = candidate.suggestedTimeEpochMillis.toString()
+                }
+                val contactQuery = com.example.domain.action.ActionParser.extractCallContactQuery(
+                    candidate.title,
+                    candidate.contextSnippet
+                )
+                if (contactQuery != null) {
+                    params["isCallReminder"] = "true"
+                    params["contactQueryName"] = contactQuery
+                }
+                val clarificationReq = com.example.domain.action.ActionRequest(
+                    actionType = com.example.domain.action.ActionType.CREATE_REMINDER,
+                    parameters = params,
+                    summary = "Remind to: \"${candidate.title}\"",
+                    requiresConfirmation = true,
+                    confirmationMessage = "What time should I set the reminder for \"${candidate.title}\"?"
+                )
+                repository.recordAction(
+                    com.example.data.model.ActionHistoryItem(
+                        id = clarificationReq.id,
+                        actionType = clarificationReq.actionType.name,
+                        summary = sanitizeActionText(clarificationReq.summary),
+                        parametersJson = sanitizeActionParams(clarificationReq.parameters),
+                        status = com.example.domain.action.ActionStatus.PENDING_CONFIRMATION.name,
+                        resultMessage = "Awaiting reminder time clarification",
+                        requiresConfirmation = true
+                    )
+                )
+                _pendingAction.value = clarificationReq
+                replyAndSpeak(
+                    sessionId,
+                    profile,
+                    clarificationReq.confirmationMessage ?: "What time should I set that reminder?"
+                )
+            }
+        }
+    }
+
+    fun dismissPendingFollowUpSuggestion() {
+        val candidate = _pendingFollowUpSuggestion.value ?: return
+        dismissedFollowUpKeys.add(candidate.normalizedKey)
+        _pendingFollowUpSuggestion.value = null
+    }
+
+    fun approveFollowUp(id: Long, scheduledTimeEpochMillis: Long? = null) {
+        viewModelScope.launch {
+            repository.approveFollowUp(id, scheduledTimeEpochMillis)
+            com.example.domain.proactive.ProactiveManager.rescheduleAllProactiveWork(
+                getApplication(),
+                repository,
+                clockMillisProvider()
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Follow-up approved.")
+        }
+    }
+
+    fun completeFollowUp(id: Long) {
+        viewModelScope.launch {
+            repository.completeFollowUp(id)
+            com.example.domain.proactive.ProactiveManager.dismissProactiveNotifications(
+                getApplication(),
+                com.example.domain.proactive.ProactiveManager.CHECKIN_NOTIFICATION_ID
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Follow-up marked completed.")
+        }
+    }
+
+    fun postponeFollowUp(
+        id: Long,
+        delayMillis: Long = 2L * 3600_000L,
+        explicitTargetMillis: Long? = null
+    ) {
+        viewModelScope.launch {
+            val now = clockMillisProvider()
+            val rawTarget = explicitTargetMillis ?: (now + delayMillis)
+            val safeTarget = com.example.domain.proactive.ProactiveManager.adjustOutOfQuietHours(
+                rawTarget,
+                userProfile.value
+            )
+            repository.postponeFollowUp(id, safeTarget)
+            com.example.domain.proactive.ProactiveManager.dismissProactiveNotifications(
+                getApplication(),
+                com.example.domain.proactive.ProactiveManager.CHECKIN_NOTIFICATION_ID
+            )
+            com.example.domain.proactive.ProactiveManager.rescheduleAllProactiveWork(
+                getApplication(),
+                repository,
+                now
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Follow-up postponed.")
+        }
+    }
+
+    fun dismissFollowUp(id: Long) {
+        viewModelScope.launch {
+            repository.dismissFollowUp(id)
+            com.example.domain.proactive.ProactiveManager.dismissProactiveNotifications(
+                getApplication(),
+                com.example.domain.proactive.ProactiveManager.CHECKIN_NOTIFICATION_ID
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Follow-up dismissed.")
+        }
+    }
+
+    fun convertFollowUpToReminder(
+        followUp: com.example.data.model.ProactiveFollowUp,
+        dueTimeEpochMillis: Long
+    ) {
+        viewModelScope.launch {
+            val now = clockMillisProvider()
+            if (dueTimeEpochMillis <= now) {
+                _latestActionFeedback.value = com.example.domain.action.ExecutionResult(false, "Please choose a future reminder time.")
+                return@launch
+            }
+            val remId = repository.addReminder(
+                title = followUp.title,
+                dueTimeEpochMillis = dueTimeEpochMillis,
+                description = followUp.contextSnippet
+            )
+            val rem = repository.getReminderById(remId)
+            if (rem != null) {
+                com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), rem, now)
+            }
+            repository.markFollowUpConvertedToReminder(followUp.id, remId)
+            com.example.domain.proactive.ProactiveManager.dismissProactiveNotifications(
+                getApplication(),
+                com.example.domain.proactive.ProactiveManager.CHECKIN_NOTIFICATION_ID
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Converted \"${followUp.title}\" to a reminder.")
+        }
+    }
+
+    fun convertFollowUpToTask(followUp: com.example.data.model.ProactiveFollowUp) {
+        viewModelScope.launch {
+            val taskId = repository.addTask(
+                title = followUp.title,
+                dueTimeEpochMillis = followUp.suggestedTimeEpochMillis
+            )
+            repository.markFollowUpConvertedToTask(followUp.id, taskId)
+            com.example.domain.proactive.ProactiveManager.dismissProactiveNotifications(
+                getApplication(),
+                com.example.domain.proactive.ProactiveManager.CHECKIN_NOTIFICATION_ID
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Added \"${followUp.title}\" to tasks.")
+        }
+    }
+
+    fun deleteFollowUp(id: Long) {
+        viewModelScope.launch {
+            repository.deleteFollowUp(id)
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Follow-up deleted.")
+        }
+    }
+
+    fun clearAllFollowUps() {
+        viewModelScope.launch {
+            repository.clearFollowUps()
+            com.example.domain.proactive.ProactiveManager.dismissProactiveNotifications(
+                getApplication(),
+                com.example.domain.proactive.ProactiveManager.CHECKIN_NOTIFICATION_ID
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Cleared all proactive follow-ups.")
+        }
     }
 
     private val _dailySummaryPreview = MutableStateFlow<com.example.domain.proactive.DailySummary?>(null)
@@ -1104,9 +2962,31 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun sendDailyBriefingToChat() {
+        viewModelScope.launch {
+            val summary = com.example.domain.proactive.ProactiveManager.buildDailySummary(
+                getApplication(),
+                repository
+            )
+            _dailySummaryPreview.value = summary
+            val sessionId = _currentSessionId.value
+            if (sessionId.isNotBlank()) {
+                repository.insertMessage(
+                    sessionId = sessionId,
+                    sender = "yuzin",
+                    text = summary.summaryBody
+                )
+            }
+        }
+    }
+
     fun triggerCheckInNow() {
         viewModelScope.launch {
-            val checkIn = com.example.domain.proactive.ProactiveManager.generateProactiveCheckIn(repository)
+            val now = clockMillisProvider()
+            val checkIn = com.example.domain.proactive.ProactiveManager.generateProactiveCheckIn(repository, now)
+            checkIn.followUpId?.let { id ->
+                repository.markFollowUpFollowedUp(id, now)
+            }
             val sessionId = _currentSessionId.value
             if (sessionId.isNotBlank()) {
                 repository.insertMessage(
@@ -1118,9 +2998,472 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Phase 13: User Accounts, Google Sign-In, Guest Migration, Cloud Sync & Account Deletion ---
+
+    fun clearAccountStatusMessage() {
+        _accountStatusMessage.value = null
+    }
+
+    fun trySilentAutoSignIn(activityContext: android.content.Context) {
+        viewModelScope.launch {
+            val signedIn = authManager.trySilentSignIn(activityContext)
+            if (signedIn != null) {
+                onAuthenticatedUserEntered(signedIn, promptGuestMigration = false)
+            }
+        }
+    }
+
+    fun signInWithGoogle(activityContext: android.content.Context) {
+        viewModelScope.launch {
+            _accountStatusMessage.value = null
+            when (val res = authManager.signInWithGoogle(activityContext)) {
+                is com.example.domain.account.AuthActionResult.Success -> {
+                    onAuthenticatedUserEntered(res.signedIn, promptGuestMigration = true)
+                }
+                is com.example.domain.account.AuthActionResult.Cancelled -> {
+                    _accountStatusMessage.value = "Sign-in cancelled. Continuing in Guest mode."
+                }
+                is com.example.domain.account.AuthActionResult.Failed -> {
+                    _accountStatusMessage.value = if (res.noSavedAccountFound) {
+                        "No Google account is configured on this device. Add one in Android Settings or continue in Guest mode."
+                    } else {
+                        res.message
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelWorkAndResetTransientStateOnOwnerChange() {
+        activeOwnerGeneration.incrementAndGet()
+        activeAiChatJob?.cancel()
+        activeAiChatJob = null
+        _isThinking.value = false
+        cancelVoiceInput()
+        stopSpeech()
+        _liveTranscript.value = ""
+        _pendingAction.value = null
+        _pendingContactResolution.value = null
+        _dueCallReminderPrompt.value = null
+        _pendingFollowUpSuggestion.value = null
+        _latestActionFeedback.value = null
+        _dailySummaryPreview.value = null
+        _composerText.value = ""
+        _errorMessage.value = null
+        _latestDiagnostic.value = null
+        _lastDiagnosticErrorCategory.value = "NONE"
+        _lastDiagnosticErrorTimestamp.value = null
+        _lastRetryablePrompt.value = null
+        pendingFollowUpSourceSessionId = ""
+        dismissedFollowUpKeys.clear()
+        lastSubmittedVoiceTranscript = ""
+        lastSubmittedVoiceTimeMs = 0L
+    }
+
+    internal suspend fun onAuthenticatedUserEntered(
+        user: com.example.data.model.AuthState.SignedIn,
+        promptGuestMigration: Boolean = true
+    ) {
+        accountTransitionMutex.withLock {
+            val appCtx = getApplication<Application>()
+            val outgoingOwner = repository.activeOwnerId
+            if (outgoingOwner != user.uid) {
+                val outgoingReminders = repository.getRemindersRawSync(outgoingOwner)
+                val outgoingTimers = repository.getTimersForOwnerSync(outgoingOwner)
+                cancelWorkAndResetTransientStateOnOwnerChange()
+                com.example.domain.proactive.ProactiveManager.cancelOwnerScheduledAlarms(
+                    appCtx,
+                    outgoingReminders,
+                    outgoingTimers
+                )
+            }
+
+            val switched = repository.switchActiveOwner(
+                newOwnerId = user.uid,
+                defaultDisplayName = user.displayName,
+                markNewAccountOnboarded = true
+            )
+            _localProfileOverride.value = switched
+
+            // Ensure active session belongs to the new owner
+            val ownerSessions = repository.allSessions.first()
+            _currentSessionId.value = if (ownerSessions.isNotEmpty()) {
+                ownerSessions.first().sessionId
+            } else {
+                repository.createNewSession("First Conversation", ownerId = user.uid)
+            }
+
+            cloudSyncEngine.startRealtimeObserver(user.uid)
+            cloudSyncEngine.syncForAccount(user, notificationsActive = !switched.globalNotificationsPaused)
+
+            if (promptGuestMigration) {
+                val guest = repository.getGuestDataSnapshot()
+                val guestCustomized = guest.profileSnapshot?.let {
+                    it.userName != "Friend" || it.aiNickname != "Yuzin" || it.isOnboardingCompleted
+                } ?: false
+                if (guest.totalCount > 0 || guestCustomized) {
+                    val analysisResult = cloudSyncEngine.analyzeGuestMigration(user)
+                    analysisResult.onSuccess { summary ->
+                        if (summary.totalGuestItemsCount > 0 || summary.hasProfileConflict) {
+                            _pendingGuestMigration.value = summary
+                        }
+                    }.onFailure { err ->
+                        _pendingGuestMigration.value = com.example.data.model.GuestMigrationSummary(
+                            targetUid = user.uid,
+                            targetEmail = user.email,
+                            targetDisplayName = user.displayName,
+                            guestSessionsCount = guest.sessions.size,
+                            guestMessagesCount = guest.messages.size,
+                            guestMemoriesCount = guest.memories.size,
+                            guestNotesCount = guest.notes.size,
+                            guestTasksCount = guest.tasks.size,
+                            guestRemindersCount = guest.reminders.size,
+                            guestFollowUpsCount = guest.followUps.size,
+                            cloudExistingRecordsCount = 0,
+                            duplicateCount = 0,
+                            hasProfileConflict = false,
+                            localProfileSummary = guest.profileSnapshot?.userName ?: "Guest",
+                            cloudProfileSummary = "Unable to inspect cloud right now",
+                            isRetry = true,
+                            lastError = com.example.domain.memory.MemoryPrivacyFilter.redactTechnicalError(
+                                err.localizedMessage ?: "Cloud check failed — tap Retry when online.",
+                                240
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Refresh profile flow after pull
+            repository.getOwnerProfileSnapshot(user.uid)?.let { latestSnap ->
+                val current = repository.getUserProfileSync()
+                val applied = current.applyOwnerSnapshotPreserveDeviceLocal(latestSnap)
+                _localProfileOverride.value = applied
+                repository.saveUserProfile(applied, markDirty = false)
+            }
+
+            try {
+                com.example.domain.proactive.ProactiveManager.rescheduleAllActiveReminders(appCtx, repository)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun executeGuestMigration(strategy: com.example.data.model.MigrationStrategy) {
+        val currentSummary = _pendingGuestMigration.value ?: return
+        val signedIn = authManager.authState.value as? com.example.data.model.AuthState.SignedIn ?: return
+        viewModelScope.launch {
+            _isMigrationInProgress.value = true
+            try {
+                if (strategy == com.example.data.model.MigrationStrategy.DECIDE_LATER ||
+                    strategy == com.example.data.model.MigrationStrategy.KEEP_CLOUD_ONLY_KEEP_LOCAL_GUEST
+                ) {
+                    _pendingGuestMigration.value = null
+                    _accountStatusMessage.value = if (strategy == com.example.data.model.MigrationStrategy.KEEP_CLOUD_ONLY_KEEP_LOCAL_GUEST) {
+                        "Using your cloud account. Local guest data remains safely stored in Guest mode."
+                    } else {
+                        "Migration deferred. You can merge guest data later from Account settings."
+                    }
+                    return@launch
+                }
+
+                val migratedItems = cloudSyncEngine.executeGuestMigration(
+                    user = signedIn,
+                    strategy = strategy
+                )
+
+                val ownerSessions = repository.allSessions.first()
+                if (ownerSessions.isNotEmpty()) {
+                    _currentSessionId.value = ownerSessions.first().sessionId
+                }
+
+                val syncResult = cloudSyncEngine.syncForAccount(
+                    signedIn,
+                    notificationsActive = !userProfile.value.globalNotificationsPaused
+                )
+                if (syncResult.isSuccess) {
+                    _pendingGuestMigration.value = null
+                    _accountStatusMessage.value = "Migrated $migratedItems item(s) safely and synced with your account."
+                } else {
+                    _pendingGuestMigration.value = currentSummary.copy(
+                        isRetry = true,
+                        lastError = syncResult.exceptionOrNull()?.localizedMessage
+                            ?: "Saved locally for ${signedIn.email}, awaiting connection to finish cloud upload."
+                    )
+                }
+            } finally {
+                _isMigrationInProgress.value = false
+            }
+        }
+    }
+
+    fun triggerManualGuestMigrationReview() {
+        val signedIn = authManager.authState.value as? com.example.data.model.AuthState.SignedIn ?: return
+        viewModelScope.launch {
+            cloudSyncEngine.analyzeGuestMigration(signedIn)
+                .onSuccess { summary ->
+                    if (summary.totalGuestItemsCount == 0 && !summary.hasProfileConflict) {
+                        _accountStatusMessage.value = "No pending local guest items to migrate."
+                    } else {
+                        _pendingGuestMigration.value = summary
+                    }
+                }
+                .onFailure { err ->
+                    _accountStatusMessage.value = err.localizedMessage ?: "Unable to inspect guest data right now."
+                }
+        }
+    }
+
+    fun resolveSyncConflict(
+        conflict: com.example.data.model.SyncConflictEntity,
+        choice: com.example.data.model.ConflictChoice
+    ) {
+        val signedIn = authManager.authState.value as? com.example.data.model.AuthState.SignedIn ?: return
+        viewModelScope.launch {
+            cloudSyncEngine.resolveConflict(conflict, choice, signedIn)
+                .onSuccess {
+                    if (conflict.entityType == "PREFERENCES") {
+                        repository.getOwnerProfileSnapshot(signedIn.uid)?.let { snap ->
+                            val updated = userProfile.value.applyOwnerSnapshotPreserveDeviceLocal(snap)
+                            _localProfileOverride.value = updated
+                            repository.saveUserProfile(updated, markDirty = false)
+                        }
+                    }
+                    _accountStatusMessage.value = "Resolved conflict for ${conflict.title}."
+                }
+                .onFailure { err ->
+                    _accountStatusMessage.value = err.localizedMessage ?: "Could not resolve conflict yet."
+                }
+        }
+    }
+
+    fun syncCloudNow() {
+        val signedIn = authManager.authState.value as? com.example.data.model.AuthState.SignedIn ?: return
+        viewModelScope.launch {
+            val res = cloudSyncEngine.syncForAccount(
+                signedIn,
+                notificationsActive = !userProfile.value.globalNotificationsPaused
+            )
+            res.onSuccess { summary ->
+                repository.getOwnerProfileSnapshot(signedIn.uid)?.let { snap ->
+                    val updated = userProfile.value.applyOwnerSnapshotPreserveDeviceLocal(snap)
+                    _localProfileOverride.value = updated
+                    repository.saveUserProfile(updated, markDirty = false)
+                }
+                _accountStatusMessage.value = if (summary.state == com.example.data.model.CloudSyncState.OFFLINE) {
+                    "Offline: ${summary.pendingChangesCount} change(s) queued safely."
+                } else {
+                    "Cloud sync complete."
+                }
+            }.onFailure { err ->
+                _accountStatusMessage.value = err.localizedMessage ?: "Cloud sync failed."
+            }
+        }
+    }
+
+    fun removeConnectedDevice(targetDeviceId: String) {
+        val signedIn = authManager.authState.value as? com.example.data.model.AuthState.SignedIn ?: return
+        viewModelScope.launch {
+            cloudSyncEngine.removeConnectedDevice(signedIn.uid, targetDeviceId)
+                .onSuccess {
+                    _accountStatusMessage.value = "Removed device from account."
+                }
+                .onFailure { err ->
+                    _accountStatusMessage.value = err.localizedMessage ?: "Failed to remove device."
+                }
+        }
+    }
+
+    fun signOut(clearCachedAccountCopy: Boolean = false) {
+        viewModelScope.launch {
+            accountTransitionMutex.withLock {
+                val appCtx = getApplication<Application>()
+                val signedIn = authManager.authState.value as? com.example.data.model.AuthState.SignedIn
+                val outgoingOwner = signedIn?.uid ?: repository.activeOwnerId
+                val outgoingReminders = repository.getRemindersRawSync(outgoingOwner)
+                val outgoingTimers = repository.getTimersForOwnerSync(outgoingOwner)
+
+                cancelWorkAndResetTransientStateOnOwnerChange()
+                com.example.domain.proactive.ProactiveManager.cancelOwnerScheduledAlarms(
+                    appCtx,
+                    outgoingReminders,
+                    outgoingTimers
+                )
+
+                val uid = signedIn?.uid
+                if (uid != null) {
+                    cloudSyncEngine.prepareSignOutCleanup(uid)
+                    if (clearCachedAccountCopy) {
+                        repository.clearOwnerLocalCache(uid)
+                    }
+                }
+                authManager.signOut()
+                _pendingGuestMigration.value = null
+                val guestProfile = repository.switchActiveOwner("local_user")
+                _localProfileOverride.value = guestProfile
+                cloudSyncEngine.setGuestSyncStatus()
+
+                val guestSessions = repository.allSessions.first()
+                _currentSessionId.value = if (guestSessions.isNotEmpty()) {
+                    guestSessions.first().sessionId
+                } else {
+                    repository.createNewSession("First Conversation", ownerId = "local_user")
+                }
+
+                try {
+                    com.example.domain.proactive.ProactiveManager.rescheduleAllActiveReminders(appCtx, repository)
+                } catch (_: Exception) {
+                }
+                _accountStatusMessage.value = "Signed out cleanly. Switched to Guest mode."
+            }
+        }
+    }
+
+    suspend fun exportAccountDataJson(): String {
+        val owner = repository.activeOwnerId
+        return cloudSyncEngine.buildAccountExportJson(owner, authManager.authState.value)
+    }
+
+    fun deleteAccountAndData(activityContext: android.content.Context? = null) {
+        viewModelScope.launch {
+            accountTransitionMutex.withLock {
+                val appCtx = getApplication<Application>()
+                val signedIn = authManager.authState.value as? com.example.data.model.AuthState.SignedIn ?: return@withLock
+
+                cancelWorkAndResetTransientStateOnOwnerChange()
+                _accountDeletionState.value = com.example.data.model.AccountDeletionState.InProgress("Removing cloud data...")
+                cloudSyncEngine.stopRealtimeObserver()
+
+                val cloudReport = cloudSyncEngine.transport.deleteAllUserCloudData(signedIn.uid)
+                if (!cloudReport.isCompleteSuccess) {
+                    _accountDeletionState.value = com.example.data.model.AccountDeletionState.PartialFailure(
+                        deletedItemsCount = cloudReport.deletedDocumentsCount,
+                        remainingCloudCollections = cloudReport.failedCollections,
+                        errorMessage = cloudReport.errorMessage
+                            ?: "Some cloud collections could not be deleted: ${cloudReport.failedCollections.joinToString()}"
+                    )
+                    return@withLock
+                }
+
+                _accountDeletionState.value = com.example.data.model.AccountDeletionState.InProgress("Deleting authentication account...")
+                var authDeleteResult = authManager.deleteAccountAuth()
+                if (authDeleteResult is com.example.domain.account.FirebaseDeleteResult.RequiresRecentLogin && activityContext != null) {
+                    val reauth = authManager.reauthenticateWithGoogle(activityContext)
+                    if (reauth is com.example.domain.account.FirebaseDeleteResult.Deleted) {
+                        authDeleteResult = authManager.deleteAccountAuth()
+                    } else if (reauth is com.example.domain.account.FirebaseDeleteResult.Failed) {
+                        _accountDeletionState.value = com.example.data.model.AccountDeletionState.RequiresRecentLogin
+                        return@withLock
+                    }
+                }
+
+                when (authDeleteResult) {
+                    is com.example.domain.account.FirebaseDeleteResult.Deleted -> {
+                        val outgoingReminders = repository.getRemindersRawSync(signedIn.uid)
+                        val outgoingTimers = repository.getTimersForOwnerSync(signedIn.uid)
+                        com.example.domain.proactive.ProactiveManager.cancelOwnerScheduledAlarms(
+                            appCtx,
+                            outgoingReminders,
+                            outgoingTimers
+                        )
+                        repository.clearOwnerLocalCache(signedIn.uid)
+                        _pendingGuestMigration.value = null
+                        val guestProfile = repository.switchActiveOwner("local_user")
+                        _localProfileOverride.value = guestProfile
+                        cloudSyncEngine.setGuestSyncStatus()
+                        val guestSessions = repository.allSessions.first()
+                        _currentSessionId.value = if (guestSessions.isNotEmpty()) {
+                            guestSessions.first().sessionId
+                        } else {
+                            repository.createNewSession("First Conversation", ownerId = "local_user")
+                        }
+                        try {
+                            com.example.domain.proactive.ProactiveManager.rescheduleAllActiveReminders(appCtx, repository)
+                        } catch (_: Exception) {
+                        }
+                        _accountDeletionState.value = com.example.data.model.AccountDeletionState.Completed
+                        _accountStatusMessage.value = "Your account and cloud data have been permanently deleted."
+                    }
+                    is com.example.domain.account.FirebaseDeleteResult.RequiresRecentLogin -> {
+                        _accountDeletionState.value = com.example.data.model.AccountDeletionState.RequiresRecentLogin
+                    }
+                    is com.example.domain.account.FirebaseDeleteResult.Failed -> {
+                        _accountDeletionState.value = com.example.data.model.AccountDeletionState.Failed(
+                            authDeleteResult.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun resetAccountDeletionState() {
+        _accountDeletionState.value = com.example.data.model.AccountDeletionState.Idle
+    }
+
+    fun refreshSafeDiagnostics(): com.example.util.SafeDiagnosticsSnapshot {
+        val currentErrorCat = com.example.util.SafeDiagnosticsCollector.classifyDiagnosticErrorCategory(
+            aiDiagnostic = _latestDiagnostic.value,
+            syncSummary = syncSummary.value,
+            speechState = speechState.value,
+            wakeStatus = com.example.domain.wake.WakePhraseManager.status.value,
+            uiErrorMessage = _errorMessage.value
+        )
+        if (!currentErrorCat.isNullOrBlank() && currentErrorCat != _lastDiagnosticErrorCategory.value) {
+            _lastDiagnosticErrorCategory.value = currentErrorCat
+            _lastDiagnosticErrorTimestamp.value = clockMillisProvider()
+        }
+        val activeOwner = repository.activeOwnerId
+        val initialRemindersCount = if (allReminders.value.isNotEmpty()) {
+            allReminders.value.count { !it.isCompleted && !it.isDeleted }
+        } else {
+            _safeDiagnostics.value.pendingRemindersCount
+        }
+        val initialTimersCount = if (activeTimers.value.isNotEmpty()) {
+            activeTimers.value.size
+        } else {
+            _safeDiagnostics.value.activeTimersCount
+        }
+        val snapshot = com.example.util.SafeDiagnosticsCollector.collect(
+            context = getApplication(),
+            profile = userProfile.value,
+            authState = authState.value,
+            syncSummary = syncSummary.value,
+            syncConflictCount = syncConflicts.value.size,
+            isNetworkOnline = isNetworkOnline.value,
+            speechState = speechState.value,
+            wakeStatus = com.example.domain.wake.WakePhraseManager.status.value,
+            pendingRemindersCount = initialRemindersCount,
+            activeTimersCount = initialTimersCount,
+            lastErrorCategory = _lastDiagnosticErrorCategory.value,
+            lastErrorTimestampMillis = _lastDiagnosticErrorTimestamp.value,
+            nowMillis = clockMillisProvider()
+        )
+        _safeDiagnostics.value = snapshot
+        viewModelScope.launch {
+            try {
+                if (repository.activeOwnerId != activeOwner) return@launch
+                val liveReminders = repository.getRemindersRawSync(activeOwner)
+                    .count { !it.isCompleted && !it.isDeleted }
+                val liveTimers = repository.getTimersForOwnerSync(activeOwner).size
+                if (repository.activeOwnerId == activeOwner) {
+                    _safeDiagnostics.value = snapshot.copy(
+                        pendingRemindersCount = liveReminders,
+                        activeTimersCount = liveTimers
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return snapshot
+    }
+
+    fun buildSafeDiagnosticsReport(): String = refreshSafeDiagnostics().formatHumanReadableReport()
+
     override fun onCleared() {
         super.onCleared()
-        speechService.stopListening()
+        cloudSyncEngine.shutdown()
+        speechService.shutdown()
         ttsService.shutdown()
     }
 }

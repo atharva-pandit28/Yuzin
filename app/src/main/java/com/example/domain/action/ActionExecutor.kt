@@ -12,15 +12,18 @@ import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.example.data.repository.YuzinRepository
+import com.example.domain.proactive.ProactiveManager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 object ActionExecutor {
 
-    // Common app packages cache for instant native launch
     private val COMMON_PACKAGES = mapOf(
         "spotify" to "com.spotify.music",
         "स्पॉटिफ़ाई" to "com.spotify.music",
@@ -46,42 +49,50 @@ object ActionExecutor {
         "gallery" to "com.google.android.apps.photos"
     )
 
-    // Deduplication tracker: maps action signature to last execution timestamp
-    private val recentExecutions = mutableMapOf<String, Long>()
+    // Deduplication tracker: maps owner + action signature to last execution timestamp
+    private val recentExecutions = ConcurrentHashMap<String, Long>()
+
+    internal fun clearDeduplicationCacheForTest() {
+        recentExecutions.clear()
+    }
 
     /**
-     * Executes the given ActionRequest natively and records the outcome.
+     * Executes the given ActionRequest natively, verifies persistence/scheduling,
+     * and returns an honest ExecutionResult.
      */
+    @JvmOverloads
     suspend fun executeAction(
         context: Context,
         request: ActionRequest,
-        repository: YuzinRepository
+        repository: YuzinRepository,
+        nowMillis: Long = System.currentTimeMillis()
     ): ExecutionResult = withContext(Dispatchers.IO) {
 
-        // Duplicate prevention check (within 4 seconds)
-        val signature = "${request.actionType.name}:${request.parameters}"
-        val now = System.currentTimeMillis()
+        val signature = "${repository.activeOwnerId}:${request.actionType.name}:${request.parameters}"
         val lastTime = recentExecutions[signature] ?: 0L
-        if (now - lastTime < 4000L) {
+        if (nowMillis - lastTime < 4000L && lastTime > 0L) {
             return@withContext ExecutionResult(
                 isSuccess = false,
                 message = "Duplicate action ignored (already requested recently)."
             )
         }
-        recentExecutions[signature] = now
+        recentExecutions[signature] = nowMillis
 
         try {
             when (request.actionType) {
-                ActionType.SET_TIMER -> executeSetTimer(context, request)
+                ActionType.SET_TIMER -> executeSetTimer(context, request, repository, nowMillis)
+                ActionType.MANAGE_TIMER -> executeManageTimer(context, request, repository, nowMillis)
                 ActionType.SET_ALARM -> executeSetAlarm(context, request)
                 ActionType.CREATE_NOTE -> executeCreateNote(request, repository)
-                ActionType.MANAGE_TASK -> executeManageTask(request, repository)
+                ActionType.MANAGE_NOTE -> executeManageNote(request, repository)
+                ActionType.MANAGE_TASK -> executeManageTask(request, repository, nowMillis)
                 ActionType.OPEN_APP -> executeOpenApp(context, request)
                 ActionType.OPEN_URL -> executeOpenUrl(context, request)
                 ActionType.SEARCH_WEB -> executeSearchWeb(context, request)
                 ActionType.SHARE_TEXT -> executeShareText(context, request)
                 ActionType.VIEW_CALENDAR -> executeViewCalendar(context, request)
-                ActionType.CREATE_REMINDER -> executeCreateReminder(context, request, repository)
+                ActionType.CREATE_REMINDER -> executeCreateReminder(context, request, repository, nowMillis)
+                ActionType.MANAGE_REMINDER -> executeManageReminder(context, request, repository, nowMillis)
             }
         } catch (e: Exception) {
             ExecutionResult(
@@ -91,30 +102,131 @@ object ActionExecutor {
         }
     }
 
-    private fun executeSetTimer(context: Context, request: ActionRequest): ExecutionResult {
+    private suspend fun executeSetTimer(
+        context: Context,
+        request: ActionRequest,
+        repository: YuzinRepository,
+        nowMillis: Long
+    ): ExecutionResult {
         val durationSeconds = request.parameters["durationSeconds"]?.toIntOrNull()
-            ?: ((request.parameters["durationMinutes"]?.toIntOrNull() ?: 5) * 60)
-        val label = request.parameters["label"] ?: "Yuzin Timer"
+            ?: ((request.parameters["durationMinutes"]?.toIntOrNull() ?: 0) * 60)
+        if (durationSeconds <= 0) {
+            return ExecutionResult(
+                isSuccess = false,
+                message = "Timer duration must be greater than zero seconds."
+            )
+        }
+        val label = request.parameters["label"]?.ifBlank { "Yuzin Timer" } ?: "Yuzin Timer"
+        val durationMillis = durationSeconds * 1000L
 
-        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
-            putExtra(AlarmClock.EXTRA_LENGTH, durationSeconds)
-            putExtra(AlarmClock.EXTRA_MESSAGE, label)
-            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val timerId = repository.addTimer(
+            label = label,
+            durationMillis = durationMillis,
+            startedAtEpochMillis = nowMillis
+        )
+        val savedTimer = repository.getTimerById(timerId)
+            ?: return ExecutionResult(
+                isSuccess = false,
+                message = "Failed to save timer to local database."
+            )
+
+        val alarmResult = ProactiveManager.scheduleTimerAlarm(context, savedTimer, nowMillis)
+        if (!alarmResult.scheduled) {
+            repository.deleteTimer(timerId)
+            return ExecutionResult(
+                isSuccess = false,
+                message = "Could not schedule timer alarm: ${alarmResult.reason}",
+                requiresPermission = if (alarmResult.requiresExactAlarmPermission) Manifest.permission.SCHEDULE_EXACT_ALARM else null
+            )
         }
 
-        return if (intent.resolveActivity(context.packageManager) != null) {
-            context.startActivity(intent)
-            val mins = durationSeconds / 60
-            ExecutionResult(
-                isSuccess = true,
-                message = "Started a $mins-minute countdown timer on your phone."
-            )
-        } else {
-            ExecutionResult(
-                isSuccess = false,
-                message = "Clock application is not available on this device to start timer."
-            )
+        val durationFormatted = formatDuration(durationMillis)
+        val permissionNotes = buildList {
+            if (!alarmResult.isExact) {
+                add("approximate alarm used because exact alarm permission is disabled")
+            }
+            if (!ProactiveManager.hasNotificationPermission(context)) {
+                add("enable notifications to see the completion alert")
+            }
+        }
+        val suffix = if (permissionNotes.isNotEmpty()) " (${permissionNotes.joinToString("; ")})" else ""
+        return ExecutionResult(
+            isSuccess = true,
+            message = "Started $durationFormatted timer \"$label\".$suffix",
+            requiresPermission = if (alarmResult.requiresExactAlarmPermission) Manifest.permission.SCHEDULE_EXACT_ALARM else null
+        )
+    }
+
+    private suspend fun executeManageTimer(
+        context: Context,
+        request: ActionRequest,
+        repository: YuzinRepository,
+        nowMillis: Long
+    ): ExecutionResult {
+        val op = request.parameters["operation"]?.uppercase() ?: "CHECK"
+        val running = repository.getRunningTimersSync()
+
+        // Mark any naturally expired timers complete so status is always truthful
+        val stillRunning = mutableListOf<com.example.data.model.ActiveTimer>()
+        for (timer in running) {
+            if (timer.endTimeEpochMillis <= nowMillis) {
+                repository.updateTimerStatus(timer.id, "COMPLETED")
+            } else {
+                stillRunning.add(timer)
+            }
+        }
+
+        return when (op) {
+            "CHECK" -> {
+                if (stillRunning.isEmpty()) {
+                    ExecutionResult(
+                        isSuccess = true,
+                        message = "You have no active timers running right now."
+                    )
+                } else {
+                    val summary = stillRunning.joinToString("\n") { t ->
+                        val remaining = (t.endTimeEpochMillis - nowMillis).coerceAtLeast(0L)
+                        "• ${t.label}: ${formatDuration(remaining)} remaining"
+                    }
+                    ExecutionResult(
+                        isSuccess = true,
+                        message = if (stillRunning.size == 1) {
+                            val t = stillRunning.first()
+                            val remaining = (t.endTimeEpochMillis - nowMillis).coerceAtLeast(0L)
+                            "Timer \"${t.label}\" has ${formatDuration(remaining)} remaining."
+                        } else {
+                            "Active timers:\n$summary"
+                        }
+                    )
+                }
+            }
+            "CANCEL" -> {
+                if (stillRunning.isEmpty()) {
+                    return ExecutionResult(
+                        isSuccess = false,
+                        message = "There is no active timer running to cancel."
+                    )
+                }
+                val labelQuery = request.parameters["label"].orEmpty().trim()
+                val target = if (labelQuery.isNotBlank()) {
+                    stillRunning.find { it.label.contains(labelQuery, ignoreCase = true) }
+                } else {
+                    stillRunning.first()
+                }
+                if (target == null) {
+                    return ExecutionResult(
+                        isSuccess = false,
+                        message = "No active timer matched \"$labelQuery\"."
+                    )
+                }
+                repository.updateTimerStatus(target.id, "CANCELLED")
+                ProactiveManager.cancelTimerAlarm(context, target.id)
+                ExecutionResult(
+                    isSuccess = true,
+                    message = "Cancelled timer \"${target.label}\"."
+                )
+            }
+            else -> ExecutionResult(isSuccess = false, message = "Unsupported timer operation: $op")
         }
     }
 
@@ -154,8 +266,8 @@ object ActionExecutor {
         request: ActionRequest,
         repository: YuzinRepository
     ): ExecutionResult {
-        val content = request.parameters["content"].orEmpty()
-        val title = request.parameters["title"]?.ifBlank { "Quick Note" } ?: "Quick Note"
+        val content = request.parameters["content"].orEmpty().trim()
+        val title = request.parameters["title"]?.trim()?.ifBlank { "Quick Note" } ?: "Quick Note"
 
         if (content.isBlank()) {
             return ExecutionResult(isSuccess = false, message = "Note content cannot be empty.")
@@ -169,12 +281,109 @@ object ActionExecutor {
         }
     }
 
-    private suspend fun executeManageTask(
+    private suspend fun executeManageNote(
         request: ActionRequest,
         repository: YuzinRepository
     ): ExecutionResult {
+        val op = request.parameters["operation"]?.uppercase() ?: "LIST"
+        val query = request.parameters["query"].orEmpty().trim()
+
+        return when (op) {
+            "LIST" -> {
+                val notes = repository.getAllNotesSync()
+                if (notes.isEmpty()) {
+                    ExecutionResult(isSuccess = true, message = "You don't have any saved notes yet.")
+                } else {
+                    val lines = notes.take(10).joinToString("\n") { n -> "• ${n.title}: ${n.content.take(80)}" }
+                    ExecutionResult(isSuccess = true, message = "Your notes (${notes.size}):\n$lines")
+                }
+            }
+            "SEARCH" -> {
+                if (query.isBlank()) {
+                    return ExecutionResult(isSuccess = false, message = "Please specify what to search for in your notes.")
+                }
+                val matches = repository.searchNotes(query)
+                if (matches.isEmpty()) {
+                    ExecutionResult(isSuccess = false, message = "No saved notes matched \"$query\".")
+                } else {
+                    val lines = matches.take(8).joinToString("\n") { n -> "• ${n.title}: ${n.content}" }
+                    ExecutionResult(isSuccess = true, message = "Found ${matches.size} note(s):\n$lines")
+                }
+            }
+            "EDIT" -> {
+                val newContent = request.parameters["content"].orEmpty().trim()
+                if (query.isBlank() || newContent.isBlank()) {
+                    return ExecutionResult(isSuccess = false, message = "Note query and updated content are required.")
+                }
+                val notes = repository.getAllNotesSync()
+                val target = notes.find {
+                    it.title.contains(query, ignoreCase = true) || it.content.contains(query, ignoreCase = true)
+                }
+                if (target == null) {
+                    ExecutionResult(isSuccess = false, message = "No note found matching \"$query\".")
+                } else {
+                    repository.updateNote(target.copy(content = newContent))
+                    ExecutionResult(isSuccess = true, message = "Updated note \"${target.title}\".")
+                }
+            }
+            "DELETE" -> {
+                if (query.isBlank()) {
+                    return ExecutionResult(isSuccess = false, message = "Please specify which note to delete.")
+                }
+                val notes = repository.getAllNotesSync()
+                val target = notes.find {
+                    it.title.contains(query, ignoreCase = true) || it.content.contains(query, ignoreCase = true)
+                }
+                if (target == null) {
+                    ExecutionResult(isSuccess = false, message = "No note found matching \"$query\".")
+                } else {
+                    repository.deleteNote(target.id)
+                    ExecutionResult(isSuccess = true, message = "Deleted note \"${target.title}\".")
+                }
+            }
+            else -> ExecutionResult(isSuccess = false, message = "Unsupported note operation: $op")
+        }
+    }
+
+    private suspend fun executeManageTask(
+        request: ActionRequest,
+        repository: YuzinRepository,
+        nowMillis: Long
+    ): ExecutionResult {
         val op = request.parameters["operation"]?.uppercase() ?: "ADD"
-        val title = request.parameters["title"].orEmpty()
+        val title = request.parameters["title"].orEmpty().trim()
+
+        if (op == "LIST") {
+            val filter = request.parameters["filter"]?.uppercase() ?: "PENDING"
+            val all = repository.getAllTasksSync()
+            val filtered = when (filter) {
+                "PENDING" -> all.filter { !it.isCompleted }
+                "COMPLETED" -> all.filter { it.isCompleted }
+                else -> all
+            }
+            return if (filtered.isEmpty()) {
+                val label = when (filter) {
+                    "PENDING" -> "pending"
+                    "COMPLETED" -> "completed"
+                    else -> ""
+                }
+                ExecutionResult(
+                    isSuccess = true,
+                    message = "You have no $label tasks right now.".replace("  ", " ")
+                )
+            } else {
+                val df = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+                val lines = filtered.take(12).joinToString("\n") { t ->
+                    val status = if (t.isCompleted) "[Done]" else "[Pending]"
+                    val due = t.dueTimeEpochMillis?.let { " (Due ${df.format(Date(it))})" } ?: ""
+                    "• $status ${t.title}$due"
+                }
+                ExecutionResult(
+                    isSuccess = true,
+                    message = "Tasks (${filtered.size}):\n$lines"
+                )
+            }
+        }
 
         if (title.isBlank()) {
             return ExecutionResult(isSuccess = false, message = "Task description cannot be empty.")
@@ -182,13 +391,15 @@ object ActionExecutor {
 
         return when (op) {
             "ADD" -> {
-                val id = repository.addTask(title)
+                val due = request.parameters["dueTime"]?.toLongOrNull()
+                val id = repository.addTask(title, dueTimeEpochMillis = due)
                 if (id > 0) ExecutionResult(isSuccess = true, message = "Added \"$title\" to your to-do list.")
                 else ExecutionResult(isSuccess = false, message = "Failed to add task to database.")
             }
             "COMPLETE" -> {
-                val tasks = repository.allTasks.first()
-                val target = tasks.find { it.title.contains(title, ignoreCase = true) }
+                val tasks = repository.getAllTasksSync()
+                val target = tasks.find { !it.isCompleted && it.title.contains(title, ignoreCase = true) }
+                    ?: tasks.find { it.title.contains(title, ignoreCase = true) }
                 if (target != null) {
                     repository.updateTaskStatus(target.id, true)
                     ExecutionResult(isSuccess = true, message = "Marked task \"${target.title}\" as completed.")
@@ -196,8 +407,27 @@ object ActionExecutor {
                     ExecutionResult(isSuccess = false, message = "No matching task found for \"$title\".")
                 }
             }
+            "UPDATE_DEADLINE" -> {
+                val dueTime = request.parameters["dueTime"]?.toLongOrNull()
+                val isPast = request.parameters["isPastTime"]?.toBooleanStrictOrNull() == true
+                if (dueTime == null || isPast || dueTime <= nowMillis) {
+                    return ExecutionResult(
+                        isSuccess = false,
+                        message = "Cannot set task deadline to an invalid or past time."
+                    )
+                }
+                val tasks = repository.getAllTasksSync()
+                val target = tasks.find { it.title.contains(title, ignoreCase = true) }
+                if (target != null) {
+                    repository.updateTaskDeadline(target.id, dueTime)
+                    val formatted = SimpleDateFormat("h:mm a, MMM d", Locale.getDefault()).format(Date(dueTime))
+                    ExecutionResult(isSuccess = true, message = "Updated deadline for \"${target.title}\" to $formatted.")
+                } else {
+                    ExecutionResult(isSuccess = false, message = "No matching task found for \"$title\".")
+                }
+            }
             "DELETE" -> {
-                val tasks = repository.allTasks.first()
+                val tasks = repository.getAllTasksSync()
                 val target = tasks.find { it.title.contains(title, ignoreCase = true) }
                 if (target != null) {
                     repository.deleteTask(target.id)
@@ -210,12 +440,215 @@ object ActionExecutor {
         }
     }
 
+    private suspend fun executeCreateReminder(
+        context: Context,
+        request: ActionRequest,
+        repository: YuzinRepository,
+        nowMillis: Long
+    ): ExecutionResult {
+        val title = request.parameters["title"].orEmpty().trim()
+        if (title.isBlank()) {
+            return ExecutionResult(isSuccess = false, message = "Reminder title cannot be empty.")
+        }
+
+        val isPast = request.parameters["isPastTime"]?.toBooleanStrictOrNull() == true
+        val dueTime = request.parameters["dueTime"]?.toLongOrNull()
+        if (isPast || dueTime == null || dueTime <= nowMillis) {
+            return ExecutionResult(
+                isSuccess = false,
+                message = "Cannot schedule reminder in the past. Please provide a future date and time."
+            )
+        }
+
+        val recurrenceRule = request.parameters["recurrenceRule"]?.uppercase()?.ifBlank { "NONE" } ?: "NONE"
+        val contactLookupUri = request.parameters["contactLookupUri"]?.trim()?.ifBlank { null }
+        val contactDisplayName = request.parameters["contactDisplayName"]?.trim()?.ifBlank { null }
+        val contactPhoneNumber = request.parameters["contactPhoneNumber"]?.trim()?.ifBlank { null }
+
+        val reminderId = repository.addReminder(
+            title = title,
+            dueTimeEpochMillis = dueTime,
+            recurrenceRule = recurrenceRule,
+            contactLookupUri = contactLookupUri,
+            contactDisplayName = contactDisplayName,
+            contactPhoneNumber = contactPhoneNumber
+        )
+
+        val reminder = repository.getReminderById(reminderId)
+            ?: return ExecutionResult(
+                isSuccess = false,
+                message = "Failed to save reminder to database."
+            )
+
+        val alarmResult = ProactiveManager.scheduleReminderAlarm(context, reminder, nowMillis)
+        if (!alarmResult.scheduled) {
+            repository.deleteReminder(reminderId)
+            return ExecutionResult(
+                isSuccess = false,
+                message = "Reminder was not saved because alarm scheduling failed: ${alarmResult.reason}",
+                requiresPermission = if (alarmResult.requiresExactAlarmPermission) Manifest.permission.SCHEDULE_EXACT_ALARM else null
+            )
+        }
+
+        val formattedDate = SimpleDateFormat("h:mm a, MMM d", Locale.getDefault()).format(Date(dueTime))
+        val recurrenceNote = if (recurrenceRule != "NONE") " (${recurrenceRule.lowercase()})" else ""
+        val contactNote = if (!contactPhoneNumber.isNullOrBlank()) {
+            val label = contactDisplayName ?: title
+            " linked to $label ($contactPhoneNumber)"
+        } else ""
+        val warnings = buildList {
+            if (!alarmResult.isExact) {
+                add("approximate alarm scheduled because exact alarm permission is disabled")
+            }
+            if (!ProactiveManager.hasNotificationPermission(context)) {
+                add("notifications permission is disabled")
+            }
+        }
+        val warningText = if (warnings.isNotEmpty()) " Note: ${warnings.joinToString("; ")}." else ""
+
+        return ExecutionResult(
+            isSuccess = true,
+            message = "Created reminder for \"$title\"$contactNote scheduled for $formattedDate$recurrenceNote.$warningText",
+            requiresPermission = if (alarmResult.requiresExactAlarmPermission) Manifest.permission.SCHEDULE_EXACT_ALARM else null
+        )
+    }
+
+    private suspend fun executeManageReminder(
+        context: Context,
+        request: ActionRequest,
+        repository: YuzinRepository,
+        nowMillis: Long
+    ): ExecutionResult {
+        val op = request.parameters["operation"]?.uppercase() ?: "LIST"
+        val query = request.parameters["query"].orEmpty().trim()
+        val activeReminders = repository.getActiveRemindersSync()
+
+        return when (op) {
+            "LIST" -> {
+                val scope = request.parameters["scope"]?.uppercase() ?: "ALL"
+                val filtered = when (scope) {
+                    "TODAY" -> {
+                        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+                        cal.set(Calendar.HOUR_OF_DAY, 0); cal.set(Calendar.MINUTE, 0); cal.set(Calendar.SECOND, 0); cal.set(Calendar.MILLISECOND, 0)
+                        val start = cal.timeInMillis
+                        cal.set(Calendar.HOUR_OF_DAY, 23); cal.set(Calendar.MINUTE, 59); cal.set(Calendar.SECOND, 59)
+                        val end = cal.timeInMillis
+                        activeReminders.filter { (it.snoozeUntilEpochMillis ?: it.dueTimeEpochMillis) in start..end }
+                    }
+                    "UPCOMING" -> activeReminders.filter { (it.snoozeUntilEpochMillis ?: it.dueTimeEpochMillis) >= nowMillis }
+                    else -> activeReminders
+                }
+
+                if (filtered.isEmpty()) {
+                    val label = if (scope == "TODAY") "for today" else "scheduled"
+                    ExecutionResult(isSuccess = true, message = "You have no active reminders $label.")
+                } else {
+                    val df = SimpleDateFormat("h:mm a, MMM d", Locale.getDefault())
+                    val lines = filtered.take(12).joinToString("\n") { r ->
+                        val effective = r.snoozeUntilEpochMillis ?: r.dueTimeEpochMillis
+                        val rec = if (r.recurrenceRule != "NONE") " [${r.recurrenceRule.lowercase()}]" else ""
+                        "• ${r.title} at ${df.format(Date(effective))}$rec"
+                    }
+                    ExecutionResult(isSuccess = true, message = "Your reminders (${filtered.size}):\n$lines")
+                }
+            }
+            "EDIT" -> {
+                val target = findMatchingReminder(activeReminders, query)
+                    ?: return ExecutionResult(isSuccess = false, message = "No active reminder found matching \"$query\".")
+
+                val newDue = request.parameters["dueTime"]?.toLongOrNull()
+                val isPast = request.parameters["isPastTime"]?.toBooleanStrictOrNull() == true
+                if (newDue == null || isPast || newDue <= nowMillis) {
+                    return ExecutionResult(
+                        isSuccess = false,
+                        message = "Cannot reschedule reminder to a past or unrecognized time."
+                    )
+                }
+
+                val updated = target.copy(
+                    dueTimeEpochMillis = newDue,
+                    isSnoozed = false,
+                    snoozeUntilEpochMillis = null,
+                    status = "SCHEDULED"
+                )
+                repository.updateReminder(updated)
+                val alarmResult = ProactiveManager.scheduleReminderAlarm(context, updated, nowMillis)
+                if (!alarmResult.scheduled) {
+                    repository.updateReminder(target)
+                    return ExecutionResult(
+                        isSuccess = false,
+                        message = "Failed to reschedule alarm: ${alarmResult.reason}"
+                    )
+                }
+                val formatted = SimpleDateFormat("h:mm a, MMM d", Locale.getDefault()).format(Date(newDue))
+                val approxNote = if (!alarmResult.isExact) " (approximate alarm; exact alarm permission is disabled)" else ""
+                ExecutionResult(
+                    isSuccess = true,
+                    message = "Moved reminder \"${target.title}\" to $formatted.$approxNote",
+                    requiresPermission = if (alarmResult.requiresExactAlarmPermission) Manifest.permission.SCHEDULE_EXACT_ALARM else null
+                )
+            }
+            "SNOOZE" -> {
+                val target = if (query.isBlank()) activeReminders.firstOrNull() else findMatchingReminder(activeReminders, query)
+                if (target == null) {
+                    return ExecutionResult(isSuccess = false, message = "No active reminder found to snooze.")
+                }
+                val mins = request.parameters["snoozeMinutes"]?.toIntOrNull() ?: 15
+                repository.snoozeReminder(target.id, mins, baseTimeMillis = nowMillis)
+                val updated = repository.getReminderById(target.id)
+                if (updated != null) {
+                    ProactiveManager.scheduleReminderAlarm(context, updated, nowMillis)
+                }
+                ExecutionResult(isSuccess = true, message = "Snoozed reminder \"${target.title}\" for $mins minutes.")
+            }
+            "COMPLETE" -> {
+                val target = findMatchingReminder(activeReminders, query)
+                    ?: return ExecutionResult(isSuccess = false, message = "No active reminder found matching \"$query\".")
+                repository.markReminderCompleted(target.id)
+                ProactiveManager.cancelReminderAlarm(context, target.id)
+                ExecutionResult(isSuccess = true, message = "Marked reminder \"${target.title}\" as completed.")
+            }
+            "CANCEL", "DELETE" -> {
+                val target = findMatchingReminder(activeReminders, query)
+                    ?: return ExecutionResult(isSuccess = false, message = "No active reminder found matching \"$query\".")
+                repository.cancelReminder(target.id)
+                ProactiveManager.cancelReminderAlarm(context, target.id)
+                ExecutionResult(isSuccess = true, message = "Cancelled reminder \"${target.title}\".")
+            }
+            else -> ExecutionResult(isSuccess = false, message = "Unsupported reminder operation: $op")
+        }
+    }
+
+    private fun findMatchingReminder(
+        reminders: List<com.example.data.model.ScheduledReminder>,
+        query: String
+    ): com.example.data.model.ScheduledReminder? {
+        if (query.isBlank()) return null
+        // 1. Direct title match
+        reminders.find { it.title.contains(query, ignoreCase = true) }?.let { return it }
+
+        // 2. Match by formatted time (e.g., "7 PM", "7:00 PM", "19:00")
+        val normQuery = query.lowercase().replace(".", "").replace(" ", "")
+        val df12 = SimpleDateFormat("h:mma", Locale.US)
+        val df12Short = SimpleDateFormat("ha", Locale.US)
+        val df24 = SimpleDateFormat("H:mm", Locale.US)
+
+        return reminders.find { r ->
+            val effective = r.snoozeUntilEpochMillis ?: r.dueTimeEpochMillis
+            val date = Date(effective)
+            val s1 = df12.format(date).lowercase()
+            val s2 = df12Short.format(date).lowercase()
+            val s3 = df24.format(date).lowercase()
+            s1 == normQuery || s2 == normQuery || s3 == normQuery ||
+                s1.contains(normQuery) || normQuery.contains(s2)
+        }
+    }
+
     private fun executeOpenApp(context: Context, request: ActionRequest): ExecutionResult {
         val appName = request.parameters["appName"].orEmpty().trim()
         val lower = appName.lowercase()
         val pm = context.packageManager
 
-        // Special system handlers
         if (lower == "camera") {
             val cameraIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (cameraIntent.resolveActivity(pm) != null) {
@@ -224,11 +657,14 @@ object ActionExecutor {
             }
         } else if (lower == "settings") {
             val settingsIntent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(settingsIntent)
-            return ExecutionResult(isSuccess = true, message = "Opened Settings.")
+            return if (settingsIntent.resolveActivity(pm) != null) {
+                context.startActivity(settingsIntent)
+                ExecutionResult(isSuccess = true, message = "Opened Settings.")
+            } else {
+                ExecutionResult(isSuccess = false, message = "Device Settings activity is unavailable.")
+            }
         }
 
-        // Check common dictionary
         val targetPackage = COMMON_PACKAGES[lower]
         if (targetPackage != null) {
             val launchIntent = pm.getLaunchIntentForPackage(targetPackage)
@@ -238,7 +674,6 @@ object ActionExecutor {
             }
         }
 
-        // Search installed launcher activities
         val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
@@ -370,56 +805,16 @@ object ActionExecutor {
         }
     }
 
-    private suspend fun executeCreateReminder(
-        context: Context,
-        request: ActionRequest,
-        repository: YuzinRepository
-    ): ExecutionResult {
-        val title = request.parameters["title"].orEmpty()
-        val timePart = request.parameters["time"] ?: ""
-        val dueTime = request.parameters["dueTime"]?.toLongOrNull() ?: (System.currentTimeMillis() + 3600000L)
-
-        // 1. Add ScheduledReminder to Room persistent database
-        val reminderId = repository.addReminder(
-            title = title,
-            dueTimeEpochMillis = dueTime
-        )
-
-        // 2. Schedule native AlarmManager alarm
-        val reminder = repository.getReminderById(reminderId)
-        if (reminder != null) {
-            com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(context, reminder)
+    fun formatDuration(millis: Long): String {
+        val totalSeconds = (millis / 1000L).coerceAtLeast(0L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return when {
+            hours > 0 -> "${hours}h ${minutes}m ${seconds}s"
+            minutes > 0 && seconds > 0 -> "${minutes}m ${seconds}s"
+            minutes > 0 -> "$minutes minute(s)"
+            else -> "$seconds second(s)"
         }
-
-        // 3. Keep in Task checklist for unified visibility
-        repository.addTask("Reminder: $title ${if (timePart.isNotBlank()) "($timePart)" else ""}".trim())
-
-        // 4. Also attempt to set Android Clock alarm if time was parsed as numeric hour
-        val hourMatch = Regex("""(\d{1,2})(?::(\d{2}))?\s*(am|pm)?""", RegexOption.IGNORE_CASE).find(timePart)
-        if (hourMatch != null) {
-            val h = hourMatch.groupValues[1].toIntOrNull() ?: 9
-            val m = hourMatch.groupValues[2].toIntOrNull() ?: 0
-            val amPm = hourMatch.groupValues[3].uppercase()
-            val militaryHour = if (amPm == "PM" && h < 12) h + 12 else h
-
-            val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                putExtra(AlarmClock.EXTRA_HOUR, militaryHour)
-                putExtra(AlarmClock.EXTRA_MINUTES, m)
-                putExtra(AlarmClock.EXTRA_MESSAGE, title)
-                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (intent.resolveActivity(context.packageManager) != null) {
-                try {
-                    context.startActivity(intent)
-                } catch (_: Exception) {}
-            }
-        }
-
-        val formattedDate = java.text.SimpleDateFormat("h:mm a, MMM d", java.util.Locale.getDefault()).format(java.util.Date(dueTime))
-        return ExecutionResult(
-            isSuccess = true,
-            message = "Created reminder for \"$title\" scheduled for $formattedDate."
-        )
     }
 }

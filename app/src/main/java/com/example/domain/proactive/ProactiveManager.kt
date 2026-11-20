@@ -14,38 +14,86 @@ import android.provider.CalendarContract
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import com.example.R
+import com.example.data.model.ActiveTimer
+import com.example.data.model.ProactiveFollowUp
 import com.example.data.model.ScheduledReminder
 import com.example.data.model.UserProfile
 import com.example.data.repository.YuzinRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+data class AlarmScheduleResult(
+    val scheduled: Boolean,
+    val isExact: Boolean,
+    val requiresExactAlarmPermission: Boolean = false,
+    val reason: String = ""
+)
 
 object ProactiveManager {
 
     const val CHANNEL_REMINDERS = "yuzin_reminders_channel"
+    const val CHANNEL_TIMERS = "yuzin_timers_channel"
     const val CHANNEL_PROACTIVE = "yuzin_proactive_channel"
 
     const val ACTION_TRIGGER_REMINDER = "com.example.yuzin.ACTION_TRIGGER_REMINDER"
     const val ACTION_TRIGGER_CHECKIN = "com.example.yuzin.ACTION_TRIGGER_CHECKIN"
     const val ACTION_TRIGGER_SUMMARY = "com.example.yuzin.ACTION_TRIGGER_SUMMARY"
+    const val ACTION_TRIGGER_DAILY_BRIEFING = "com.example.yuzin.ACTION_TRIGGER_DAILY_BRIEFING"
     const val ACTION_SNOOZE_REMINDER = "com.example.yuzin.ACTION_SNOOZE_REMINDER"
     const val ACTION_COMPLETE_REMINDER = "com.example.yuzin.ACTION_COMPLETE_REMINDER"
+    const val ACTION_DISMISS_REMINDER = "com.example.yuzin.ACTION_DISMISS_REMINDER"
+    const val ACTION_TRIGGER_TIMER = "com.example.yuzin.ACTION_TRIGGER_TIMER"
+    const val ACTION_DISMISS_TIMER = "com.example.yuzin.ACTION_DISMISS_TIMER"
+
+    // Phase 12 Notification & Follow-up Actions
+    const val ACTION_COMPLETE_FOLLOWUP = "com.example.yuzin.ACTION_COMPLETE_FOLLOWUP"
+    const val ACTION_POSTPONE_FOLLOWUP = "com.example.yuzin.ACTION_POSTPONE_FOLLOWUP"
+    const val ACTION_DISMISS_FOLLOWUP = "com.example.yuzin.ACTION_DISMISS_FOLLOWUP"
+    const val ACTION_DISMISS_BRIEFING = "com.example.yuzin.ACTION_DISMISS_BRIEFING"
+    const val ACTION_OPEN_BRIEFING = "com.example.yuzin.ACTION_OPEN_BRIEFING"
+    const val ACTION_OPEN_FOLLOWUP_CHAT = "com.example.yuzin.ACTION_OPEN_FOLLOWUP_CHAT"
 
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
     const val EXTRA_REMINDER_TITLE = "extra_reminder_title"
+    const val EXTRA_DUE_REMINDER_ID = "extra_due_reminder_id"
+    const val EXTRA_TIMER_ID = "extra_timer_id"
+    const val EXTRA_TIMER_LABEL = "extra_timer_label"
+    const val EXTRA_FOLLOWUP_ID = "extra_followup_id"
+    const val EXTRA_SOURCE_SESSION_ID = "extra_source_session_id"
+
+    const val GROUP_KEY_PROACTIVE = "com.example.yuzin.PROACTIVE_GROUP"
+    const val REQUEST_CODE_BRIEFING = 600_001
+    const val REQUEST_CODE_CHECKIN = 600_002
+    const val PROACTIVE_SUMMARY_NOTIFICATION_ID = 700_000
+    const val BRIEFING_NOTIFICATION_ID = 700_001
+    const val CHECKIN_NOTIFICATION_ID = 700_002
+
+    private const val TIMER_NOTIFICATION_OFFSET = 500_000
+
+    private val _dueReminderEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    val dueReminderEvents: SharedFlow<Long> = _dueReminderEvents.asSharedFlow()
+
+    fun emitDueReminderEvent(reminderId: Long) {
+        _dueReminderEvents.tryEmit(reminderId)
+    }
 
     // Deduplication tracker for notification delivery: reminderId -> lastDeliveredEpochMillis
-    private val deliveredCache = mutableMapOf<Long, Long>()
+    private val deliveredCache = ConcurrentHashMap<Long, Long>()
 
-    /**
-     * Determines whether the given time falls within the configured quiet hours.
-     * Supports both overnight ranges (e.g., 22:00 to 07:00) and daytime ranges (e.g., 13:00 to 15:00).
-     */
+    internal fun clearDeliveredCacheForTest() {
+        deliveredCache.clear()
+    }
+
     fun isWithinQuietHours(
         nowHour: Int,
         nowMinute: Int,
@@ -61,20 +109,19 @@ object ProactiveManager {
         val endMinutes = endHour * 60 + endMinute
 
         return if (startMinutes <= endMinutes) {
-            // Daytime interval, e.g. 13:00 to 15:00
             nowMinutes in startMinutes until endMinutes
         } else {
-            // Overnight interval, e.g. 22:00 to 07:00
             nowMinutes >= startMinutes || nowMinutes < endMinutes
         }
     }
 
-    /**
-     * Checks if quiet hours are currently active based on current device clock.
-     */
-    fun isCurrentlyInQuietHours(profile: UserProfile): Boolean {
+    @JvmOverloads
+    fun isCurrentlyInQuietHours(
+        profile: UserProfile,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
         if (!profile.quietHoursEnabled) return false
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
         return isWithinQuietHours(
             nowHour = cal.get(Calendar.HOUR_OF_DAY),
             nowMinute = cal.get(Calendar.MINUTE),
@@ -86,28 +133,55 @@ object ProactiveManager {
         )
     }
 
-    /**
-     * Evaluates whether proactive notifications can be delivered given user settings,
-     * quiet hours, pause states, and permission grants.
-     */
+    fun isDoNotDisturbActive(context: Context): Boolean {
+        return try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return false
+            when (nm.currentInterruptionFilter) {
+                NotificationManager.INTERRUPTION_FILTER_NONE,
+                NotificationManager.INTERRUPTION_FILTER_ALARMS,
+                NotificationManager.INTERRUPTION_FILTER_PRIORITY -> true
+                else -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JvmOverloads
     fun canDeliverProactiveNotification(
         context: Context,
         profile: UserProfile,
-        isUrgent: Boolean = false
+        isUrgent: Boolean = false,
+        category: String = "PROACTIVE",
+        nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
         if (profile.globalNotificationsPaused) return false
-        if (!hasNotificationPermission(context)) return false
 
-        val inQuietHours = isCurrentlyInQuietHours(profile)
+        when (category.uppercase(Locale.ROOT)) {
+            "REMINDER" -> if (!profile.reminderNotificationsEnabled) return false
+            "FOLLOWUP", "CHECKIN" -> {
+                if (!profile.proactiveEnabled || !profile.checkInsEnabled || !profile.followUpNotificationsEnabled) {
+                    return false
+                }
+            }
+            "BRIEFING" -> {
+                if (!profile.proactiveEnabled || !profile.dailySummaryEnabled || !profile.briefingNotificationsEnabled) {
+                    return false
+                }
+            }
+        }
+
+        if (!hasNotificationPermission(context)) return false
+        if (!isUrgent && isDoNotDisturbActive(context)) return false
+
+        val inQuietHours = isCurrentlyInQuietHours(profile, nowMillis)
         if (inQuietHours) {
             return isUrgent && profile.allowUrgentDuringQuietHours
         }
         return true
     }
 
-    /**
-     * Checks if Android POST_NOTIFICATIONS permission is granted.
-     */
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -119,9 +193,30 @@ object ProactiveManager {
         }
     }
 
-    /**
-     * Creates standard notification channels on Android 8.0+ (API 26+).
-     */
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.canScheduleExactAlarms()
+        } else {
+            true
+        }
+    }
+
+    fun hasCalendarPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun dateKeyFor(epochMillis: Long = System.currentTimeMillis()): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = epochMillis }
+        val y = cal.get(Calendar.YEAR)
+        val m = cal.get(Calendar.MONTH) + 1
+        val d = cal.get(Calendar.DAY_OF_MONTH)
+        return String.format(Locale.US, "%04d-%02d-%02d", y, m, d)
+    }
+
     fun ensureNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -135,27 +230,65 @@ object ProactiveManager {
                 enableVibration(true)
             }
 
+            val timersChannel = NotificationChannel(
+                CHANNEL_TIMERS,
+                "Yuzin Timers",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when a countdown timer finishes"
+                enableVibration(true)
+            }
+
             val proactiveChannel = NotificationChannel(
                 CHANNEL_PROACTIVE,
                 "Yuzin Proactive Companion",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Daily summaries and project check-ins"
+                description = "Daily briefings and opt-in contextual check-ins"
             }
 
             nm.createNotificationChannel(remindersChannel)
+            nm.createNotificationChannel(timersChannel)
             nm.createNotificationChannel(proactiveChannel)
         }
     }
 
     /**
-     * Schedules a native AlarmManager alarm for a reminder.
-     * Uses setExactAndAllowWhileIdle where permitted, with fallback to setAndAllowWhileIdle.
+     * Schedules a native AlarmManager alarm for a reminder and honestly reports
+     * whether it succeeded and whether exact-alarm permission was available.
      */
-    fun scheduleReminderAlarm(context: Context, reminder: ScheduledReminder) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    @JvmOverloads
+    fun scheduleReminderAlarm(
+        context: Context,
+        reminder: ScheduledReminder,
+        nowMillis: Long = System.currentTimeMillis()
+    ): AlarmScheduleResult {
+        if (reminder.isDeleted ||
+            reminder.isCompleted ||
+            reminder.deliveredAt != null ||
+            reminder.status.uppercase(Locale.ROOT) in setOf("DELIVERED", "COMPLETED", "CANCELLED")
+        ) {
+            return AlarmScheduleResult(
+                scheduled = false,
+                isExact = false,
+                reason = "Reminder is already delivered, completed, or cancelled."
+            )
+        }
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return AlarmScheduleResult(
+                scheduled = false,
+                isExact = false,
+                reason = "AlarmManager service is unavailable on this device."
+            )
+
         val triggerTime = reminder.snoozeUntilEpochMillis ?: reminder.dueTimeEpochMillis
-        if (triggerTime <= System.currentTimeMillis()) return
+        if (triggerTime <= nowMillis) {
+            return AlarmScheduleResult(
+                scheduled = false,
+                isExact = false,
+                reason = "Reminder trigger time is already in the past."
+            )
+        }
 
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_TRIGGER_REMINDER
@@ -170,47 +303,391 @@ object ProactiveManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        try {
+        return scheduleWithExactFallback(am, triggerTime, pendingIntent)
+    }
+
+    /**
+     * Schedules a native AlarmManager alarm for an active countdown timer.
+     */
+    @JvmOverloads
+    fun scheduleTimerAlarm(
+        context: Context,
+        timer: ActiveTimer,
+        nowMillis: Long = System.currentTimeMillis()
+    ): AlarmScheduleResult {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return AlarmScheduleResult(
+                scheduled = false,
+                isExact = false,
+                reason = "AlarmManager service is unavailable on this device."
+            )
+
+        if (timer.endTimeEpochMillis <= nowMillis) {
+            return AlarmScheduleResult(
+                scheduled = false,
+                isExact = false,
+                reason = "Timer end time is already in the past."
+            )
+        }
+
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_TRIGGER_TIMER
+            putExtra(EXTRA_TIMER_ID, timer.id)
+            putExtra(EXTRA_TIMER_LABEL, timer.label)
+        }
+
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            (timer.id.toInt() + TIMER_NOTIFICATION_OFFSET),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return scheduleWithExactFallback(am, timer.endTimeEpochMillis, pendingIntent)
+    }
+
+    private fun scheduleWithExactFallback(
+        am: AlarmManager,
+        triggerTime: Long,
+        pendingIntent: PendingIntent
+    ): AlarmScheduleResult {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (am.canScheduleExactAlarms()) {
                     am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                    AlarmScheduleResult(scheduled = true, isExact = true, requiresExactAlarmPermission = false)
                 } else {
                     am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                    AlarmScheduleResult(
+                        scheduled = true,
+                        isExact = false,
+                        requiresExactAlarmPermission = true,
+                        reason = "Exact alarm permission is not granted; scheduled an approximate alarm."
+                    )
                 }
             } else {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                AlarmScheduleResult(scheduled = true, isExact = true, requiresExactAlarmPermission = false)
             }
         } catch (_: SecurityException) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+            try {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pendingIntent)
+                AlarmScheduleResult(
+                    scheduled = true,
+                    isExact = false,
+                    requiresExactAlarmPermission = true,
+                    reason = "Exact alarm permission denied; scheduled an approximate alarm."
+                )
+            } catch (e: Exception) {
+                AlarmScheduleResult(
+                    scheduled = false,
+                    isExact = false,
+                    requiresExactAlarmPermission = true,
+                    reason = "Failed to schedule alarm: ${e.localizedMessage ?: "SecurityException"}"
+                )
+            }
+        } catch (e: Exception) {
+            AlarmScheduleResult(
+                scheduled = false,
+                isExact = false,
+                reason = "Failed to schedule alarm: ${e.localizedMessage ?: "Unknown error"}"
+            )
         }
     }
 
     /**
-     * Cancels an existing scheduled alarm for a reminder.
+     * Adjusts a proposed proactive timestamp so it falls outside Quiet Hours.
      */
+    fun adjustOutOfQuietHours(
+        candidateMillis: Long,
+        profile: UserProfile
+    ): Long {
+        if (!profile.quietHoursEnabled) return candidateMillis
+        if (!isCurrentlyInQuietHours(profile, candidateMillis)) return candidateMillis
+
+        val cal = Calendar.getInstance().apply { timeInMillis = candidateMillis }
+        val currentMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val endMinutes = profile.quietHoursEndHour * 60 + profile.quietHoursEndMinute
+        if (currentMinutes >= endMinutes) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        cal.set(Calendar.HOUR_OF_DAY, profile.quietHoursEndHour)
+        cal.set(Calendar.MINUTE, profile.quietHoursEndMinute)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun computeNextDailyBriefingMillis(
+        profile: UserProfile,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long {
+        val candidates = mutableListOf<Long>()
+        val pref = profile.dailySummaryPreference.uppercase(Locale.ROOT)
+        val includeMorning = pref == "MORNING" || pref == "BOTH"
+        val includeEvening = pref == "EVENING" || pref == "BOTH"
+
+        fun nextSlot(hour: Int, minute: Int): Long {
+            val cal = Calendar.getInstance().apply {
+                timeInMillis = nowMillis
+                set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+                set(Calendar.MINUTE, minute.coerceIn(0, 59))
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            if (cal.timeInMillis <= nowMillis) {
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            return adjustOutOfQuietHours(cal.timeInMillis, profile)
+        }
+
+        if (includeMorning) candidates.add(nextSlot(profile.morningSummaryHour, profile.morningSummaryMinute))
+        if (includeEvening) candidates.add(nextSlot(profile.eveningSummaryHour, profile.eveningSummaryMinute))
+        if (candidates.isEmpty()) candidates.add(nextSlot(profile.morningSummaryHour, profile.morningSummaryMinute))
+
+        return candidates.min()
+    }
+
+    @JvmOverloads
+    fun scheduleDailyBriefingAlarm(
+        context: Context,
+        profile: UserProfile,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long? {
+        if (!profile.proactiveEnabled ||
+            !profile.dailySummaryEnabled ||
+            profile.globalNotificationsPaused ||
+            !profile.briefingNotificationsEnabled
+        ) {
+            cancelDailyBriefingAlarm(context)
+            return null
+        }
+
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return null
+        val triggerTime = computeNextDailyBriefingMillis(profile, nowMillis)
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_TRIGGER_DAILY_BRIEFING
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_BRIEFING,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        // Briefings do not need exact-second wakeups; use battery-friendly inexact alarm
+        return try {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pi)
+            triggerTime
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun cancelDailyBriefingAlarm(context: Context) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_TRIGGER_DAILY_BRIEFING
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_BRIEFING,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            am?.cancel(pi)
+            pi.cancel()
+        }
+    }
+
+    @JvmOverloads
+    fun scheduleNextCheckInAlarm(
+        context: Context,
+        profile: UserProfile,
+        openFollowUps: List<ProactiveFollowUp> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long? {
+        if (!profile.proactiveEnabled ||
+            !profile.checkInsEnabled ||
+            profile.globalNotificationsPaused ||
+            !profile.followUpNotificationsEnabled ||
+            profile.checkInFrequency.equals("OFF", ignoreCase = true)
+        ) {
+            cancelCheckInAlarm(context)
+            return null
+        }
+
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return null
+        val cooldown = ProactiveCheckInEngine.minCooldownMillis(profile.checkInFrequency)
+        val earliestByCooldown = if (profile.lastCheckInDeliveredEpochMillis > 0L) {
+            maxOf(nowMillis + 60_000L, profile.lastCheckInDeliveredEpochMillis + cooldown)
+        } else {
+            nowMillis + 15 * 60_000L
+        }
+
+        val nextApprovedDue = openFollowUps
+            .filter {
+                it.isUserApproved &&
+                    ((it.status == "APPROVED" && it.followUpAttempts == 0) || it.status == "SNOOZED")
+            }
+            .mapNotNull { it.snoozeUntilEpochMillis ?: it.suggestedTimeEpochMillis }
+            .minOrNull()
+
+        val rawTarget = if (nextApprovedDue != null) {
+            maxOf(earliestByCooldown, nextApprovedDue)
+        } else {
+            val defaultCal = Calendar.getInstance().apply {
+                timeInMillis = nowMillis
+                set(Calendar.HOUR_OF_DAY, profile.checkInTimeHour.coerceIn(0, 23))
+                set(Calendar.MINUTE, profile.checkInTimeMinute.coerceIn(0, 59))
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (timeInMillis <= nowMillis) add(Calendar.DAY_OF_YEAR, 1)
+            }
+            maxOf(earliestByCooldown, defaultCal.timeInMillis)
+        }
+
+        val triggerTime = adjustOutOfQuietHours(rawTarget, profile)
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_TRIGGER_CHECKIN
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_CHECKIN,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return try {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerTime, pi)
+            triggerTime
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun cancelCheckInAlarm(context: Context) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_TRIGGER_CHECKIN
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQUEST_CODE_CHECKIN,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            am?.cancel(pi)
+            pi.cancel()
+        }
+    }
+
+    fun cancelAllProactiveAlarms(context: Context) {
+        cancelDailyBriefingAlarm(context)
+        cancelCheckInAlarm(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(BRIEFING_NOTIFICATION_ID)
+        nm?.cancel(CHECKIN_NOTIFICATION_ID)
+        nm?.cancel(PROACTIVE_SUMMARY_NOTIFICATION_ID)
+    }
+
+    fun cancelOwnerScheduledAlarms(
+        context: Context,
+        reminders: List<ScheduledReminder>,
+        timers: List<ActiveTimer>
+    ) {
+        reminders.forEach { cancelReminderAlarm(context, it.id) }
+        timers.forEach { cancelTimerAlarm(context, it.id) }
+        cancelAllProactiveAlarms(context)
+    }
+
+    fun scheduleReminderAlarmForSnooze(
+        context: Context,
+        reminder: ScheduledReminder,
+        nowMillis: Long = System.currentTimeMillis()
+    ): AlarmScheduleResult = scheduleReminderAlarm(context, reminder, nowMillis)
+
     fun cancelReminderAlarm(context: Context, reminderId: Long) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_TRIGGER_REMINDER
             putExtra(EXTRA_REMINDER_ID, reminderId)
         }
-        val pendingIntent = PendingIntent.getBroadcast(
+        val existingPi = PendingIntent.getBroadcast(
             context,
             reminderId.toInt(),
             intent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
-        if (pendingIntent != null) {
-            am.cancel(pendingIntent)
-            pendingIntent.cancel()
+        val pendingIntent = existingPi ?: PendingIntent.getBroadcast(
+            context,
+            reminderId.toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        am?.cancel(pendingIntent)
+        pendingIntent.cancel()
+        dismissReminderNotification(context, reminderId)
+    }
+
+    fun cancelTimerAlarm(context: Context, timerId: Long) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_TRIGGER_TIMER
+            putExtra(EXTRA_TIMER_ID, timerId)
+        }
+        val existingPi = PendingIntent.getBroadcast(
+            context,
+            (timerId.toInt() + TIMER_NOTIFICATION_OFFSET),
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        val pendingIntent = existingPi ?: PendingIntent.getBroadcast(
+            context,
+            (timerId.toInt() + TIMER_NOTIFICATION_OFFSET),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        am?.cancel(pendingIntent)
+        pendingIntent.cancel()
+        dismissTimerNotification(context, timerId)
+    }
+
+    fun dismissReminderNotification(context: Context, reminderId: Long) {
+        deliveredCache.remove(reminderId)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(reminderId.toInt())
+    }
+
+    fun dismissTimerNotification(context: Context, timerId: Long) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel((timerId + TIMER_NOTIFICATION_OFFSET).toInt())
+    }
+
+    fun dismissProactiveNotifications(context: Context, notificationId: Int) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(notificationId)
+        // Cancel group summary if neither briefing nor check-in remains
+        nm?.let { manager ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val remaining = manager.activeNotifications.count {
+                    it.id == BRIEFING_NOTIFICATION_ID || it.id == CHECKIN_NOTIFICATION_ID
+                }
+                if (remaining == 0) {
+                    manager.cancel(PROACTIVE_SUMMARY_NOTIFICATION_ID)
+                }
+            }
         }
     }
 
-    /**
-     * Posts a notification for a due reminder with Snooze (+15m) and Mark Complete actions.
-     */
-    fun postReminderNotification(context: Context, reminderId: Long, title: String) {
-        // Prevent duplicate firing within 60 seconds
+    @JvmOverloads
+    fun postReminderNotification(
+        context: Context,
+        reminderId: Long,
+        title: String,
+        contactDisplayName: String? = null,
+        contactPhoneNumber: String? = null
+    ) {
         val now = System.currentTimeMillis()
         val lastDelivered = deliveredCache[reminderId] ?: 0L
         if (now - lastDelivered < 60_000L) {
@@ -220,8 +697,14 @@ object ProactiveManager {
 
         ensureNotificationChannels(context)
 
+        val isContactLinked = !contactPhoneNumber.isNullOrBlank() || !contactDisplayName.isNullOrBlank()
+        val displayTarget = contactDisplayName?.trim()?.takeIf { it.isNotBlank() }
+
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (isContactLinked) {
+                putExtra(EXTRA_DUE_REMINDER_ID, reminderId)
+            }
         }
         val contentPendingIntent = PendingIntent.getActivity(
             context,
@@ -230,183 +713,562 @@ object ProactiveManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Snooze Action (+15 minutes)
         val snoozeIntent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_SNOOZE_REMINDER
             putExtra(EXTRA_REMINDER_ID, reminderId)
         }
         val snoozePendingIntent = PendingIntent.getBroadcast(
             context,
-            (reminderId + 100000).toInt(),
+            (reminderId + 100_000).toInt(),
             snoozeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Complete Action
         val completeIntent = Intent(context, ReminderReceiver::class.java).apply {
-            action = ACTION_COMPLETE_REMINDER
+            action = if (isContactLinked) ACTION_DISMISS_REMINDER else ACTION_COMPLETE_REMINDER
             putExtra(EXTRA_REMINDER_ID, reminderId)
         }
         val completePendingIntent = PendingIntent.getBroadcast(
             context,
-            (reminderId + 200000).toInt(),
+            (reminderId + 200_000).toInt(),
             completeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+        val notificationTitle = if (displayTarget != null) {
+            "Time to call $displayTarget."
+        } else {
+            "Yuzin Reminder"
+        }
+        val notificationBody = if (displayTarget != null && !contactPhoneNumber.isNullOrBlank()) {
+            "Would you like me to call $displayTarget on $contactPhoneNumber?"
+        } else {
+            title
+        }
+
+        val publicReminderNotification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle("Yuzin Reminder")
-            .setContentText(title)
+            .setContentText("You have a scheduled reminder.")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+            .setSmallIcon(android.R.drawable.ic_popup_reminder)
+            .setContentTitle(notificationTitle)
+            .setContentText(notificationBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(notificationBody))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicReminderNotification)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
-            .addAction(android.R.drawable.ic_media_pause, "Snooze 15m", snoozePendingIntent)
-            .addAction(android.R.drawable.checkbox_on_background, "Done", completePendingIntent)
+
+        if (isContactLinked && !contactPhoneNumber.isNullOrBlank()) {
+            builder.addAction(android.R.drawable.ic_menu_call, "Call Now", contentPendingIntent)
+            builder.addAction(android.R.drawable.ic_media_pause, "Later", snoozePendingIntent)
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", completePendingIntent)
+        } else {
+            builder.addAction(android.R.drawable.ic_media_pause, "Snooze 15m", snoozePendingIntent)
+            builder.addAction(android.R.drawable.checkbox_on_background, "Done", completePendingIntent)
+        }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         nm?.notify(reminderId.toInt(), builder.build())
     }
 
+    fun postDailyBriefingNotification(
+        context: Context,
+        summary: DailySummary
+    ) {
+        ensureNotificationChannels(context)
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_BRIEFING
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            BRIEFING_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_DISMISS_BRIEFING
+        }
+        val dismissPendingIntent = PendingIntent.getBroadcast(
+            context,
+            BRIEFING_NOTIFICATION_ID + 100,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val parts = mutableListOf<String>()
+        if (summary.reminders.isNotEmpty()) parts.add("${summary.reminders.size} reminder(s)")
+        if (summary.tasks.isNotEmpty()) parts.add("${summary.tasks.size} task(s)")
+        if (summary.followUps.isNotEmpty()) parts.add("${summary.followUps.size} follow-up(s)")
+        if (summary.calendarEvents.isNotEmpty()) parts.add("${summary.calendarEvents.size} event(s)")
+        val conciseLine = if (parts.isEmpty()) {
+            "Clear schedule for ${summary.dateFormatted}."
+        } else {
+            parts.joinToString(" • ")
+        }
+
+        val publicBriefingNotification = NotificationCompat.Builder(context, CHANNEL_PROACTIVE)
+            .setSmallIcon(R.drawable.ic_chat_shortcut)
+            .setContentTitle("Daily Briefing Ready")
+            .setContentText("Unlock device to view your daily summary.")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val notif = NotificationCompat.Builder(context, CHANNEL_PROACTIVE)
+            .setSmallIcon(R.drawable.ic_chat_shortcut)
+            .setContentTitle(summary.title)
+            .setContentText(conciseLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(summary.summaryBody))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicBriefingNotification)
+            .setGroup(GROUP_KEY_PROACTIVE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(R.drawable.ic_chat_shortcut, "Open Briefing", openPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissPendingIntent)
+            .build()
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.notify(BRIEFING_NOTIFICATION_ID, notif)
+    }
+
+    fun postCheckInNotification(
+        context: Context,
+        selection: CheckInSelection
+    ) {
+        ensureNotificationChannels(context)
+
+        val followUpId = selection.followUp?.id ?: -1L
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_FOLLOWUP_CHAT
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (followUpId > 0L) putExtra(EXTRA_FOLLOWUP_ID, followUpId)
+            if (selection.sourceSessionId.isNotBlank()) putExtra(EXTRA_SOURCE_SESSION_ID, selection.sourceSessionId)
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            CHECKIN_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val publicCheckInNotification = NotificationCompat.Builder(context, CHANNEL_PROACTIVE)
+            .setSmallIcon(R.drawable.ic_chat_shortcut)
+            .setContentTitle("Yuzin Check-in")
+            .setContentText("Unlock device to view your proactive check-in.")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_PROACTIVE)
+            .setSmallIcon(R.drawable.ic_chat_shortcut)
+            .setContentTitle(selection.title)
+            .setContentText(selection.message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(selection.message))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicCheckInNotification)
+            .setGroup(GROUP_KEY_PROACTIVE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openPendingIntent)
+
+        if (followUpId > 0L) {
+            val completeIntent = Intent(context, ReminderReceiver::class.java).apply {
+                action = ACTION_COMPLETE_FOLLOWUP
+                putExtra(EXTRA_FOLLOWUP_ID, followUpId)
+            }
+            val completePending = PendingIntent.getBroadcast(
+                context,
+                (CHECKIN_NOTIFICATION_ID + 10),
+                completeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val postponeIntent = Intent(context, ReminderReceiver::class.java).apply {
+                action = ACTION_POSTPONE_FOLLOWUP
+                putExtra(EXTRA_FOLLOWUP_ID, followUpId)
+            }
+            val postponePending = PendingIntent.getBroadcast(
+                context,
+                (CHECKIN_NOTIFICATION_ID + 11),
+                postponeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val dismissIntent = Intent(context, ReminderReceiver::class.java).apply {
+                action = ACTION_DISMISS_FOLLOWUP
+                putExtra(EXTRA_FOLLOWUP_ID, followUpId)
+            }
+            val dismissPending = PendingIntent.getBroadcast(
+                context,
+                (CHECKIN_NOTIFICATION_ID + 12),
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            builder.addAction(android.R.drawable.checkbox_on_background, "Complete", completePending)
+            builder.addAction(android.R.drawable.ic_media_pause, "Remind Later", postponePending)
+            builder.addAction(R.drawable.ic_chat_shortcut, "Open Chat", openPendingIntent)
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissPending)
+        } else {
+            val dismissIntent = Intent(context, ReminderReceiver::class.java).apply {
+                action = ACTION_DISMISS_FOLLOWUP
+            }
+            val dismissPending = PendingIntent.getBroadcast(
+                context,
+                (CHECKIN_NOTIFICATION_ID + 12),
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(R.drawable.ic_chat_shortcut, "Open Chat", openPendingIntent)
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissPending)
+        }
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.notify(CHECKIN_NOTIFICATION_ID, builder.build())
+    }
+
+    fun postTimerNotification(context: Context, timerId: Long, label: String) {
+        ensureNotificationChannels(context)
+
+        val notifId = (timerId + TIMER_NOTIFICATION_OFFSET).toInt()
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_DISMISS_TIMER
+            putExtra(EXTRA_TIMER_ID, timerId)
+        }
+        val dismissPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 100_000,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val publicTimerNotification = NotificationCompat.Builder(context, CHANNEL_TIMERS)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("Timer Complete")
+            .setContentText("A Yuzin timer has finished.")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_TIMERS)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("Timer Complete")
+            .setContentText("$label finished")
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicTimerNotification)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissPendingIntent)
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.notify(notifId, builder.build())
+    }
+
     /**
-     * Builds a truthful Daily Summary based on actual saved reminders, pending tasks,
-     * and device calendar events (if user granted READ_CALENDAR).
+     * Computes the next trigger timestamp for a recurring reminder while respecting
+     * local calendar wall-clock time across timezones and DST transitions.
      */
+    fun computeNextRecurrenceMillis(
+        currentDueMillis: Long,
+        recurrenceRule: String,
+        baseNowMillis: Long = System.currentTimeMillis()
+    ): Long? {
+        val rule = recurrenceRule.uppercase()
+        if (rule == "NONE" || rule.isBlank()) return null
+
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = currentDueMillis
+        }
+
+        var guard = 0
+        do {
+            when (rule) {
+                "DAILY" -> cal.add(Calendar.DAY_OF_YEAR, 1)
+                "WEEKDAYS" -> {
+                    do {
+                        cal.add(Calendar.DAY_OF_YEAR, 1)
+                    } while (cal.get(Calendar.DAY_OF_WEEK) == Calendar.SATURDAY ||
+                        cal.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY
+                    )
+                }
+                "WEEKLY" -> cal.add(Calendar.WEEK_OF_YEAR, 1)
+                else -> return null
+            }
+            guard++
+        } while (cal.timeInMillis <= baseNowMillis && guard < 400)
+
+        return cal.timeInMillis
+    }
+
+    @JvmOverloads
     suspend fun buildDailySummary(
         context: Context,
-        repository: YuzinRepository
+        repository: YuzinRepository,
+        profileOverride: UserProfile? = null
     ): DailySummary = withContext(Dispatchers.IO) {
+        val profile = profileOverride ?: repository.getUserProfileSync()
         val todayStr = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date())
 
         val cal = Calendar.getInstance()
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
         val startOfDay = cal.timeInMillis
         cal.set(Calendar.HOUR_OF_DAY, 23)
         cal.set(Calendar.MINUTE, 59)
+        cal.set(Calendar.SECOND, 59)
         val endOfDay = cal.timeInMillis
 
-        // 1. Reminders for today
-        val allReminders = repository.allReminders.first()
+        val ownerId = repository.activeOwnerId
+        val allReminders = repository.getAllRemindersSync()
         val todayReminders = allReminders.filter {
-            it.dueTimeEpochMillis in startOfDay..endOfDay && !it.isCompleted
+            it.ownerId == ownerId &&
+                it.dueTimeEpochMillis in startOfDay..endOfDay &&
+                !it.isCompleted &&
+                it.status != "CANCELLED"
         }
 
-        // 2. Pending to-do tasks
-        val allTasks = repository.allTasks.first()
-        val pendingTasks = allTasks.filter { !it.isCompleted }
+        val allTasks = repository.getAllTasksSync()
+        val pendingTasks = allTasks.filter { !it.isCompleted && it.ownerId == ownerId }
 
-        // 3. Calendar events if permission granted
-        val calendarEvents = queryTodayCalendarEvents(context, startOfDay, endOfDay)
+        val openFollowUps = repository.getOpenFollowUpsSync(ownerId).filter {
+            it.isUserApproved && it.status in setOf("APPROVED", "SNOOZED")
+        }
 
-        // Build truthful, informative summary text
+        val allMemories = repository.getAllMemoriesSync()
+        val approvedPlans = allMemories
+            .filter {
+                it.isConfirmed &&
+                    (it.layer == "PROJECT" || it.category.equals("Goals", true) || it.category.equals("Plans", true)) &&
+                    !ProactiveFollowUpEngine.isSensitiveConversation(it.content)
+            }
+            .take(5)
+            .map { it.content }
+
+        // Only query Android CalendarProvider when BOTH explicit user opt-in and READ_CALENDAR are active
+        val calendarAllowed = profile.calendarAccessForBriefingEnabled && hasCalendarPermission(context)
+        val calendarEvents = if (calendarAllowed) {
+            queryTodayCalendarEvents(context, startOfDay, endOfDay)
+        } else {
+            emptyList()
+        }
+
         val sb = StringBuilder()
-        sb.append("Here is your daily overview for $todayStr:\n\n")
+        sb.append("Daily Briefing for $todayStr:\n\n")
 
         if (todayReminders.isNotEmpty()) {
-            sb.append("⏰ Reminders (${todayReminders.size}):\n")
+            sb.append("Today's Reminders (${todayReminders.size}):\n")
             todayReminders.forEach { r ->
                 val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(r.dueTimeEpochMillis))
                 sb.append("• ${r.title} ($timeFormat)\n")
             }
             sb.append("\n")
         } else {
-            sb.append("⏰ No scheduled reminders for today.\n\n")
+            sb.append("No scheduled reminders for today.\n\n")
         }
 
         if (pendingTasks.isNotEmpty()) {
-            sb.append("✅ Pending Tasks (${pendingTasks.size}):\n")
+            sb.append("Unfinished Tasks (${pendingTasks.size}):\n")
             pendingTasks.take(5).forEach { t ->
-                sb.append("• ${t.title}\n")
+                val dueNote = t.dueTimeEpochMillis?.let { due ->
+                    if (due <= endOfDay) " (due today)" else ""
+                } ?: ""
+                sb.append("• ${t.title}$dueNote\n")
             }
             if (pendingTasks.size > 5) {
                 sb.append("• ...and ${pendingTasks.size - 5} more\n")
             }
             sb.append("\n")
         } else {
-            sb.append("✅ All to-do tasks are complete.\n\n")
+            sb.append("All to-do tasks are complete.\n\n")
         }
 
-        if (calendarEvents.isNotEmpty()) {
-            sb.append("📅 Calendar Schedule:\n")
-            calendarEvents.forEach { e ->
-                sb.append("• $e\n")
+        if (openFollowUps.isNotEmpty()) {
+            sb.append("Pending Follow-ups (${openFollowUps.size}):\n")
+            openFollowUps.take(5).forEach { f ->
+                sb.append("• ${f.title}\n")
             }
-        } else if (hasCalendarPermission(context)) {
-            sb.append("📅 No calendar events scheduled for today.")
-        } else {
-            sb.append("📅 Calendar access is optional and currently disabled.")
+            sb.append("\n")
+        }
+
+        if (approvedPlans.isNotEmpty()) {
+            sb.append("Active Plans (${approvedPlans.size}):\n")
+            approvedPlans.forEach { plan ->
+                sb.append("• $plan\n")
+            }
+            sb.append("\n")
+        }
+
+        when {
+            !profile.calendarAccessForBriefingEnabled -> {
+                sb.append("Calendar: Disabled in Proactive Companion settings.")
+            }
+            !hasCalendarPermission(context) -> {
+                sb.append("Calendar: Permission not granted.")
+            }
+            calendarEvents.isNotEmpty() -> {
+                sb.append("Upcoming Calendar Events (${calendarEvents.size}):\n")
+                calendarEvents.forEach { e -> sb.append("• $e\n") }
+            }
+            else -> {
+                sb.append("Calendar: No events scheduled for today.")
+            }
         }
 
         DailySummary(
-            title = "Daily Summary ($todayStr)",
+            title = "Daily Briefing ($todayStr)",
             dateFormatted = todayStr,
             reminders = todayReminders,
             tasks = pendingTasks,
             calendarEvents = calendarEvents,
-            summaryBody = sb.toString().trim()
+            summaryBody = sb.toString().trim(),
+            followUps = openFollowUps,
+            approvedPlans = approvedPlans
         )
     }
 
-    /**
-     * Generates a grounded, non-fake proactive check-in question.
-     * Looks at open tasks or ongoing project memories.
-     */
     suspend fun generateProactiveCheckIn(
-        repository: YuzinRepository
+        repository: YuzinRepository,
+        nowMillis: Long = System.currentTimeMillis()
     ): ProactiveCheckIn = withContext(Dispatchers.IO) {
-        val tasks = repository.allTasks.first().filter { !it.isCompleted }
-        val memories = repository.allMemories.first()
+        val profile = repository.getUserProfileSync()
+        val ownerId = repository.activeOwnerId
+        val followUps = repository.getOpenFollowUpsSync(ownerId)
+        val tasks = repository.getAllTasksSync()
+        val memories = repository.getAllMemoriesSync()
 
-        // 1. Check for open to-do tasks
-        if (tasks.isNotEmpty()) {
-            val task = tasks.first()
+        val selected = ProactiveCheckInEngine.selectNextCheckIn(
+            profile = profile,
+            followUps = followUps,
+            tasks = tasks,
+            memories = memories,
+            nowMillis = nowMillis,
+            ownerId = ownerId
+        )
+
+        if (selected != null) {
             return@withContext ProactiveCheckIn(
-                title = "Task Progress Check",
-                question = "Hey! Quick check-in on your task: \"${task.title}\". Did you get a chance to work on this, or would you like to reschedule it?",
-                relatedTaskTitle = task.title
+                title = selected.title,
+                question = selected.message,
+                relatedTaskTitle = selected.relatedTaskTitle,
+                relatedProjectTitle = selected.relatedProjectTitle,
+                followUpId = selected.followUp?.id
             )
         }
 
-        // 2. Check for project memories
-        val projectMemory = memories.find { it.layer == "PROJECT" }
-        if (projectMemory != null) {
-            return@withContext ProactiveCheckIn(
-                title = "Project Check-in",
-                question = "Hey! Following up on your project: \"${projectMemory.content.take(50)}\". How are things progressing?",
-                relatedProjectTitle = projectMemory.content
-            )
-        }
-
-        // 3. Grounded general check-in (truthful, no fake emotions)
         ProactiveCheckIn(
             title = "Daily Focus Check",
-            question = "Hey! Anything specific on your agenda you'd like to plan or organize together today?"
+            question = "Anything specific on your agenda you'd like to plan or organize together today?"
         )
     }
 
     /**
-     * Reschedules all active reminders upon device reboot or timezone change.
+     * Reschedules all active reminders, running timers, and opt-in proactive briefings/check-ins
+     * upon device reboot, time/timezone change, app update, or app startup recovery.
      */
     suspend fun rescheduleAllActiveReminders(
         context: Context,
         repository: YuzinRepository
     ) = withContext(Dispatchers.IO) {
-        val active = repository.getActiveRemindersSync()
+        val profile = repository.getUserProfileSync()
+        val activeOwner = profile.ownerId.ifBlank { repository.activeOwnerId }
+        val allOwnerReminders = repository.getRemindersRawSync(activeOwner)
+        val active = repository.getActiveRemindersSync().filter { it.ownerId == activeOwner }
         val now = System.currentTimeMillis()
-        for (reminder in active) {
-            val due = reminder.snoozeUntilEpochMillis ?: reminder.dueTimeEpochMillis
-            if (due > now) {
-                scheduleReminderAlarm(context, reminder)
+
+        // Cancel stale alarms for any reminder completed, cancelled, delivered remotely, or deleted
+        allOwnerReminders
+            .filter {
+                it.isDeleted ||
+                    it.isCompleted ||
+                    it.deliveredAt != null ||
+                    it.status.uppercase(Locale.ROOT) in setOf("DELIVERED", "COMPLETED", "CANCELLED")
+            }
+            .forEach { cancelReminderAlarm(context, it.id) }
+
+        if (!profile.globalNotificationsPaused && profile.reminderNotificationsEnabled) {
+            for (reminder in active) {
+                if (reminder.isDeleted ||
+                    reminder.isCompleted ||
+                    reminder.deliveredAt != null ||
+                    reminder.status.uppercase(Locale.ROOT) in setOf("DELIVERED", "COMPLETED", "CANCELLED")
+                ) {
+                    continue
+                }
+                val due = reminder.snoozeUntilEpochMillis ?: reminder.dueTimeEpochMillis
+                if (due > now) {
+                    scheduleReminderAlarm(context, reminder, now)
+                } else if (reminder.recurrenceRule != "NONE") {
+                    val nextDue = computeNextRecurrenceMillis(reminder.dueTimeEpochMillis, reminder.recurrenceRule, now)
+                    if (nextDue != null) {
+                        val updated = reminder.copy(
+                            dueTimeEpochMillis = nextDue,
+                            isSnoozed = false,
+                            snoozeUntilEpochMillis = null,
+                            deliveredAt = null,
+                            deliveredByDeviceId = null,
+                            status = "SCHEDULED"
+                        )
+                        repository.updateReminder(updated)
+                        scheduleReminderAlarm(context, updated, now)
+                    }
+                }
+            }
+        } else {
+            for (reminder in active) {
+                cancelReminderAlarm(context, reminder.id)
             }
         }
+
+        // Restore active timers across reboot / process death / timezone shifts
+        val runningTimers = repository.getRunningTimersSync().filter { it.ownerId == activeOwner }
+        for (timer in runningTimers) {
+            if (timer.endTimeEpochMillis > now) {
+                scheduleTimerAlarm(context, timer, now)
+            } else {
+                repository.updateTimerStatus(timer.id, "COMPLETED")
+                if (!profile.globalNotificationsPaused && hasNotificationPermission(context)) {
+                    postTimerNotification(context, timer.id, timer.label)
+                }
+            }
+        }
+
+        rescheduleAllProactiveWork(context, repository, now)
     }
 
-    private fun hasCalendarPermission(context: Context): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_CALENDAR
-        ) == PackageManager.PERMISSION_GRANTED
+    suspend fun rescheduleAllProactiveWork(
+        context: Context,
+        repository: YuzinRepository,
+        nowMillis: Long = System.currentTimeMillis()
+    ) = withContext(Dispatchers.IO) {
+        val profile = repository.getUserProfileSync()
+        if (!profile.proactiveEnabled || profile.globalNotificationsPaused) {
+            cancelAllProactiveAlarms(context)
+            return@withContext
+        }
+        scheduleDailyBriefingAlarm(context, profile, nowMillis)
+        val openFollowUps = repository.getOpenFollowUpsSync(repository.activeOwnerId)
+        scheduleNextCheckInAlarm(context, profile, openFollowUps, nowMillis)
     }
 
     private fun queryTodayCalendarEvents(

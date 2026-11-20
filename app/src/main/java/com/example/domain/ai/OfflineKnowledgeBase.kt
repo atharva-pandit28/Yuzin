@@ -146,6 +146,69 @@ object OfflineKnowledgeBase {
             english = "Climate change describes long-term shifts in global temperatures and weather patterns, largely driven by anthropogenic greenhouse gas emissions since the industrial era.\n\nMechanisms & Impacts:\n1. Greenhouse Effect: Atmospheric accumulation of carbon dioxide (CO₂), methane (CH₄), and nitrous oxide traps infrared radiation re-emitted by Earth's surface.\n2. Planetary Impacts: Ocean acidification, retreating polar ice sheets, rising sea levels, and increased frequency of extreme meteorological events.\n3. Mitigation Pathways: Transition to renewable energy (solar, wind, nuclear), grid-scale energy storage, industrial electrification, and carbon capture technologies.",
             hinglish = "Climate change basically Earth ke global temperature aur weather patterns mein long-term changes ko kehte hain:\n\n1. Greenhouse Effect: Industrial emission se CO₂ aur methane atmosphere mein heat trap kar leti hain, bilkul ek greenhouse ki tarah.\n2. Real-World Impact: Polar glaciers melt ho rahe hain, sea levels badh rahe hain, aur unseasonal heatwaves aur floods frequent ho gayi hain.\n3. Solutions: Clean renewable solar/wind energy adopt karna, electric vehicles aur sustainable industrial technology implement karna.",
             hindi = "जलवायु परिवर्तन पृथ्वी के तापमान और मौसम प्रणालियों में दीर्घकालिक बदलाव है। ग्रीनहाउस गैसों (CO₂, मीथेन) के उत्सर्जन से पृथ्वी का तापमान बढ़ रहा है, जिसके समाधान के लिए सौर ऊर्जा और हरित प्रौद्योगिकी आवश्यक है।"
+        ),
+        "sky_blue_rayleigh_scattering" to TopicAnswer(
+            english = "The sky appears blue due to a physical phenomenon called Rayleigh Scattering:\n\n" +
+                    "1. Sunlight Composition: White light from the Sun is a continuous spectrum comprising all rainbow wavelengths. Red light possesses the longest visible wavelength (~700 nm), while blue (~450 nm) and violet (~400 nm) have much shorter wavelengths.\n\n" +
+                    "2. Atmospheric Scattering: Earth's atmosphere is rich in gas molecules—predominantly diatomic nitrogen (N₂, ~78%) and oxygen (O₂, ~21%). Because these molecules are far smaller than the wavelengths of visible light, they scatter photons via Rayleigh scattering. The scattering cross-section is inversely proportional to the fourth power of the wavelength (σ ∝ 1/λ⁴). Consequently, short blue wavelengths are scattered roughly 10 times more intensely in every direction than long red wavelengths.\n\n" +
+                    "3. Human Photoreceptor Perception: Although violet light has an even shorter wavelength and scatters slightly more than blue, the Sun emits considerably more blue photons than violet, and the human retina's cone photoreceptors (specifically S and M cones) are vastly more sensitive to blue wavelengths. Hence, our visual cortex perceives the daytime sky as vibrant blue.\n\n" +
+                    "Interesting Fact: Sunsets appear deep red and fiery orange because when the Sun dips toward the horizon, sunlight must traverse an atmospheric path up to 10 to 12 times longer before reaching your eyes. Nearly all the blue wavelengths are scattered away along that path, leaving only the unscattered red and orange wavelengths to reach your eyes directly.",
+            hinglish = "Aasman ka neela dikhna ek scientific process ki wajah se hota hai jise Rayleigh Scattering kehte hain:\n\n" +
+                    "1. Sunlight ka Spectrum: Suraj ki dhoop safed dikhti hai par wo rainbow ke sabhi rangon se milkar bani hai. Red light ki wavelength lambi hoti hai, jabki blue aur violet light ki wavelength kaafi chhoti hoti hai.\n\n" +
+                    "2. Atmosphere mein Scattering: Dharti ke atmosphere mein nitrogen (78%) aur oxygen (21%) ke gas molecules hote hain. Jab dhoop atmosphere mein enter karti hai, toh ye tiny molecules chhoti wavelength wali blue light ko har taraf scatter (phaila) dete hain (Rayleigh formula 1/λ⁴ ke mutabiq blue light red ke mukable lagbhag 10 guna zyada scatter hoti hai).\n\n" +
+                    "3. Human Eyes ka Response: Violet light blue se bhi zyada scatter hoti hai, par suraj mein blue roshni violet se zyada hoti hai aur hamari aankhon ke photoreceptors blue colour ke liye zyada sensitive hote hain — isliye aasmaan hume neela dikhta hai.\n\n" +
+                    "Interesting Fact: Shaam ko Sunset laal aur narangi isi wajah se dikhta hai! Horizon par suraj ki roshni ko hamari aankhon tak aane ke liye 10 guna zyada hawa se guzarna padta hai. Tab tak saari blue light raste mein scatter ho chuki hoti hai, aur sirf lambi red/orange waves hi hamari aankhon tak seedhi pahunchti hain.",
+            hindi = "आकाश का नीला दिखाई देना प्रकाशिकी के एक मूलभूत सिद्धांत 'रेले प्रकीर्णन' (Rayleigh Scattering) के कारण होता है:\n\n" +
+                    "१. सूर्य के प्रकाश का वर्णक्रम: सूर्य का श्वेत प्रकाश सभी दृश्य रंगों से मिलकर बना है। लाल प्रकाश की तरंगदैर्घ्य (Wavelength) सबसे लंबी होती है, जबकि नीले और बैंगनी प्रकाश की तरंगदैर्घ्य अत्यंत छोटी होती है।\n\n" +
+                    "२. वायुमंडलीय प्रकीर्णन: पृथ्वी के वायुमंडल में नाइट्रोजन (७८%) और ऑक्सीजन (२१%) के सूक्ष्म गैसीय अणु उपस्थित हैं। रेले के नियमानुसार प्रकीर्णन की तीव्रता तरंगदैर्घ्य के चतुर्थ घात के व्युत्क्रमानुपाती होती है (१/λ⁴)। इसके कारण सूक्ष्म अणु छोटी तरंगदैर्घ्य वाले नीले प्रकाश को लाल की तुलना में लगभग १० गुना अधिक सभी दिशाओं में बिखेर देते हैं।\n\n" +
+                    "३. मानवीय दृष्टि: यद्यपि बैंगनी प्रकाश का प्रकीर्णन सर्वाधिक होता है, परंतु सौर विकिरण में नीले प्रकाश का अनुपात अधिक होता है और मानव नेत्र नीले रंग के प्रति अधिक संवेदनशील होते हैं, जिसके कारण हमें आकाश नीला दिखाई देता है।\n\n" +
+                    "रोचक तथ्य: सूर्यास्त और सूर्योदय के समय क्षितिज पर स्थित सूर्य की किरणों को वायुमंडल में अत्यधिक लंबी दूरी तय करनी पड़ती है। इस यात्रा में संपूर्ण नीला प्रकाश मार्ग में ही बिखर जाता है और केवल लंबी तरंगदैर्घ्य वाला लाल-नारंगी प्रकाश ही हमारी आंखों तक पहुंच पाता है।"
+        ),
+        "sunset_mechanics" to TopicAnswer(
+            english = "Sunsets appear red, orange, and fiery gold due to Rayleigh scattering over an extended atmospheric path length:\n\n" +
+                    "1. Extended Air Mass: At solar noon, sunlight travels perpendicularly through a relatively thin atmospheric cross-section. At dawn and dusk, the Sun is positioned near the horizon, forcing sunlight to traverse up to 10 to 12 times greater atmospheric air mass before reaching an observer on the ground.\n\n" +
+                    "2. Complete Blue Scattering: Because Rayleigh scattering efficiency is inversely proportional to the fourth power of the wavelength (1/λ⁴), short wavelengths (violet, blue, and green) undergo repeated scattering in all directions and are effectively scattered out of the direct line of sight.\n\n" +
+                    "3. Survival of Long Wavelengths: Long wavelengths (red: ~700 nm, orange: ~620 nm) undergo minimal scattering and pass directly through the dense atmosphere to your retinas, illuminating the horizon in striking crimson and amber tones.",
+            hinglish = "Sunset aur Sunrise ke waqt aasmaan ka laal aur orange dikhna Rayleigh scattering aur atmospheric distance par depend karta hai:\n\n" +
+                    "1. Lambi Distance: Dopahar mein dhoop seedhe upar se aati hai toh kam hawa cross karni padti hai. Lekin shaam ko suraj horizon par hota hai, jisse sunlight ko lagbhag 10 guna zyada atmospheric distance travel karke hamari aankhon tak aana padta hai.\n\n" +
+                    "2. Blue Light ka Filter Hona: Chhoti wavelength wali blue aur violet light is lambe raaste mein chaaron taraf scatter hokar direct path se bahar nikal jati hai.\n\n" +
+                    "3. Red Waves ka Direct Pahunchna: Red aur orange light ki wavelength lambi hone ke karan ye bina scatter hue seedhe hamari aankhon tak pahunchti hai, isliye sunset pyara surkh laal dikhta hai.",
+            hindi = "सूर्यास्त के समय सूर्य और आकाश का लाल-नारंगी दिखना रेले प्रकीर्णन और वायुमंडलीय दूरी का परिणाम है:\n\n" +
+                    "१. वायुमंडलीय दूरी: दोपहर में सूर्य सिर के ऊपर होता है, अतः प्रकाश को वायुमंडल की कम दूरी तय करनी पड़ती है। सूर्यास्त के समय सूर्य क्षितिज पर होता है, जिससे प्रकाश को आंखों तक पहुंचने के लिए लगभग १० गुना अधिक वायुमंडल से होकर गुजरना पड़ता है।\n\n" +
+                    "२. नीले प्रकाश का निष्कासन: लंबी दूरी के कारण छोटी तरंगदैर्घ्य वाला नीला और बैंगनी प्रकाश मार्ग में ही चारों ओर बिखरकर दृष्टि रेखा से ओझल हो जाता है।\n\n" +
+                    "३. लाल प्रकाश का सीधा संचरण: लंबी तरंगदैर्घ्य वाला लाल और नारंगी प्रकाश न्यूनतम प्रकीर्णित होकर सीधे आंखों तक पहुंचता है, जिससे क्षितिज सिंदूरी और लाल दिखाई देता है।"
+        ),
+        "ram_vs_storage" to TopicAnswer(
+            english = "The distinction between RAM (Random Access Memory) and Storage (SSD / Flash / Hard Drive) is fundamental to computer architecture:\n\n" +
+                    "1. Volatility & Data Persistence:\n" +
+                    "   • RAM is Volatile Memory: It requires continuous electrical power to sustain its memory state. When the computer or phone is powered down or restarted, all data in RAM is instantly cleared.\n" +
+                    "   • Storage is Non-Volatile Memory: It retains operating system files, apps, photos, documents, and media permanently, regardless of whether power is on or off.\n\n" +
+                    "2. Throughput & Latency:\n" +
+                    "   • RAM Speed: Operates at extreme speeds (typically 25,000 to 80,000+ MB/s) with nanosecond-level latency (~10–20 ns), communicating directly with the CPU over high-speed memory buses.\n" +
+                    "   • Storage Speed: Modern NVMe SSDs or UFS mobile storage operate at 2,000 to 7,500 MB/s with microsecond-level latency (~10–50 µs)—fast for storage, but hundreds of times slower than RAM.\n\n" +
+                    "3. Architectural Role (Desk vs Filing Cabinet):\n" +
+                    "   • RAM (Working Desk): Holds the active operating system kernel, open browser tabs, and currently running apps so the processor can execute instructions with zero delay (typically 8 GB to 32 GB).\n" +
+                    "   • Storage (Filing Cabinet): Houses your complete library of installed software, databases, and saved files until you explicitly launch or open them (typically 256 GB to 2 TB+).",
+            hinglish = "RAM (Random Access Memory) aur Storage (SSD / ROM / Hard Drive) ke beech ka farq computing ka sabse fundamental concept hai:\n\n" +
+                    "1. Temporary vs Permanent (Volatility):\n" +
+                    "   • RAM Volatile hai: Ise chalte rehne ke liye current chahiye. Phone ya PC switch off hote hi RAM ka data turant erase ho jata hai. Ye sirf running apps aur active OS processes ko hold karta hai.\n" +
+                    "   • Storage Non-Volatile hai: Phone band hone par bhi aapke photos, videos, apps aur games hamesha safe aur save rehte hain.\n\n" +
+                    "2. Speed aur Latency:\n" +
+                    "   • RAM ultra-fast hoti hai: Iski speed 30,000 se 70,000+ MB/s hoti hai taaki processor bina kisi lag ke instant calculations execute kar sake.\n" +
+                    "   • Storage slow hoti hai: Fastest SSD ya UFS mobile storage bhi 2,000 se 5,000 MB/s ke aas-paas operate karti hai.\n\n" +
+                    "3. Working Desk Analogy:\n" +
+                    "   • RAM aapki Desk hai: Jis kitaab ya copy par aap abhi kaam kar rahe hain, wo desk par khuli rehti hai (typically 8 GB se 16 GB).\n" +
+                    "   • Storage aapki Almirah hai: Jahan saari kitabein aur files saalon tak surakshit band rehti hain (typically 128 GB se 1 TB+).",
+            hindi = "रैम (RAM) और स्टोरेज (SSD/हार्ड डिस्क) में मुख्य तकनीकी अंतर:\n\n" +
+                    "१. अस्थायी बनाम स्थायी प्रकृति:\n" +
+                    "   • रैम (Volatile Memory): विद्युत आपूर्ति बंद होते ही रैम का संपूर्ण डेटा स्वतः समाप्त हो जाता है। यह केवल सक्रिय रूप से चल रहे ऐप्स और प्रक्रियाओं को संभालती है।\n" +
+                    "   • स्टोरेज (Non-Volatile Memory): यह उपकरण बंद होने पर भी आपके ऑपरेटिंग सिस्टम, फोटो, वीडियो और ऐप्स को स्थायी रूप से सुरक्षित रखती है।\n\n" +
+                    "२. गति एवं लेटेंसी:\n" +
+                    "   • रैम अत्यंत तीव्र गति (२५,००० से ७०,०००+ MB/s, नैनोसेकंड लेटेंसी) से सीधे प्रोसेसर से संवाद करती है।\n" +
+                    "   • स्टोरेज अपेक्षाकृत धीमी (२,००० से ५,००० MB/s, माइक्रोसेकंड लेटेंसी) होती है।\n\n" +
+                    "३. कार्यप्रणाली (कार्य-मेज बनाम अलमारी):\n" +
+                    "   • रैम आपकी कार्य-मेज के समान है जहाँ वर्तमान में उपयोग की जाने वाली फाइलें खुली होती हैं (आमतौर पर ८ GB - ३२ GB)।\n" +
+                    "   • स्टोरेज अलमारी के समान है जहाँ सभी सामग्री स्थायी रूप से रखी जाती है (आमतौर पर १२८ GB - १ TB)।"
         )
     )
 
@@ -158,10 +221,12 @@ object OfflineKnowledgeBase {
             .replace("what is", "")
             .replace("evaluate", "")
             .replace("solve", "")
+            .replace("find", "")
             .replace("equals", "")
             .replace("equal", "")
             .trim()
             .removeSuffix("?")
+            .removeSuffix(".")
             .trim()
 
         val name = if (userName.isNotBlank()) userName else "sir"
@@ -174,7 +239,9 @@ object OfflineKnowledgeBase {
             if (p != null && total != null) {
                 val res = (p / 100.0) * total
                 val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale.US, "%.2f", res)
-                return "$p% of $total is exactly $formatted, $name."
+                val pStr = if (p % 1.0 == 0.0) p.toLong().toString() else p.toString()
+                val totalStr = if (total % 1.0 == 0.0) total.toLong().toString() else total.toString()
+                return "$pStr% of $totalStr is $formatted, $name."
             }
         }
 
@@ -305,6 +372,15 @@ object OfflineKnowledgeBase {
             lower.contains("world war 1") || lower.contains("world war i") || lower.contains("ww1") || lower.contains("wwi") || lower.contains("पहला विश्व युद्ध") -> "world_war_1"
             lower.contains("gravity") || lower.contains("गुरुत्वाकर्षण") -> "gravity_mechanics"
             lower.contains("climate change") || lower.contains("global warming") || lower.contains("जलवायु परिवर्तन") -> "climate_change"
+            (lower.contains("sky") && (lower.contains("blue") || lower.contains("color") || lower.contains("colour") || lower.contains("appear"))) ||
+            lower.contains("rayleigh") || lower.contains("scattering of light") ||
+            lower.contains("आसमान नीला") || lower.contains("आकाश नीला") -> "sky_blue_rayleigh_scattering"
+            ((lower.contains("sunset") || lower.contains("sunrise")) && (lower.contains("red") || lower.contains("orange") || lower.contains("color") || lower.contains("colour"))) ||
+            lower.contains("sunsets look red") || lower.contains("sunsets appear red") || lower.contains("sunset red") ||
+            lower.contains("सूर्यास्त लाल") -> "sunset_mechanics"
+            (lower.contains("ram") && (lower.contains("storage") || lower.contains("rom") || lower.contains("memory") || lower.contains("ssd") || lower.contains("hard drive") || lower.contains("hdd"))) ||
+            lower.contains("ram vs storage") || lower.contains("difference between ram and storage") ||
+            (lower.contains("रैम") && lower.contains("स्टोरेज")) -> "ram_vs_storage"
             else -> null
         }
 
@@ -336,46 +412,58 @@ object OfflineKnowledgeBase {
         if (isHindi) {
             return when (gear) {
                 ConversationGear.DEBATE -> {
-                    "'$subject' पर विचार करते हुए दो मुख्य दृष्टिकोण सामने आते हैं:\n\n" +
-                    "• समर्थन पक्ष: यह तर्क देता है कि यह सिद्धांत या दृष्टिकोण व्यावहारिक दक्षता, नवाचार और स्पष्ट परिणाम प्रदान करता है।\n" +
-                    "• आलोचक पक्ष: इसके विपरीत, यह संभावित सीमाओं, अप्रत्याशित जोखिमों और कार्यान्वयन की जटिलताओं को रेखांकित करता है।\n\n" +
-                    "किसी ठोस निष्कर्ष पर पहुंचने के लिए दोनों पहलुओं के साक्ष्यों का निष्पक्ष मूल्यांकन आवश्यक है।"
+                    "'$subject' पर तार्किक विश्लेषण करते हुए मुख्य दृष्टिकोण:\n\n" +
+                    "• समर्थन पक्ष: संरचनात्मक दक्षता, व्यावहारिक परिणाम और प्रणालीगत उपयोगिता पर बल देता है।\n" +
+                    "• समीक्षक पक्ष: संभावित सीमाओं, अप्रत्याशित बाधाओं और दीर्घकालिक प्रभावों को रेखांकित करता है।\n\n" +
+                    "किसी ठोस निष्कर्ष पर पहुंचने के लिए दोनों पक्षों के ठोस साक्ष्यों का निष्पक्ष मूल्यांकन आवश्यक है।"
                 }
                 else -> {
-                    "'$subject' के मुख्य पहलुओं का स्पष्ट विश्लेषण:\n\n" +
-                    "१. मूल सिद्धांत: यह अपने क्षेत्र का एक महत्वपूर्ण विषय है, जो तार्किक नियमों और वास्तविक दुनिया के अनुप्रयोगों से गहराई से जुड़ा हुआ है।\n" +
-                    "२. प्रभाव एवं उपयोगिता: व्यावहारिक रूप से इसका उपयोग प्रक्रियाओं को सुव्यवस्थित करने, समस्याओं के समाधान और समझ को गहरा करने में होता है।\n\n" +
-                    "यदि आप इसके किसी विशिष्ट ऐतिहासिक, वैज्ञानिक या तकनीकी पहलू को विस्तार से जानना चाहते हैं, तो अवश्य बताएं।"
+                    "'$subject' के संबंध में सत्यापित डेटा स्थानीय ऑफ़लाइन मेमोरी में उपलब्ध नहीं है, तथा लाइव क्लाउड एआई (Gemini) वर्तमान में विच्छेदित है।\n\n" +
+                    "ऑफ़लाइन स्थिति में मैं निम्न क्षेत्रों में सहायता कर सकता हूँ:\n" +
+                    "• भौतिकी व खगोल (आकाश का रंग, रेले प्रकीर्णन, सापेक्षता, क्वांटम कंप्यूटिंग, ब्लैक होल)\n" +
+                    "• जीव विज्ञान (mRNA वैक्सीन, प्रकाश संश्लेषण, मानव शरीर विज्ञान)\n" +
+                    "• कंप्यूटर विज्ञान (रैम बनाम स्टोरेज, एल्गोरिदम, सिस्टम आर्किटेक्चर)\n" +
+                    "• इतिहास (प्रथम व द्वितीय विश्व युद्ध, सिंधु घाटी, मौर्य साम्राज्य)\n" +
+                    "• सटीक गणितीय गणनाएं और दैनिक रिमाइंडर।\n\n" +
+                    "विस्तृत लाइव जानकारी के लिए कृपया नेटवर्क सक्रिय करें, अथवा उपरोक्त किसी भी विषय पर प्रश्न पूछें।"
                 }
             }
         } else if (isHinglish) {
             return when (gear) {
                 ConversationGear.DEBATE -> {
-                    "'$subject' par do interesting dimensions bante hain:\n\n" +
-                    "• Ek side iske structural advantages, strategic value aur efficiency ko highlight karti hai.\n" +
-                    "• Doosri side iski practical limitations, trade-offs aur unforeseen variables par sawal uthati hai.\n\n" +
-                    "Tum is balance ko kis angle se dekhte ho?"
+                    "'$subject' par objective debate ke do key perspectives bante hain:\n\n" +
+                    "• Supporting View: Iski practical efficiency, innovative value aur measurable outcomes ko highlight karta hai.\n" +
+                    "• Critical View: Unmodelled variables, boundary conditions aur execution risks par sawal uthata hai.\n\n" +
+                    "Ek solid conclusion ke liye dono sides ke empirical evidence ko weigh karna zaroori hai."
                 }
                 else -> {
-                    "'$subject' ko seedhe aur articulate tarike se dekhein toh:\n\n" +
-                    "1. Core Idea: Ye ek significant concept hai jo structured logic aur real-world applications ke around revolve karta hai.\n" +
-                    "2. Practical Significance: Iska primary role complexity ko break down karna aur real-world systems mein effective solutions deliver karna hai.\n\n" +
-                    "Agar iske specific background ya implementation details mein jaana ho, toh batao!"
+                    "'$subject' ke baare mein verified offline data filhaal mere local database mein available nahi hai, aur live cloud intelligence (Gemini) disconnected hai.\n\n" +
+                    "Offline mode mein main in topics par detail mein help kar sakta hoon:\n" +
+                    "• Science & Physics (Aasman ka neela rang, Rayleigh scattering, relativity, quantum computing, black holes)\n" +
+                    "• Biology & Health (mRNA vaccines, photosynthesis, human circulatory system)\n" +
+                    "• Computers & Tech (RAM vs storage, algorithms, system architecture)\n" +
+                    "• World & Indian History (World War 1 & 2, Indus Valley, Maurya samrajya)\n" +
+                    "• Exact math calculations aur device reminders schedule karna.\n\n" +
+                    "Live research ke liye network connect karein, ya upar diye gaye kisi bhi topic par discuss kar sakte hain."
                 }
             }
         } else {
             return when (gear) {
                 ConversationGear.DEBATE -> {
-                    "An objective analysis of '$subject' highlights two distinct viewpoints:\n\n" +
-                    "• The Proponent Perspective: Argues for its systemic effectiveness, empirical utility, and distinct advantages in structured environments.\n" +
-                    "• The Skeptical View: Focuses on boundary conditions, unmodelled variables, and secondary trade-offs.\n\n" +
-                    "A nuanced conclusion requires weighing both sides against empirical evidence."
+                    "An objective analysis of '$subject' highlights two distinct analytical frameworks:\n\n" +
+                    "• Proponent View: Focuses on systemic efficiency, empirical utility, and distinct advantages in operational environments.\n" +
+                    "• Counterpoint View: Emphasizes edge cases, structural constraints, and secondary trade-offs.\n\n" +
+                    "A rigorous conclusion requires weighing both perspectives against observable data."
                 }
                 else -> {
-                    "Here is a direct breakdown of '$subject':\n\n" +
-                    "1. Core Concept: At a fundamental level, '$subject' represents a structured topic governed by observable principles and systematic relationships.\n" +
-                    "2. Practical Relevance: In real-world applications, it plays an important role in problem-solving, structural optimization, and informed decision-making.\n\n" +
-                    "I can delve into deeper technical, historical, or mathematical specifics whenever you're ready."
+                    "I do not currently have verified offline documentation on '$subject' in my local database, and live cloud intelligence (Gemini) is disconnected.\n\n" +
+                    "Locally offline, I can provide full technical explanations across:\n" +
+                    "• Science & Physics (Why the sky is blue, Rayleigh scattering, relativity, quantum computing, black holes)\n" +
+                    "• Biology & Medicine (mRNA vaccines, photosynthesis, human anatomy and physiology)\n" +
+                    "• Computing & Architecture (RAM vs storage, algorithm complexity, operating systems)\n" +
+                    "• World & Civilisation History (World War 1 & 2, Indus Valley, Maurya and Roman empires)\n" +
+                    "• Real-time arithmetic calculations, timers, and scheduled reminders.\n\n" +
+                    "Please restore network connectivity for live generation, or feel free to explore any of the core topics above."
                 }
             }
         }
@@ -384,10 +472,17 @@ object OfflineKnowledgeBase {
     private fun cleanUserSubject(message: String): String {
         var s = message.trim()
         val prefixes = listOf(
-            "what do you know about", "what do you think about", "tell me about", "tell me regarding",
-            "explain simply", "explain how", "explain what", "explain why", "explain",
-            "how do", "how does", "how to", "what is", "what are", "why is", "why does",
-            "can you explain", "samjhao", "kya hai", "kaise kaam karta hai",
+            "what is the difference between", "what is the difference of", "difference between",
+            "what do you know about", "what do you think about", "what do you think of",
+            "tell me regarding", "tell me about", "tell me why", "tell me how",
+            "can you explain why", "can you explain how", "can you explain what", "can you explain",
+            "could you explain why", "could you explain how", "could you explain",
+            "explain why", "explain how", "explain what", "explain who", "explain",
+            "how do", "how does", "how to", "how is",
+            "why do", "why does", "why is", "why are",
+            "what do", "what does", "what is", "what are", "what was", "what were",
+            "who developed", "who created", "who discovered", "who invented", "who is", "who was",
+            "samjhao", "kya hai", "kaise kaam karta hai", "kise kehte hain",
             "batao", "kya hota hai", "aap kya jaante ho", "tum kya jaante ho"
         )
         for (p in prefixes) {
@@ -395,7 +490,28 @@ object OfflineKnowledgeBase {
                 s = s.substring(p.length).trim()
             }
         }
-        s = s.removeSuffix("?").removeSuffix(".").trim()
-        return if (s.isNotBlank() && s.length <= 60) s else "this concept"
+
+        val suffixPhrases = listOf(
+            ", in simple language, with one interesting fact",
+            ", with one interesting fact",
+            "in simple language, with one interesting fact",
+            "in simple language", "in simple words", "in simple terms",
+            "simply", "in detail", "with one interesting fact", "with an interesting fact",
+            "with interesting facts", "with facts", "with examples",
+            "please", "saral bhasha mein", "aasan shabdon mein", "detail mein",
+            "aasan bhasha mein", "bataiye", "batao"
+        )
+        for (sfx in suffixPhrases) {
+            if (s.endsWith(sfx, ignoreCase = true)) {
+                s = s.substring(0, s.length - sfx.length).trim()
+            }
+        }
+
+        s = s.removeSuffix("?").removeSuffix(".").removeSuffix("!").trim()
+        if (s.startsWith("the ", ignoreCase = true)) {
+            s = s.substring(4).trim()
+        }
+
+        return if (s.isNotBlank()) s.take(70).trim() else "this inquiry"
     }
 }

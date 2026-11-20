@@ -1,23 +1,29 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.core.app.ActivityCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,17 +46,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ConversationMessage
+import com.example.data.model.ScheduledReminder
+import com.example.domain.contacts.ContactLookupService
+import com.example.domain.speech.SpeechRecognitionState
 import com.example.domain.wake.WakePhraseManager
 import com.example.domain.wake.WakeServiceStatus
 import com.example.ui.components.OrbState
 import com.example.ui.components.StateIndicatorBadge
 import com.example.ui.components.YuzinOrb
 import com.example.ui.theme.*
+import com.example.ui.viewmodel.DueCallReminderPrompt
+import com.example.ui.viewmodel.PendingContactResolution
 import com.example.ui.viewmodel.YuzinViewModel
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -63,30 +81,63 @@ fun ChatScreen(
     onNavigateToActions: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val listState = rememberLazyListState()
     val colors = LocalYuzinColors.current
 
     val profile by viewModel.userProfile.collectAsState()
     val messages by viewModel.messages.collectAsState()
     val orbState by viewModel.orbState.collectAsState()
+    val speechState by viewModel.speechState.collectAsState()
+    val liveTranscript by viewModel.liveTranscript.collectAsState()
     val audioLevel by viewModel.audioLevel.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
-    val isSpeaking by viewModel.ttsService.isSpeaking.collectAsState()
+    val micPermissionDeniedPermanently by viewModel.micPermissionDeniedPermanently.collectAsState()
+    val isSpeaking by viewModel.isSpeaking.collectAsState()
     val statusNotice by viewModel.ttsService.statusNotice.collectAsState()
+    val audioOutputRoute by viewModel.ttsService.audioOutputRoute.collectAsState()
     val wakeStatus by WakePhraseManager.status.collectAsState()
+    val pendingContactResolution by viewModel.pendingContactResolution.collectAsState()
+    val dueCallReminderPrompt by viewModel.dueCallReminderPrompt.collectAsState()
+    val pendingFollowUpSuggestion by viewModel.pendingFollowUpSuggestion.collectAsState()
+    val authState by viewModel.authState.collectAsState()
+    val syncSummary by viewModel.syncSummary.collectAsState()
+    val syncConflicts by viewModel.syncConflicts.collectAsState()
+    val isNetworkOnline by viewModel.isNetworkOnline.collectAsState()
+    val isThinking by viewModel.isThinking.collectAsState()
+    val latestDiagnostic by viewModel.latestDiagnostic.collectAsState()
 
+    val coroutineScope = rememberCoroutineScope()
     val inputText by viewModel.composerText.collectAsState()
     val isImeVisible = WindowInsets.isImeVisible
+    var hasRequestedMicPermission by rememberSaveable { mutableStateOf(false) }
+    var reminderToEditInChat by remember { mutableStateOf<ScheduledReminder?>(null) }
+    var showChatConflictsDialog by remember { mutableStateOf(false) }
+
+    val isAutoSpeakEnabled = profile.spokenResponseEnabled &&
+        (profile.autoSpeakResponse || profile.voiceConversationEnabled)
+    val hasAssistantMessages = remember(messages) {
+        messages.any { it.sender == "yuzin" && it.text.isNotBlank() }
+    }
+
+    // Contacts permission launcher (requested only when setting or verifying call reminders)
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        viewModel.onContactsPermissionResult(isGranted)
+    }
 
     // Audio permission launcher
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
-        if (isGranted) {
-            viewModel.startVoiceInput()
-        } else {
-            Toast.makeText(context, "Microphone permission is required for voice chat", Toast.LENGTH_SHORT).show()
-        }
+        val showRationale = activity?.let {
+            ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.RECORD_AUDIO)
+        } ?: true
+        viewModel.onMicrophonePermissionResult(
+            granted = isGranted,
+            shouldShowRationale = if (hasRequestedMicPermission) showRationale else true
+        )
     }
 
     val handleMicAction: () -> Unit = {
@@ -96,16 +147,34 @@ fun ChatScreen(
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
         if (isGranted) {
+            viewModel.clearMicPermissionError()
             viewModel.toggleVoiceInput()
         } else {
+            hasRequestedMicPermission = true
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    // Auto scroll to bottom when messages update or keyboard opens
-    LaunchedEffect(messages.size, orbState, isImeVisible) {
+    // Smart auto-scroll: follow new messages/thinking if near bottom, user just sent a message, or IME opened
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
+
+    LaunchedEffect(messages.size, isThinking, isImeVisible) {
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+            val lastIsUser = messages.lastOrNull()?.sender == "user"
+            if (isNearBottom || lastIsUser || isImeVisible) {
+                val targetIndex = (messages.size + if (isThinking) 1 else 0).coerceAtLeast(0)
+                listState.animateScrollToItem(targetIndex)
+            }
         }
     }
 
@@ -118,76 +187,27 @@ fun ChatScreen(
                     .background(colors.surface)
                     .windowInsetsPadding(WindowInsets.statusBars)
             ) {
-                // Main Header Row
+                // Main Header Row: Title + 48dp Action Buttons
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = profile.aiNickname.ifBlank { "Yuzin" },
-                                color = colors.textPrimary,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.testTag("app_title_text")
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            val isWakeActive = profile.wakeWordEnabled || wakeStatus == com.example.domain.wake.WakeServiceStatus.LISTENING
-                            // Status Pill
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isWakeActive) colors.primary.copy(alpha = 0.15f) else colors.surfaceVariant,
-                                border = androidx.compose.foundation.BorderStroke(
-                                    0.5.dp,
-                                    if (isWakeActive) colors.primary.copy(alpha = 0.4f) else colors.outline
-                                ),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        if (!isWakeActive) {
-                                            val hasAudio = androidx.core.content.ContextCompat.checkSelfPermission(
-                                                context,
-                                                Manifest.permission.RECORD_AUDIO
-                                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                            if (hasAudio) {
-                                                viewModel.setWakeWordEnabled(true)
-                                                Toast.makeText(context, "Wake phrase active: Say 'Hey ${profile.aiNickname.ifBlank { "Yuzin" }}'", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                onNavigateToVoice()
-                                            }
-                                        } else {
-                                            onNavigateToVoice()
-                                        }
-                                    }
-                                    .testTag("wake_status_pill")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isWakeActive) colors.primary else colors.textMuted)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = if (isWakeActive) "Wake: Active" else "Wake: Off",
-                                        color = if (isWakeActive) colors.primary else colors.textMuted,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    Text(
+                        text = profile.aiNickname.ifBlank { "Yuzin" },
+                        color = colors.textPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("app_title_text")
+                    )
 
-                    // Action Icons
+                    // Action Icons (minimum 48dp accessible hit targets)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = {
@@ -199,7 +219,7 @@ fun ChatScreen(
                                 viewModel.setThemeMode(nextTheme)
                                 Toast.makeText(context, "Theme: $nextTheme", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.size(36.dp).testTag("theme_toggle_btn")
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("theme_toggle_btn")
                         ) {
                             Icon(
                                 imageVector = if (colors.isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
@@ -210,22 +230,152 @@ fun ChatScreen(
                         }
                         IconButton(
                             onClick = { viewModel.startNewChat() },
-                            modifier = Modifier.size(36.dp).testTag("new_chat_button")
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("new_chat_button")
                         ) {
                             Icon(Icons.Default.AddComment, contentDescription = "New Chat", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
                         }
                         IconButton(
                             onClick = onNavigateToHistory,
-                            modifier = Modifier.size(36.dp).testTag("history_button")
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("history_button")
                         ) {
                             Icon(Icons.Default.History, contentDescription = "History", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
                         }
                         IconButton(
                             onClick = onNavigateToPrivacy,
-                            modifier = Modifier.size(36.dp).testTag("settings_button")
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("settings_button")
                         ) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
                         }
+                    }
+                }
+
+                // Compact Status Strip Row: Wake, Voice Mode, Account/Sync
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isWakeActive = wakeStatus == com.example.domain.wake.WakeServiceStatus.LISTENING ||
+                        wakeStatus == com.example.domain.wake.WakeServiceStatus.ACTIVATED ||
+                        (profile.wakeWordEnabled && profile.backgroundListeningEnabled)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isWakeActive) colors.primary.copy(alpha = 0.15f) else colors.surfaceVariant,
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.5.dp,
+                            if (isWakeActive) colors.primary.copy(alpha = 0.4f) else colors.outline
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onNavigateToVoice() }
+                            .testTag("wake_status_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isWakeActive) colors.primary else colors.textMuted)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isWakeActive) "Mic: Active" else "Wake: Off",
+                                color = if (isWakeActive) colors.primary else colors.textMuted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    val isVoiceMode = profile.voiceConversationEnabled
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isVoiceMode) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant,
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.5.dp,
+                            if (isVoiceMode) colors.primary.copy(alpha = 0.45f) else colors.outline
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                val next = !isVoiceMode
+                                viewModel.setVoiceConversationEnabled(next)
+                                Toast.makeText(
+                                    context,
+                                    if (next) "Voice Conversation ON" else "Text Chat Mode (Silent)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .testTag("voice_mode_toggle_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isVoiceMode) Icons.Default.RecordVoiceOver else Icons.AutoMirrored.Filled.VolumeMute,
+                                contentDescription = "Toggle Voice Conversation Mode",
+                                tint = if (isVoiceMode) colors.primary else colors.textMuted,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isVoiceMode) "Voice: ON" else "Voice: OFF",
+                                color = if (isVoiceMode) colors.primary else colors.textMuted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    val syncPillLabel = when {
+                        authState !is com.example.data.model.AuthState.SignedIn -> "Guest"
+                        syncConflicts.isNotEmpty() -> "Conflict"
+                        !isNetworkOnline || syncSummary.state == com.example.data.model.CloudSyncState.OFFLINE -> "Offline"
+                        syncSummary.state == com.example.data.model.CloudSyncState.SYNCING -> "Syncing"
+                        syncSummary.state == com.example.data.model.CloudSyncState.SYNC_ERROR -> "Sync Err"
+                        else -> "Synced"
+                    }
+                    val syncPillColor = when {
+                        syncConflicts.isNotEmpty() -> YuzinWarning
+                        authState !is com.example.data.model.AuthState.SignedIn -> colors.textMuted
+                        !isNetworkOnline || syncSummary.state == com.example.data.model.CloudSyncState.OFFLINE -> YuzinWarning
+                        syncSummary.state == com.example.data.model.CloudSyncState.SYNC_ERROR -> StateError
+                        else -> YuzinSuccess
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = syncPillColor.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.5.dp,
+                            syncPillColor.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                if (syncConflicts.isNotEmpty()) {
+                                    showChatConflictsDialog = true
+                                } else {
+                                    onNavigateToPrivacy()
+                                }
+                            }
+                            .testTag("chat_sync_status_pill")
+                    ) {
+                        Text(
+                            text = syncPillLabel,
+                            color = syncPillColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
                     }
                 }
 
@@ -252,15 +402,27 @@ fun ChatScreen(
                     }
                 },
                 orbState = orbState,
+                speechState = speechState,
+                liveTranscript = liveTranscript,
                 isSpeaking = isSpeaking,
+                isThinking = isThinking,
+                audioOutputRoute = audioOutputRoute,
                 onMicClick = handleMicAction,
+                onCancelVoiceClick = { viewModel.cancelVoiceInput() },
                 onInterruptClick = { viewModel.interruptSpeaking() },
-                spokenResponseEnabled = profile.spokenResponseEnabled,
+                onStopGenerationClick = { viewModel.stopAiGeneration() },
+                isAutoSpeakEnabled = isAutoSpeakEnabled,
                 onToggleVoiceOutput = {
-                    viewModel.toggleSpokenResponse(!profile.spokenResponseEnabled)
-                    val state = if (!profile.spokenResponseEnabled) "Voice responses ON" else "Text-only mode"
-                    Toast.makeText(context, state, Toast.LENGTH_SHORT).show()
-                }
+                    val next = !isAutoSpeakEnabled
+                    viewModel.toggleAutoSpeakResponse(next)
+                    Toast.makeText(
+                        context,
+                        if (next) "Spoken responses ON" else "Silent text mode",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                hasAssistantMessages = hasAssistantMessages,
+                onReplayLastClick = { viewModel.replayLastResponse() }
             )
         }
     ) { innerPadding ->
@@ -282,11 +444,53 @@ fun ChatScreen(
                         Icon(Icons.Default.Warning, contentDescription = null, tint = StateError, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(text = errorMessage ?: "", color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        if (micPermissionDeniedPermanently) {
+                            TextButton(
+                                onClick = {
+                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                    }
+                                    context.startActivity(intent)
+                                },
+                                modifier = Modifier.testTag("open_mic_settings_btn")
+                            ) {
+                                Text("Settings", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                            }
+                        }
                         IconButton(
                             onClick = { viewModel.clearError() },
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = colors.textMuted, modifier = Modifier.size(12.dp))
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss error", tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            if (syncConflicts.isNotEmpty()) {
+                Surface(
+                    color = YuzinWarning.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_sync_conflict_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.WarningAmber, contentDescription = null, tint = YuzinWarning, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${syncConflicts.size} cloud sync conflict(s) need your choice",
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { showChatConflictsDialog = true },
+                            modifier = Modifier.testTag("chat_resolve_conflicts_btn")
+                        ) {
+                            Text("Review", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.primary)
                         }
                     }
                 }
@@ -306,20 +510,24 @@ fun ChatScreen(
                         Text(text = statusNotice ?: "", color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                         IconButton(
                             onClick = { viewModel.ttsService.clearStatusNotice() },
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = colors.textMuted, modifier = Modifier.size(12.dp))
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss notice", tint = colors.textMuted, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
             }
 
-            // Minimal Orb Hero Bar & Status Indicator (Responsive when keyboard is active)
-            val orbSize = if (isImeVisible) 52.dp else 105.dp
+            // Minimal Orb Hero Bar & Status Indicator (Responsive when keyboard or transcript is active)
+            val orbSize = when {
+                isImeVisible -> 48.dp
+                messages.isNotEmpty() -> 64.dp
+                else -> 105.dp
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = if (isImeVisible) 4.dp else 10.dp),
+                    .padding(vertical = if (isImeVisible || messages.isNotEmpty()) 4.dp else 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -338,9 +546,54 @@ fun ChatScreen(
 
                     if (!isImeVisible) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        StateIndicatorBadge(state = orbState, errorMessage = errorMessage)
+                        StateIndicatorBadge(
+                            state = orbState,
+                            errorMessage = errorMessage,
+                            speechState = speechState
+                        )
                     }
                 }
+            }
+
+            // Section 11: Due Contact-Linked Call Confirmation Card
+            dueCallReminderPrompt?.let { duePrompt ->
+                DueCallReminderCard(
+                    prompt = duePrompt,
+                    onCallNow = { viewModel.confirmDueCallNow() },
+                    onLater = { viewModel.snoozeDueCallPrompt() },
+                    onDismiss = { viewModel.dismissDueCallPrompt() },
+                    onEditReminder = { reminderToEditInChat = duePrompt.reminder },
+                    onGrantContacts = { contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS) }
+                )
+            }
+
+            // Section 11: Interactive Contact Permission / Disambiguation / Fallback Card
+            pendingContactResolution?.let { pending ->
+                PendingContactResolutionCard(
+                    pending = pending,
+                    onRequestPermission = {
+                        if (ContactLookupService.hasContactsPermission(context)) {
+                            viewModel.onContactsPermissionResult(true)
+                        } else {
+                            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        }
+                    },
+                    onSelectCandidate = { viewModel.selectContactCandidate(it) },
+                    onSelectPhoneOption = { candidate, option -> viewModel.selectContactPhoneNumber(candidate, option) },
+                    onSubmitManualNumber = { viewModel.submitManualContactNumber(it) },
+                    onSaveNormalReminder = { viewModel.saveReminderWithoutContact() },
+                    onCancel = { viewModel.cancelPendingContactResolution() }
+                )
+            }
+
+            // Phase 12: User Confirmation Card for Inferred Contextual Follow-Up
+            pendingFollowUpSuggestion?.let { suggestion ->
+                PendingFollowUpSuggestionCard(
+                    candidate = suggestion,
+                    onConfirmFollowUp = { viewModel.confirmPendingFollowUpSuggestion() },
+                    onMakeReminder = { viewModel.convertPendingFollowUpToReminder() },
+                    onDismiss = { viewModel.dismissPendingFollowUpSuggestion() }
+                )
             }
 
             // Quick Prompt Chips
@@ -351,7 +604,7 @@ fun ChatScreen(
             )
 
             // Conversation transcript
-            if (messages.isEmpty()) {
+            if (messages.isEmpty() && !isThinking) {
                 EmptyConversationState(
                     yuzinName = profile.aiNickname.ifBlank { "Yuzin" },
                     userName = profile.userName.ifBlank { "Friend" },
@@ -359,26 +612,469 @@ fun ChatScreen(
                     onStartPrompt = { viewModel.sendMessage(it) }
                 )
             } else {
-                LazyColumn(
-                    state = listState,
+                val lastAssistantId = remember(messages) {
+                    messages.lastOrNull { it.sender == "yuzin" }?.id
+                }
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp)
                 ) {
-                    items(messages, key = { it.id }) { message ->
-                        MessageBubble(
-                            message = message,
-                            onReplay = { viewModel.replaySpeech(message.text) },
-                            onCopy = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Yuzin Message", message.text))
-                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp)
+                            .testTag("chat_transcript_list"),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp)
+                    ) {
+                        items(messages, key = { it.id }) { message ->
+                            val isLatestAssistant = message.id == lastAssistantId
+                            val fallbackReason = if (!message.isLiveGemini && isLatestAssistant) {
+                                latestDiagnostic?.takeIf { !it.isLiveGemini }?.summary
+                            } else null
+                            MessageBubble(
+                                message = message,
+                                isLatestAssistantMessage = isLatestAssistant,
+                                diagnosticHint = fallbackReason,
+                                onRetry = if (isLatestAssistant && !message.isLiveGemini && !isThinking) {
+                                    { viewModel.retryLastPrompt() }
+                                } else null,
+                                onReplay = { viewModel.replaySpeech(message.text) },
+                                onCopy = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Yuzin Message", message.text))
+                                    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                        if (isThinking) {
+                            item(key = "thinking_placeholder") {
+                                ThinkingBubble(
+                                    yuzinName = profile.aiNickname.ifBlank { "Yuzin" },
+                                    onStop = { viewModel.stopAiGeneration() }
+                                )
                             }
-                        )
+                        }
+                        item(key = "transcript_bottom_anchor") {
+                            Spacer(modifier = Modifier.height(2.dp))
+                        }
                     }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isNearBottom && messages.isNotEmpty(),
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 12.dp)
+                    ) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    val targetIndex = (messages.size + if (isThinking) 1 else 0).coerceAtLeast(0)
+                                    listState.animateScrollToItem(targetIndex)
+                                }
+                            },
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.primary,
+                            modifier = Modifier.testTag("jump_to_latest_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowDownward,
+                                contentDescription = "Jump to latest message"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showChatConflictsDialog) {
+        SyncConflictsDialog(
+            conflicts = syncConflicts,
+            onResolveConflict = { conflict, choice ->
+                viewModel.resolveSyncConflict(conflict, choice)
+            },
+            onDismiss = { showChatConflictsDialog = false }
+        )
+    }
+
+    reminderToEditInChat?.let { existing ->
+        ReminderEditorDialog(
+            existing = existing,
+            onDismiss = { reminderToEditInChat = null },
+            onConfirm = { title, dueMillis, rule, contactUri, contactName, contactPhone ->
+                viewModel.updateReminder(
+                    existing.copy(
+                        title = title,
+                        dueTimeEpochMillis = dueMillis,
+                        recurrenceRule = rule,
+                        isSnoozed = false,
+                        snoozeUntilEpochMillis = null,
+                        status = "SCHEDULED",
+                        contactLookupUri = contactUri,
+                        contactDisplayName = contactName,
+                        contactPhoneNumber = contactPhone
+                    )
+                )
+                viewModel.clearDueCallPromptOnly()
+                reminderToEditInChat = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun DueCallReminderCard(
+    prompt: DueCallReminderPrompt,
+    onCallNow: () -> Unit,
+    onLater: () -> Unit,
+    onDismiss: () -> Unit,
+    onEditReminder: () -> Unit,
+    onGrantContacts: () -> Unit
+) {
+    val colors = LocalYuzinColors.current
+    Surface(
+        color = colors.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.primary),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag("due_call_prompt_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Call, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Time to call ${prompt.displayName}.",
+                    color = colors.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (prompt.isContactAvailable && !prompt.phoneNumber.isNullOrBlank()) {
+                    "Would you like me to call ${prompt.displayName} on ${prompt.phoneNumber}?"
+                } else {
+                    prompt.unavailableReason ?: "Saved contact or number is no longer available."
+                },
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (prompt.isContactAvailable) {
+                    Button(
+                        onClick = onCallNow,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                        modifier = Modifier.weight(1f).testTag("due_call_now_btn")
+                    ) {
+                        Text("Call Now", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Button(
+                        onClick = onEditReminder,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                        modifier = Modifier.weight(1f).testTag("due_call_edit_btn")
+                    ) {
+                        Text("Edit Reminder", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (prompt.unavailableReason?.contains("permission", ignoreCase = true) == true) {
+                        OutlinedButton(onClick = onGrantContacts) {
+                            Text("Allow", fontSize = 11.sp)
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = onLater,
+                    modifier = Modifier.testTag("due_call_later_btn")
+                ) {
+                    Text("Later", fontSize = 12.sp, color = colors.textPrimary)
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("due_call_dismiss_btn")
+                ) {
+                    Text("Dismiss", fontSize = 12.sp, color = colors.textMuted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingContactResolutionCard(
+    pending: PendingContactResolution,
+    onRequestPermission: () -> Unit,
+    onSelectCandidate: (com.example.domain.contacts.ContactCandidate) -> Unit,
+    onSelectPhoneOption: (com.example.domain.contacts.ContactCandidate, com.example.domain.contacts.ContactPhoneOption) -> Unit,
+    onSubmitManualNumber: (String) -> Unit,
+    onSaveNormalReminder: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val colors = LocalYuzinColors.current
+    var manualPhone by remember(pending) { mutableStateOf("") }
+
+    Surface(
+        color = colors.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.secondary),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag("pending_contact_resolution_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (pending) {
+                is PendingContactResolution.AwaitingPermission -> {
+                    Text(
+                        text = "Contacts Access Needed",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Allow READ_CONTACTS so Yuzin can match \"${pending.queryName}\" locally on your device.",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onRequestPermission,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                            modifier = Modifier.testTag("allow_contacts_permission_btn")
+                        ) {
+                            Text("Allow Contacts", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onSaveNormalReminder,
+                            modifier = Modifier.testTag("save_without_contact_btn")
+                        ) {
+                            Text("Normal Reminder", fontSize = 12.sp)
+                        }
+                        TextButton(onClick = onCancel) {
+                            Text("Cancel", fontSize = 12.sp, color = colors.textMuted)
+                        }
+                    }
+                }
+                is PendingContactResolution.DisambiguateContact -> {
+                    Text(
+                        text = "Select contact for \"${pending.queryName}\":",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    pending.candidates.take(5).forEach { candidate ->
+                        val preview = candidate.phoneNumbers.firstOrNull()?.phoneNumber ?: "No number"
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectCandidate(candidate) }
+                                .testTag("contact_candidate_${candidate.contactId}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${candidate.displayName} • $preview",
+                                    color = colors.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onSaveNormalReminder, modifier = Modifier.testTag("save_without_contact_btn")) {
+                            Text("Normal Reminder", fontSize = 11.sp)
+                        }
+                        TextButton(onClick = onCancel) {
+                            Text("Cancel", fontSize = 11.sp, color = colors.textMuted)
+                        }
+                    }
+                }
+                is PendingContactResolution.DisambiguateNumber -> {
+                    Text(
+                        text = "Choose phone number for ${pending.candidate.displayName}:",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    pending.candidate.phoneNumbers.take(5).forEachIndexed { idx, opt ->
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectPhoneOption(pending.candidate, opt) }
+                                .testTag("contact_phone_option_$idx")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Call, contentDescription = null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${opt.label}: ${opt.phoneNumber}",
+                                    color = colors.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                    TextButton(onClick = onCancel) {
+                        Text("Cancel", fontSize = 11.sp, color = colors.textMuted)
+                    }
+                }
+                is PendingContactResolution.NoMatchChoice -> {
+                    Text(
+                        text = if (pending.permissionDenied) {
+                            "Contacts permission denied for \"${pending.queryName}\""
+                        } else {
+                            "No contact found for \"${pending.queryName}\""
+                        },
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    OutlinedTextField(
+                        value = manualPhone,
+                        onValueChange = { manualPhone = it },
+                        label = { Text("Enter phone number (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("manual_contact_phone_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onSubmitManualNumber(manualPhone) },
+                            enabled = ContactLookupService.isValidManualPhoneNumber(manualPhone),
+                            modifier = Modifier.testTag("submit_manual_number_btn")
+                        ) {
+                            Text("Save Number", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onSaveNormalReminder,
+                            modifier = Modifier.testTag("save_without_contact_btn")
+                        ) {
+                            Text("Normal Reminder", fontSize = 11.sp)
+                        }
+                        TextButton(onClick = onCancel) {
+                            Text("Cancel", fontSize = 11.sp, color = colors.textMuted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingFollowUpSuggestionCard(
+    candidate: com.example.domain.proactive.FollowUpCandidate,
+    onConfirmFollowUp: () -> Unit,
+    onMakeReminder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalYuzinColors.current
+    val timePreview = remember(candidate.suggestedTimeEpochMillis, candidate.isTimingUnclear) {
+        candidate.suggestedTimeEpochMillis?.let { ts ->
+            val fmt = SimpleDateFormat("EEE, MMM d • h:mm a", Locale.getDefault()).format(Date(ts))
+            if (candidate.isTimingUnclear) "Suggested: $fmt (needs your timing)" else "Suggested: $fmt"
+        } ?: "Timing needs your confirmation"
+    }
+
+    Surface(
+        color = colors.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.primary.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag("pending_followup_suggestion_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "Follow-up suggestion",
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = candidate.title,
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Text(
+                text = candidate.confirmationPrompt,
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+
+            Text(
+                text = timePreview,
+                color = if (candidate.isTimingUnclear) colors.tertiary else colors.primary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onConfirmFollowUp,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_followup_btn")
+                ) {
+                    Text("Save Follow-up", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onMakeReminder,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("convert_followup_reminder_btn")
+                ) {
+                    Text("Make Reminder", fontSize = 12.sp, color = colors.textPrimary)
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dismiss_followup_suggestion_btn")
+                ) {
+                    Text("Dismiss", fontSize = 12.sp, color = colors.textMuted)
                 }
             }
         }
@@ -472,8 +1168,63 @@ private fun QuickPromptChips(onChipClicked: (String) -> Unit) {
 }
 
 @Composable
+private fun ThinkingBubble(
+    yuzinName: String,
+    onStop: () -> Unit
+) {
+    val colors = LocalYuzinColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("thinking_bubble"),
+        horizontalAlignment = Alignment.Start
+    ) {
+        Surface(
+            color = colors.surface,
+            shape = RoundedCornerShape(
+                topStart = 16.dp,
+                topEnd = 16.dp,
+                bottomStart = 4.dp,
+                bottomEnd = 16.dp
+            ),
+            border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.4f)),
+            modifier = Modifier.widthIn(max = 300.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.primary
+                )
+                Text(
+                    text = "$yuzinName is thinking…",
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                TextButton(
+                    onClick = onStop,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Stop", color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MessageBubble(
     message: ConversationMessage,
+    isLatestAssistantMessage: Boolean = false,
+    diagnosticHint: String? = null,
+    onRetry: (() -> Unit)? = null,
     onReplay: () -> Unit,
     onCopy: () -> Unit
 ) {
@@ -629,6 +1380,32 @@ private fun MessageBubble(
                     }
                 }
 
+                // Fallback reason + Retry affordance on Local Knowledge reply
+                if (!isUser && !message.isLiveGemini && onRetry != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (!diagnosticHint.isNullOrBlank()) {
+                        Text(
+                            text = diagnosticHint,
+                            color = colors.textMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("retry_message_btn")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Retry with Live Gemini", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(4.dp))
 
                 // Bottom Metadata & Actions
@@ -643,25 +1420,30 @@ private fun MessageBubble(
                     )
 
                     if (!isUser) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = "Replay audio response",
-                            tint = colors.textSecondary,
+                        IconButton(
+                            onClick = onReplay,
                             modifier = Modifier
-                                .size(14.dp)
-                                .clickable { onReplay() }
+                                .minimumInteractiveComponentSize()
                                 .testTag("replay_speech_${message.id}")
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = "Copy text",
-                            tint = colors.textSecondary,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clickable { onCopy() }
-                        )
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = "Replay audio response",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onCopy,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = "Copy text",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -721,13 +1503,24 @@ private fun ChatBottomInputBar(
     onInputTextChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     orbState: OrbState,
+    speechState: SpeechRecognitionState,
+    liveTranscript: String,
     isSpeaking: Boolean,
+    isThinking: Boolean = false,
+    audioOutputRoute: String,
     onMicClick: () -> Unit,
+    onCancelVoiceClick: () -> Unit,
     onInterruptClick: () -> Unit,
-    spokenResponseEnabled: Boolean,
-    onToggleVoiceOutput: () -> Unit
+    onStopGenerationClick: () -> Unit = {},
+    isAutoSpeakEnabled: Boolean,
+    onToggleVoiceOutput: () -> Unit,
+    hasAssistantMessages: Boolean,
+    onReplayLastClick: () -> Unit
 ) {
     val colors = LocalYuzinColors.current
+    val isVoiceCapturing = speechState is SpeechRecognitionState.Starting ||
+        speechState is SpeechRecognitionState.Listening ||
+        speechState is SpeechRecognitionState.Processing
 
     Surface(
         color = colors.surface,
@@ -741,7 +1534,115 @@ private fun ChatBottomInputBar(
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            // Live Speaking Indicator / Interruption banner
+            // Truthful Voice Listening / Connecting / Processing Banner with Cancel
+            AnimatedVisibility(
+                visible = isVoiceCapturing,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                val statusLabel = when (speechState) {
+                    is SpeechRecognitionState.Starting -> "Connecting microphone…"
+                    is SpeechRecognitionState.Listening -> {
+                        if (liveTranscript.isNotBlank()) "Listening: \"$liveTranscript\""
+                        else "Listening… speak naturally"
+                    }
+                    is SpeechRecognitionState.Processing -> {
+                        if (liveTranscript.isNotBlank()) "Processing: \"$liveTranscript\""
+                        else "Processing speech…"
+                    }
+                    else -> ""
+                }
+                Surface(
+                    color = colors.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(
+                        0.5.dp,
+                        if (speechState is SpeechRecognitionState.Listening) colors.secondary.copy(alpha = 0.6f)
+                        else colors.primary.copy(alpha = 0.4f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .testTag("voice_capture_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = null,
+                                tint = if (speechState is SpeechRecognitionState.Listening) colors.secondary else colors.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = statusLabel,
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = onCancelVoiceClick,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("cancel_voice_button")
+                        ) {
+                            Text("Cancel", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                        }
+                    }
+                }
+            }
+
+            // Stop AI Generation banner
+            AnimatedVisibility(
+                visible = isThinking,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Surface(
+                    color = colors.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onStopGenerationClick() }
+                        .testTag("stop_generation_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.primary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Generating reply… • Tap to stop",
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Icon(Icons.Default.Stop, contentDescription = "Stop generating", tint = colors.primary, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            // Live Speaking Indicator / Stop Speaking banner
             AnimatedVisibility(
                 visible = isSpeaking,
                 enter = expandVertically() + fadeIn(),
@@ -756,6 +1657,7 @@ private fun ChatBottomInputBar(
                         .padding(bottom = 6.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { onInterruptClick() }
+                        .testTag("stop_speaking_button")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -770,7 +1672,12 @@ private fun ChatBottomInputBar(
                                     .background(colors.primary)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Speaking aloud • Tap to stop", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "Speaking ($audioOutputRoute) • Tap to stop",
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                         Icon(Icons.Default.Stop, contentDescription = "Stop Speaking", tint = colors.primary, modifier = Modifier.size(18.dp))
                     }
@@ -782,20 +1689,36 @@ private fun ChatBottomInputBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Mic Button
-                val isListening = orbState == OrbState.LISTENING
+                val isListening = speechState is SpeechRecognitionState.Listening
+                val isConnectingOrProcessing = speechState is SpeechRecognitionState.Starting ||
+                    speechState is SpeechRecognitionState.Processing
                 IconButton(
                     onClick = onMicClick,
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(if (isListening) colors.primary else colors.surfaceVariant)
+                        .background(
+                            when {
+                                isListening -> colors.primary
+                                isConnectingOrProcessing -> colors.primary.copy(alpha = 0.25f)
+                                else -> colors.surfaceVariant
+                            }
+                        )
                         .testTag("voice_mic_button")
                 ) {
-                    Icon(
-                        imageVector = if (isListening) Icons.Default.MicOff else Icons.Default.Mic,
-                        contentDescription = "Voice input",
-                        tint = if (isListening) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.primary
-                    )
+                    if (isConnectingOrProcessing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.primary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isListening) Icons.Default.MicOff else Icons.Default.Mic,
+                            contentDescription = if (isListening) "Cancel voice input" else "Voice input",
+                            tint = if (isListening) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.primary
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))
@@ -822,15 +1745,30 @@ private fun ChatBottomInputBar(
 
                 Spacer(modifier = Modifier.width(6.dp))
 
-                // Voice Output Toggle (Audio Speaker Icon)
+                // Replay Last Response button (visible when input is empty and not currently speaking)
+                if (inputText.isBlank() && hasAssistantMessages && !isSpeaking) {
+                    IconButton(
+                        onClick = onReplayLastClick,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("replay_last_response_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Replay,
+                            contentDescription = "Replay last response",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                // Voice Output Toggle (Automatic Spoken Responses)
                 IconButton(
                     onClick = onToggleVoiceOutput,
-                    modifier = Modifier.size(36.dp).testTag("voice_output_toggle_btn")
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("voice_output_toggle_btn")
                 ) {
                     Icon(
-                        imageVector = if (spokenResponseEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeMute,
-                        contentDescription = "Toggle spoken response",
-                        tint = if (spokenResponseEnabled) colors.primary else colors.textMuted,
+                        imageVector = if (isAutoSpeakEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeMute,
+                        contentDescription = if (isAutoSpeakEnabled) "Disable spoken responses" else "Enable spoken responses",
+                        tint = if (isAutoSpeakEnabled) colors.primary else colors.textMuted,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -840,7 +1778,8 @@ private fun ChatBottomInputBar(
                     onClick = onSendMessage,
                     enabled = inputText.isNotBlank(),
                     modifier = Modifier
-                        .size(42.dp)
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (inputText.isNotBlank()) colors.primary else colors.surfaceVariant)
                         .testTag("chat_send_button")

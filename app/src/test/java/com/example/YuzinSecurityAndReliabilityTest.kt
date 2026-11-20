@@ -40,7 +40,13 @@ class YuzinSecurityAndReliabilityTest {
                 AppDatabase.MIGRATION_1_2,
                 AppDatabase.MIGRATION_2_3,
                 AppDatabase.MIGRATION_3_4,
-                AppDatabase.MIGRATION_4_5
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6,
+                AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
+                AppDatabase.MIGRATION_10_11
             )
             .allowMainThreadQueries()
             .build()
@@ -61,6 +67,7 @@ class YuzinSecurityAndReliabilityTest {
                     .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(1) {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             db.execSQL("CREATE TABLE user_profile (id INTEGER PRIMARY KEY NOT NULL, userName TEXT NOT NULL DEFAULT 'Friend', aiNickname TEXT NOT NULL DEFAULT 'Yuzin', primaryLanguage TEXT NOT NULL DEFAULT 'English', secondaryLanguages TEXT NOT NULL DEFAULT '', voiceGender TEXT NOT NULL DEFAULT 'Neutral', voiceName TEXT NOT NULL DEFAULT '', speakingSpeed REAL NOT NULL DEFAULT 1.0, speakingPitch REAL NOT NULL DEFAULT 1.0, autoSpeakResponse INTEGER NOT NULL DEFAULT 1, spokenResponseEnabled INTEGER NOT NULL DEFAULT 1, interruptWhileSpeaking INTEGER NOT NULL DEFAULT 1, isOnboardingCompleted INTEGER NOT NULL DEFAULT 0, currentPresetName TEXT NOT NULL DEFAULT '', interests TEXT NOT NULL DEFAULT '', wakeWordEnabled INTEGER NOT NULL DEFAULT 0, wakeWordPhrase TEXT NOT NULL DEFAULT 'Hey Yuzin', memoryEnabled INTEGER NOT NULL DEFAULT 1, ttsEngineMode TEXT NOT NULL DEFAULT 'NEURAL_CLOUD')")
+                            db.execSQL("CREATE TABLE conversation_messages (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, sessionId TEXT NOT NULL, sender TEXT NOT NULL, text TEXT NOT NULL, timestamp INTEGER NOT NULL, memoryExtracted TEXT NOT NULL DEFAULT '', isResearched INTEGER NOT NULL DEFAULT 0, researchSourcesJson TEXT NOT NULL DEFAULT '', researchStatus TEXT NOT NULL DEFAULT 'NONE')")
                         }
                         override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
                     })
@@ -68,15 +75,21 @@ class YuzinSecurityAndReliabilityTest {
             )
         val rawDb = helper.writableDatabase
 
-        // Execute migrations sequentially from v1 to v5
+        // Execute migrations sequentially from v1 to v8
         AppDatabase.MIGRATION_1_2.migrate(rawDb)
         AppDatabase.MIGRATION_2_3.migrate(rawDb)
         AppDatabase.MIGRATION_3_4.migrate(rawDb)
         AppDatabase.MIGRATION_4_5.migrate(rawDb)
+        AppDatabase.MIGRATION_5_6.migrate(rawDb)
+        AppDatabase.MIGRATION_6_7.migrate(rawDb)
+        AppDatabase.MIGRATION_7_8.migrate(rawDb)
+        AppDatabase.MIGRATION_8_9.migrate(rawDb)
+        AppDatabase.MIGRATION_9_10.migrate(rawDb)
+        AppDatabase.MIGRATION_10_11.migrate(rawDb)
 
-        val cursorProfile = rawDb.query("SELECT proactiveEnabled, humor, conversationGear, themeMode FROM user_profile LIMIT 1")
+        val cursorProfile = rawDb.query("SELECT proactiveEnabled, humor, conversationGear, themeMode, voiceConversationEnabled, autoListenOnOpen, notificationShortcutEnabled, backgroundListeningEnabled, reminderNotificationsEnabled, followUpNotificationsEnabled, briefingNotificationsEnabled, calendarAccessForBriefingEnabled FROM user_profile LIMIT 1")
         cursorProfile.use {
-            assertEquals(4, it.columnCount)
+            assertEquals(12, it.columnCount)
         }
 
         // Verify tables exist
@@ -88,6 +101,23 @@ class YuzinSecurityAndReliabilityTest {
 
         val cursorReminders = rawDb.query("SELECT count(*) FROM scheduled_reminders")
         cursorReminders.use {
+            assertTrue(it.moveToFirst())
+            assertEquals(0, it.getInt(0))
+        }
+
+        val cursorTimers = rawDb.query("SELECT count(*) FROM active_timers")
+        cursorTimers.use {
+            assertTrue(it.moveToFirst())
+            assertEquals(0, it.getInt(0))
+        }
+
+        val cursorTasks = rawDb.query("SELECT dueTimeEpochMillis, ownerId FROM user_tasks LIMIT 1")
+        cursorTasks.use {
+            assertEquals(2, it.columnCount)
+        }
+
+        val cursorFollowUps = rawDb.query("SELECT count(*) FROM proactive_follow_ups")
+        cursorFollowUps.use {
             assertTrue(it.moveToFirst())
             assertEquals(0, it.getInt(0))
         }

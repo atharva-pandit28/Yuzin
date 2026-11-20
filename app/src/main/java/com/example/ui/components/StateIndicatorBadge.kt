@@ -26,61 +26,84 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.speech.SpeechRecognitionState
 import com.example.ui.theme.*
 
 @Composable
 fun StateIndicatorBadge(
     state: OrbState,
     errorMessage: String? = null,
+    speechState: SpeechRecognitionState = SpeechRecognitionState.Idle,
     modifier: Modifier = Modifier
 ) {
     val errorLabel = when {
         errorMessage.isNullOrBlank() -> "Attention"
-        errorMessage.contains("speech", ignoreCase = true) || errorMessage.contains("hear", ignoreCase = true) || errorMessage.contains("catch", ignoreCase = true) || errorMessage.contains("words", ignoreCase = true) -> "Tap mic to speak"
-        errorMessage.contains("network", ignoreCase = true) || errorMessage.contains("connect", ignoreCase = true) -> "Offline / Local Mode"
+        errorMessage.contains("permission", ignoreCase = true) || errorMessage.contains("settings", ignoreCase = true) -> "Mic permission needed"
+        errorMessage.contains("words", ignoreCase = true) || errorMessage.contains("hear", ignoreCase = true) || errorMessage.contains("catch", ignoreCase = true) -> "No speech heard"
+        errorMessage.contains("speech", ignoreCase = true) || errorMessage.contains("recognizer", ignoreCase = true) || errorMessage.contains("tts", ignoreCase = true) -> "Voice error"
+        errorMessage.contains("quota", ignoreCase = true) || errorMessage.contains("rate limit", ignoreCase = true) || errorMessage.contains("429") -> "Quota Reached (Local Mode)"
+        errorMessage.contains("model", ignoreCase = true) || errorMessage.contains("404") -> "Model Unavailable (Local Mode)"
+        errorMessage.contains("app check", ignoreCase = true) || errorMessage.contains("403") -> "App Check Required (Local Mode)"
+        errorMessage.contains("network", ignoreCase = true) || errorMessage.contains("connect", ignoreCase = true) || errorMessage.contains("offline", ignoreCase = true) -> "Offline / Local Mode"
         else -> "Attention"
     }
 
-    val (bgColor, borderColor, textColor, text, icon) = when (state) {
-        OrbState.IDLE -> Tuple5(
-            YuzinSurfaceElevated.copy(alpha = 0.8f),
-            YuzinSurfaceBorder,
-            YuzinTextSecondary,
+    val colors = LocalYuzinColors.current
+    val errorAccent = MaterialTheme.colorScheme.error
+    val (bgColor, borderColor, textColor, text, icon) = when {
+        speechState is SpeechRecognitionState.Starting -> Tuple5(
+            colors.surfaceElevated,
+            colors.primary.copy(alpha = 0.6f),
+            colors.primary,
+            "Connecting mic…",
+            Icons.Default.Mic
+        )
+        speechState is SpeechRecognitionState.Processing -> Tuple5(
+            colors.secondary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
+            colors.secondary,
+            colors.secondary,
+            "Processing speech…",
+            Icons.Default.Psychology
+        )
+        state == OrbState.IDLE -> Tuple5(
+            colors.surfaceElevated,
+            colors.outline,
+            colors.textSecondary,
             "Idle",
             null
         )
-        OrbState.LISTENING -> Tuple5(
-            Color(0xFF00382E).copy(alpha = 0.9f),
-            Color(0xFF00FFCC),
-            Color(0xFF00FFCC),
+        state == OrbState.LISTENING -> Tuple5(
+            colors.secondary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
+            colors.secondary,
+            colors.secondary,
             "Listening…",
             Icons.Default.Mic
         )
-        OrbState.THINKING -> Tuple5(
-            Color(0xFF3B1054).copy(alpha = 0.9f),
-            YuzinVioletSecondary,
-            YuzinVioletGlow,
+        state == OrbState.THINKING -> Tuple5(
+            colors.tertiary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
+            colors.tertiary,
+            colors.tertiary,
             "Thinking…",
             Icons.Default.Psychology
         )
-        OrbState.SPEAKING -> Tuple5(
-            Color(0xFF00334D).copy(alpha = 0.9f),
-            YuzinCyanPrimary,
-            YuzinCyanPrimary,
+        state == OrbState.SPEAKING -> Tuple5(
+            colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
+            colors.primary,
+            colors.primary,
             "Speaking…",
             Icons.Default.GraphicEq
         )
-        OrbState.ERROR -> Tuple5(
-            Color(0xFF451010).copy(alpha = 0.9f),
-            YuzinError,
-            YuzinError,
+        else -> Tuple5(
+            errorAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
+            errorAccent,
+            errorAccent,
             errorLabel,
             Icons.Default.Warning
         )
     }
 
     AnimatedContent(
-        targetState = state,
+        targetState = Triple(state, speechState, errorLabel),
         transitionSpec = { fadeIn() togetherWith fadeOut() },
         label = "state_badge",
         modifier = modifier

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="talk_to_yuzin"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_voice"
+        android:shortcutShortLabel="@string/shortcut_talk_to_yuzin_short"
+        android:shortcutLongLabel="@string/shortcut_talk_to_yuzin_long"
+        android:shortcutDisabledMessage="@string/shortcut_disabled_message">
+        <intent
+            android:action="com.example.yuzin.ACTION_TALK_TO_YUZIN"
+            android:targetPackage="com.aistudio.yuzin.kmzrt"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+</shortcuts>

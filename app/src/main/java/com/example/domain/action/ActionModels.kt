@@ -4,15 +4,18 @@ import java.util.UUID
 
 enum class ActionType(val displayName: String, val iconDescription: String) {
     SET_TIMER("Set Timer", "Timer"),
+    MANAGE_TIMER("Timer Control", "Timer"),
     SET_ALARM("Set Alarm", "Alarm"),
     CREATE_NOTE("Save Note", "Note"),
+    MANAGE_NOTE("Manage Note", "Note"),
     MANAGE_TASK("To-Do Task", "Task"),
     OPEN_APP("Open App", "App"),
     OPEN_URL("Open Link", "Web Link"),
     SEARCH_WEB("Search Web", "Search"),
     SHARE_TEXT("Share Text", "Share"),
     VIEW_CALENDAR("View Calendar", "Calendar"),
-    CREATE_REMINDER("Set Reminder", "Reminder")
+    CREATE_REMINDER("Set Reminder", "Reminder"),
+    MANAGE_REMINDER("Manage Reminder", "Reminder")
 }
 
 enum class ActionStatus {

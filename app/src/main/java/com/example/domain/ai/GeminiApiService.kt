@@ -44,7 +44,19 @@ class GeminiApiService(private val context: Context? = null) {
     companion object {
         private const val TAG = "GeminiApiService"
         const val DEFAULT_MODEL = "gemini-3.8-flash"
-        const val FALLBACK_MODEL = "gemini-2.5-flash"
+        const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+
+        fun isNetworkAvailable(context: Context?): Boolean {
+            if (context == null) return true
+            return try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+                val network = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(network) ?: return false
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } catch (_: Exception) {
+                true
+            }
+        }
 
         /**
          * Safely inspects an exception or pair of exceptions from model attempts and maps to
@@ -62,37 +74,34 @@ class GeminiApiService(private val context: Context? = null) {
             }
 
             val ex = fallbackEx ?: primaryEx
-            val msg = ex?.message.orEmpty()
+            val rawMsg = ex?.message.orEmpty()
+            val safeMsg = com.example.domain.memory.MemoryPrivacyFilter.redactTechnicalError(rawMsg)
             val causeMsg = ex?.cause?.message.orEmpty()
-            val combined = "$msg $causeMsg ${ex?.javaClass?.name}".lowercase()
+            val combined = "$rawMsg $causeMsg ${ex?.javaClass?.name}".lowercase()
 
             return when {
                 ex is TimeoutCancellationException || combined.contains("timed out") || combined.contains("timeout") -> {
-                    AiDiagnostic.requestTimeout("AI generation exceeded the 60-second execution window: ${ex?.message ?: "Timeout"}")
+                    AiDiagnostic.requestTimeout("AI generation exceeded the 60-second execution window: ${safeMsg.ifBlank { "Timeout" }}")
                 }
                 ex is UnknownHostException || ex is ConnectException || ex is SocketTimeoutException ||
                 combined.contains("unable to resolve host") || combined.contains("network error") ||
                 combined.contains("connection refused") -> {
-                    AiDiagnostic.networkFailure("Device could not reach Firebase AI endpoints: ${ex?.message ?: "Network unreachable"}")
+                    AiDiagnostic.networkFailure("Device could not reach Firebase AI endpoints: ${safeMsg.ifBlank { "Network unreachable" }}")
                 }
                 combined.contains("appcheck") || combined.contains("app check") ||
                 combined.contains("403") || combined.contains("forbidden") ||
                 combined.contains("permission_denied") || combined.contains("unauthenticated") -> {
                     AiDiagnostic.appCheckFailure("Firebase rejected request due to App Check or permission restrictions (HTTP 403 / AppCheck token invalid).")
                 }
+                combined.contains("429") || combined.contains("resource has been exhausted") || combined.contains("quota") || combined.contains("rate limit") -> {
+                    AiDiagnostic.quotaExceeded("Quota or rate limits exceeded on Firebase project (HTTP 429): $safeMsg")
+                }
                 combined.contains("404") || combined.contains("not found") ||
                 combined.contains("invalidmodel") || combined.contains("model not found") -> {
                     AiDiagnostic.modelUnavailable(
                         model = DEFAULT_MODEL,
-                        details = "Model $DEFAULT_MODEL / $FALLBACK_MODEL not found on Firebase backend: ${ex?.message}",
+                        details = "Model $DEFAULT_MODEL / $FALLBACK_MODEL not found or not deployed on Firebase backend (HTTP 404): $safeMsg",
                         statusCode = 404
-                    )
-                }
-                combined.contains("429") || combined.contains("resource has been exhausted") || combined.contains("quota") -> {
-                    AiDiagnostic.modelUnavailable(
-                        model = DEFAULT_MODEL,
-                        details = "Quota or rate limits exceeded on Firebase project: ${ex?.message}",
-                        statusCode = 429
                     )
                 }
                 combined.contains("empty") -> {
@@ -102,7 +111,7 @@ class GeminiApiService(private val context: Context? = null) {
                     AiDiagnostic(
                         code = AiDiagnosticCode.MODEL_UNAVAILABLE,
                         summary = "AI Logic Generation Error",
-                        technicalDetails = ex?.message ?: "Unknown Firebase AI Logic exception",
+                        technicalDetails = safeMsg.ifBlank { "Unknown Firebase AI Logic exception" },
                         actionableGuidance = "Verify Firebase project status, billing, and App Check configuration.",
                         isLiveGemini = false,
                         modelAttempted = DEFAULT_MODEL
@@ -190,6 +199,16 @@ class GeminiApiService(private val context: Context? = null) {
                 )
             }
 
+            if (!isNetworkAvailable(context)) {
+                val diag = AiDiagnostic.networkFailure("No active network connection detected. Engaging local knowledge engine immediately.")
+                return@withContext GeminiDiagnosticResult(
+                    isSuccess = false,
+                    text = null,
+                    diagnostic = diag,
+                    modelUsed = DEFAULT_MODEL
+                )
+            }
+
             val contents = mutableListOf<Content>()
             conversationHistory.takeLast(10).forEach { (sender, text) ->
                 val role = if (sender == "user") "user" else "model"
@@ -214,9 +233,10 @@ class GeminiApiService(private val context: Context? = null) {
             }
 
             val primaryEx = primaryResult.exceptionOrNull()
-            Log.w(TAG, "Primary model ($DEFAULT_MODEL) failed: ${primaryEx?.message}. Retrying with $FALLBACK_MODEL...")
+            val safePrimaryMsg = com.example.domain.memory.MemoryPrivacyFilter.redactTechnicalError(primaryEx?.message.orEmpty())
+            Log.w(TAG, "Primary model ($DEFAULT_MODEL) failed: $safePrimaryMsg. Retrying with $FALLBACK_MODEL...")
 
-            // 2. Try Fallback Model: gemini-2.5-flash
+            // 2. Try Fallback Model: gemini-3.5-flash-lite
             val fallbackResult = invokeModelWithTimeout(FALLBACK_MODEL, systemInstruction, enableSearch, contents)
             if (fallbackResult.isSuccess) {
                 val out = fallbackResult.getOrNull()
@@ -233,7 +253,9 @@ class GeminiApiService(private val context: Context? = null) {
             }
 
             val fallbackEx = fallbackResult.exceptionOrNull()
-            Log.e(TAG, "Firebase AI generation failed on both models ($DEFAULT_MODEL, $FALLBACK_MODEL)", fallbackEx ?: primaryEx)
+            val finalEx = fallbackEx ?: primaryEx
+            val safeFinalMsg = com.example.domain.memory.MemoryPrivacyFilter.redactTechnicalError(finalEx?.message.orEmpty())
+            Log.e(TAG, "Firebase AI generation failed on both models ($DEFAULT_MODEL, $FALLBACK_MODEL): ${finalEx?.javaClass?.simpleName}: $safeFinalMsg")
 
             val diag = classifyException(primaryEx, fallbackEx, isConfigured = true)
             GeminiDiagnosticResult(

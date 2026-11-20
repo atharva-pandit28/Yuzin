@@ -8,12 +8,12 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Queries for Package Visibility on Android 11+ (API 30+) -->
     <queries>
@@ -26,6 +26,10 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+            <data android:scheme="tel" />
         </intent>
     </queries>
 
@@ -41,6 +45,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:label="@string/app_name"
             android:theme="@style/Theme.MyApplication">
@@ -49,17 +54,52 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="com.example.yuzin.ACTION_TALK_TO_YUZIN" />
+                <action android:name="com.example.yuzin.ACTION_OPEN_CHAT" />
+                <action android:name="com.example.yuzin.ACTION_OPEN_BRIEFING" />
+                <action android:name="com.example.yuzin.ACTION_OPEN_FOLLOWUP_CHAT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
         <receiver
-            android:name=".domain.proactive.ReminderReceiver"
+            android:name=".domain.proactive.BootAndTimeReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".domain.proactive.ReminderReceiver"
+            android:exported="false">
+            <intent-filter>
                 <action android:name="com.example.yuzin.ACTION_TRIGGER_REMINDER" />
                 <action android:name="com.example.yuzin.ACTION_SNOOZE_REMINDER" />
                 <action android:name="com.example.yuzin.ACTION_COMPLETE_REMINDER" />
+                <action android:name="com.example.yuzin.ACTION_DISMISS_REMINDER" />
+                <action android:name="com.example.yuzin.ACTION_TRIGGER_TIMER" />
+                <action android:name="com.example.yuzin.ACTION_DISMISS_TIMER" />
+                <action android:name="com.example.yuzin.ACTION_TRIGGER_DAILY_BRIEFING" />
+                <action android:name="com.example.yuzin.ACTION_TRIGGER_SUMMARY" />
+                <action android:name="com.example.yuzin.ACTION_DISMISS_BRIEFING" />
+                <action android:name="com.example.yuzin.ACTION_TRIGGER_CHECKIN" />
+                <action android:name="com.example.yuzin.ACTION_COMPLETE_FOLLOWUP" />
+                <action android:name="com.example.yuzin.ACTION_POSTPONE_FOLLOWUP" />
+                <action android:name="com.example.yuzin.ACTION_DISMISS_FOLLOWUP" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".domain.wake.QuickActivationReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.yuzin.ACTION_STOP_ALL_LISTENING" />
+                <action android:name="com.example.yuzin.ACTION_HIDE_SHORTCUT_NOTIFICATION" />
             </intent-filter>
         </receiver>
         <service
@@ -67,6 +107,23 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <service
+            android:name=".domain.wake.YuzinQuickTileService"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_shortcut_voice"
+            android:label="@string/tile_talk_to_yuzin"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+            <meta-data
+                android:name="android.service.quicksettings.TILE_CATEGORY"
+                android:value="android.service.quicksettings.CATEGORY_UTILITY" />
+        </service>
     </application>
 
 </manifest>

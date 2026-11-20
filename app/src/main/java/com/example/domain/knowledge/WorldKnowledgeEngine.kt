@@ -175,6 +175,45 @@ object WorldKnowledgeEngine {
                     "३. प्रत्यक्ष प्रमाण: जीवाश्म रिकॉर्ड, तुलनात्मक शरीर रचना विज्ञान, डीएनए अनुक्रमण और जीवाणुओं में देखी जाने वाली एंटीबायोटिक प्रतिरोधक क्षमता इसके पुख्ता साक्ष्य हैं।"
         ),
 
+        KnowledgeEntry(
+            id = "sky_blue_rayleigh_scattering",
+            field = KnowledgeField.SCIENCE_AND_NATURE,
+            keywords = listOf("why is the sky blue", "sky appears blue", "sky is blue", "blue sky", "rayleigh scattering", "scattering of light", "आसमान नीला", "आकाश नीला", "sky blue", "why sky is blue"),
+            english = "The sky appears blue due to a physical phenomenon called Rayleigh Scattering:\n\n" +
+                    "1. Sunlight Composition: White sunlight from the Sun is a continuous spectrum composed of all visible rainbow wavelengths. Red wavelengths are longest (~700 nm), while blue (~450 nm) and violet (~400 nm) wavelengths are significantly shorter.\n\n" +
+                    "2. Atmospheric Scattering: Earth's atmosphere is composed primarily of nitrogen (N₂, ~78%) and oxygen (O₂, ~21%) gas molecules. Because these molecules are much smaller than visible light wavelengths, they scatter photons in all directions via Rayleigh scattering. The scattering intensity is inversely proportional to the fourth power of the wavelength (σ ∝ 1/λ⁴), meaning short blue light is scattered approximately 10 times more intensely than longer red light.\n\n" +
+                    "3. Human Eye Perception: Although violet light scatters slightly more than blue, the Sun emits far more blue photons than violet, and human retinas are far more sensitive to blue light. Consequently, the daytime sky appears a brilliant blue.\n\n" +
+                    "Interesting Fact: Sunsets appear vivid red and orange for the exact same reason! Near the horizon, sunlight must travel through up to 10 to 12 times more atmosphere to reach an observer, scattering away nearly all blue light along the extended path and leaving only unscattered red and orange rays to reach your eyes.",
+            hinglish = "Aasman ka neela dikhna Rayleigh Scattering ki wajah se hota hai:\n\n" +
+                    "1. Sunlight ka Spectrum: Suraj ki safed dhoop rainbow ke saare colours se milkar banti hai. Red light lambi wavelength ki hoti hai, jabki blue aur violet light chhoti wavelength ki hoti hain.\n\n" +
+                    "2. Atmosphere mein Scattering: Hawa mein Nitrogen aur Oxygen ke tiny molecules chhoti wavelength wali blue light ko har taraf scatter kar dete hain (Rayleigh formula 1/λ⁴ ke mutabiq blue light red ke mukable lagbhag 10 guna zyada scatter hoti hai).\n\n" +
+                    "3. Human Eye Sensitivity: Hamari aankhon ke receptors blue light ke liye zyada sensitive hote hain, isliye sky vibrant blue dikhta hai.\n\n" +
+                    "Interesting Fact: Sunset ke waqt suraj horizon par hota hai aur sunlight ko 10 guna zyada hawa cross karni padti hai. Is lambe raaste mein saari blue light scatter ho jati hai aur sirf red aur orange roshni hi hamari aankhon tak pahunch pati hai.",
+            hindi = "आकाश का नीला दिखाई देना प्रकाशिकी के मूलभूत सिद्धांत 'रेले प्रकीर्णन' (Rayleigh Scattering) के कारण होता है:\n\n" +
+                    "१. सूर्य के प्रकाश का वर्णक्रम: सूर्य का श्वेत प्रकाश दृश्य स्पेक्ट्रम के सभी रंगों से मिलकर बना है, जिसमें लाल प्रकाश की तरंगदैर्घ्य सबसे लंबी और नीले-बैंगनी प्रकाश की तरंगदैर्घ्य अत्यंत छोटी होती है।\n\n" +
+                    "२. वायुमंडलीय प्रकीर्णन: पृथ्वी के वायुमंडल में नाइट्रोजन (७८%) और ऑक्सीजन (२१%) के सूक्ष्म अणु उपस्थित हैं। रेले के नियमानुसार प्रकीर्णन तीव्रता १/λ⁴ के अनुपात में होती है, जिससे सूक्ष्म अणु नीले प्रकाश को लाल की तुलना में लगभग १० गुना अधिक सभी दिशाओं में बिखेर देते हैं।\n\n" +
+                    "३. मानवीय संवेदनशीलता: मानव नेत्र नीले रंग के प्रति अत्यधिक संवेदनशील होते हैं, इसलिए हमें संपूर्ण आकाश नीला दिखाई देता है।\n\n" +
+                    "रोचक तथ्य: सूर्यास्त के समय सूर्य क्षितिज पर होता है, अतः प्रकाश को वायुमंडल में अत्यधिक लंबी दूरी तय करनी पड़ती है। इस यात्रा में संपूर्ण नीला प्रकाश बिखर जाता है और केवल लंबी तरंगदैर्घ्य वाला लाल-नारंगी प्रकाश ही हमारी आंखों तक पहुंचता है।"
+        ),
+
+        KnowledgeEntry(
+            id = "sunset_mechanics",
+            field = KnowledgeField.SCIENCE_AND_NATURE,
+            keywords = listOf("sunsets look red", "why do sunsets look red", "sunsets appear red", "sunset red", "why are sunsets red", "sunset orange", "सूर्यास्त लाल"),
+            english = "Sunsets appear red, orange, and golden due to Rayleigh scattering over an extended atmospheric path length:\n\n" +
+                    "1. Atmospheric Path Length: At noon, sunlight passes through a relatively thin vertical slice of atmosphere. At sunset, the Sun is near the horizon, forcing light to traverse up to 10 to 12 times greater atmospheric air mass.\n\n" +
+                    "2. Preferential Blue Scattering: Because scattering intensity is proportional to 1/λ⁴, shorter wavelengths (violet and blue) are scattered repeatedly in all directions and extinguished from the direct line of sight.\n\n" +
+                    "3. Direct Transmission of Red Light: Longer wavelengths (red and orange) undergo the least scattering and pass directly through the thick atmosphere to the observer's eyes, creating magnificent crimson and golden skies.",
+            hinglish = "Sunset aur Sunrise ke waqt aasmaan ka laal aur orange dikhna Rayleigh scattering aur lambi atmospheric distance ki wajah se hota hai:\n\n" +
+                    "1. Distance: Shaam ko suraj horizon par hone ki wajah se roshni ko 10 guna zyada atmospheric distance travel karni padti hai.\n\n" +
+                    "2. Blue Light Scattering: Chhoti wavelength wali blue aur violet light is lambe raaste mein scatter hokar line of sight se gayab ho jati hai.\n\n" +
+                    "3. Red Light Transmission: Red aur orange waves lambi hone ke karan bina scatter hue seedhe hamari aankhon tak aati hain, isliye sunset pyara surkh laal dikhta hai.",
+            hindi = "सूर्यास्त के समय सूर्य और आकाश का लाल-नारंगी दिखना रेले प्रकीर्णन और वायुमंडलीय दूरी का परिणाम है:\n\n" +
+                    "१. वायुमंडलीय दूरी: सूर्यास्त के समय प्रकाश को वायुमंडल की लगभग १० गुना अधिक दूरी तय करनी पड़ती है।\n\n" +
+                    "२. नीले प्रकाश का विलोपन: छोटी तरंगदैर्घ्य वाला नीला और बैंगनी प्रकाश इस लंबी यात्रा में बिखरकर समाप्त हो जाता है।\n\n" +
+                    "३. लाल प्रकाश का सीधा संचरण: लंबी तरंगदैर्घ्य वाला लाल प्रकाश न्यूनतम प्रकीर्णित होकर सीधे आंखों तक पहुंचता है, जिससे क्षितिज सिंदूरी और लाल दिखाई देता है।"
+        ),
+
         // =========================================================================
         // FIELD 4: TECHNOLOGY AND ENGINEERING
         // =========================================================================
@@ -194,6 +233,42 @@ object WorldKnowledgeEngine {
                     "१. ट्रांजिस्टर (Transistor): यह एक इलेक्ट्रॉनिक स्विच है जो वोल्टेज द्वारा नियंत्रित होकर बाइनरी बिट्स (० और १) को संसाधित करता है। आधुनिक चिप्स में अरबों ट्रांजिस्टर समाहित होते हैं।\n" +
                     "२. निर्माण तकनीक: शुद्ध सिलिकॉन वेफर पर अत्यधिक पराबैंगनी (EUV) फोटोलिथोग्राफी द्वारा नैनोमीटर स्तर पर परिपथ उकेरे जाते हैं।\n" +
                     "३. मूर का नियम और सीमाएं: प्रति दो वर्ष में ट्रांजिस्टर घनत्व दोगुना होने का नियम अब क्वांटम टनलिंग की भौतिक सीमाओं के निकट है, जिसके समाधान के लिए 3D पैकेजिंग और क्वांटम कंप्यूटिंग पर शोध जारी है।"
+        ),
+
+        KnowledgeEntry(
+            id = "ram_vs_storage",
+            field = KnowledgeField.TECHNOLOGY_AND_ENGINEERING,
+            keywords = listOf("ram vs storage", "difference between ram and storage", "ram and storage", "difference between memory and storage", "ram kya hai", "storage kya hai", "रैम और स्टोरेज में अंतर"),
+            english = "The distinction between RAM (Random Access Memory) and Storage (SSD / Flash / Hard Drive) is fundamental to computer architecture:\n\n" +
+                    "1. Volatility & Data Persistence:\n" +
+                    "   • RAM is Volatile Memory: Requires continuous power to sustain state. Rebooting or powering down the system completely erases data in RAM.\n" +
+                    "   • Storage is Non-Volatile Memory: Retains operating system files, apps, photos, and databases permanently without electrical power.\n\n" +
+                    "2. Throughput & Latency:\n" +
+                    "   • RAM: Extremely fast (25,000 to 80,000+ MB/s) with nanosecond latency (~10–20 ns), communicating directly with the CPU over high-speed buses.\n" +
+                    "   • Storage: Fast NVMe SSDs or UFS mobile storage operate at 2,000 to 7,500 MB/s with microsecond latency (~10–50 µs)—hundreds of times slower than RAM.\n\n" +
+                    "3. Analogy (Desk vs Filing Cabinet):\n" +
+                    "   • RAM is your working desk holding the active app and OS processes for immediate CPU execution (8 GB–32 GB).\n" +
+                    "   • Storage is the filing cabinet housing your complete software and file library (256 GB–2 TB+).",
+            hinglish = "RAM (Random Access Memory) aur Storage (SSD / ROM / Hard Drive) ke beech ka farq computing ka core concept hai:\n\n" +
+                    "1. Volatile vs Non-Volatile:\n" +
+                    "   • RAM Volatile hai: Power off hone par iska data erase ho jata hai. Ye sirf running apps aur active OS processes ko hold karta hai.\n" +
+                    "   • Storage Non-Volatile hai: Phone band hone par bhi aapke photos, videos, apps aur games hamesha safe rehte hain.\n\n" +
+                    "2. Speed & Latency:\n" +
+                    "   • RAM ultra-fast hoti hai (30,000 se 70,000+ MB/s) taaki processor bina kisi lag ke instant calculations execute kar sake.\n" +
+                    "   • Storage slow hoti hai (2,000 se 5,000 MB/s).\n\n" +
+                    "3. Working Desk Analogy:\n" +
+                    "   • RAM aapki Desk hai: Jis book par aap abhi kaam kar rahe hain, wo desk par khuli rehti hai (8 GB–16 GB).\n" +
+                    "   • Storage aapki Almirah hai: Jahan saari kitabein saalon tak surakshit band rehti hain (128 GB–1 TB+).",
+            hindi = "रैम (RAM) और स्टोरेज (SSD/हार्ड डिस्क) में मुख्य अंतर:\n\n" +
+                    "१. अस्थायी बनाम स्थायी प्रकृति:\n" +
+                    "   • रैम (Volatile Memory): विद्युत आपूर्ति बंद होते ही रैम का संपूर्ण डेटा स्वतः समाप्त हो जाता है। यह केवल सक्रिय रूप से चल रहे ऐप्स को संभालती है।\n" +
+                    "   • स्टोरेज (Non-Volatile Memory): यह उपकरण बंद होने पर भी आपके ऑपरेटिंग सिस्टम, फोटो, वीडियो और ऐप्स को स्थायी रूप से सुरक्षित रखती है।\n\n" +
+                    "२. गति एवं लेटेंसी:\n" +
+                    "   • रैम अत्यंत तीव्र गति (२५,००० से ७०,०००+ MB/s, नैनोसेकंड लेटेंसी) से सीधे प्रोसेसर से संवाद करती है।\n" +
+                    "   • स्टोरेज अपेक्षाकृत धीमी (२,००० से ५,००० MB/s, माइक्रोसेकंड लेटेंसी) होती है।\n\n" +
+                    "३. कार्यप्रणाली (कार्य-मेज बनाम अलमारी):\n" +
+                    "   • रैम आपकी कार्य-मेज के समान है जहाँ वर्तमान में उपयोग की जाने वाली फाइलें खुली होती हैं (८ GB - ३२ GB)।\n" +
+                    "   • स्टोरेज अलमारी के समान है जहाँ सभी सामग्री स्थायी रूप से रखी जाती है (१२८ GB - १ TB)।"
         ),
 
         // =========================================================================

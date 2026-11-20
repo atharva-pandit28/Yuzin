@@ -18,7 +18,21 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+data class AppCheckRuntimeStatus(
+    val firebaseInitialized: Boolean = false,
+    val providerName: String = "UNINITIALIZED",
+    val debugTokenProvided: Boolean = false,
+    val configuredAtMillis: Long = 0L
+)
+
+object AppCheckStatusTracker {
+    @Volatile
+    var latestStatus: AppCheckRuntimeStatus = AppCheckRuntimeStatus()
+        internal set
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
+    val now = System.currentTimeMillis()
     try {
         // 1. Ensure FirebaseApp is initialized safely
         val app = try {
@@ -34,6 +48,12 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 
         if (app == null || FirebaseApp.getApps(context).isEmpty()) {
             Log.w(TAG, "No initialized FirebaseApp found; App Check configuration deferred.")
+            AppCheckStatusTracker.latestStatus = AppCheckRuntimeStatus(
+                firebaseInitialized = false,
+                providerName = "DEFERRED_NO_FIREBASE_APP",
+                debugTokenProvided = false,
+                configuredAtMillis = now
+            )
             return
         }
 
@@ -60,11 +80,16 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
+            AppCheckStatusTracker.latestStatus = AppCheckRuntimeStatus(
+                firebaseInitialized = true,
+                providerName = "DEBUG_PROVIDER",
+                debugTokenProvided = !debugToken.isNullOrEmpty(),
+                configuredAtMillis = now
+            )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
         } else {
-            // 3. Release builds: Exclusively use production providers (Play Integrity and/or reCAPTCHA Enterprise).
-            // Zero debug token or debug provider fallback in production.
-            var providerInstalled = false
+            // 3. Release builds: Exclusively use production attestation providers.
+            // Zero debug token or debug provider fallback is permitted in production.
             val resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
             if (resId != 0) {
                 val siteKey = context.getString(resId)
@@ -72,19 +97,39 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for release.")
-                    providerInstalled = true
+                    AppCheckStatusTracker.latestStatus = AppCheckRuntimeStatus(
+                        firebaseInitialized = true,
+                        providerName = "RECAPTCHA_ENTERPRISE_PROVIDER",
+                        debugTokenProvided = false,
+                        configuredAtMillis = now
+                    )
+                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for release builds.")
+                } else {
+                    AppCheckStatusTracker.latestStatus = AppCheckRuntimeStatus(
+                        firebaseInitialized = true,
+                        providerName = "RELEASE_MISSING_SITE_KEY",
+                        debugTokenProvided = false,
+                        configuredAtMillis = now
+                    )
+                    Log.e(TAG, "recaptcha_site_key string resource is blank. App Check release attestation will fail.")
                 }
-            }
-
-            if (!providerInstalled) {
-                FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
-                    com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory.getInstance()
+            } else {
+                AppCheckStatusTracker.latestStatus = AppCheckRuntimeStatus(
+                    firebaseInitialized = true,
+                    providerName = "RELEASE_MISSING_SITE_KEY",
+                    debugTokenProvided = false,
+                    configuredAtMillis = now
                 )
-                Log.d(TAG, "PlayIntegrityAppCheckProviderFactory installed for release.")
+                Log.e(TAG, "recaptcha_site_key string resource not found. App Check release attestation will fail.")
             }
         }
     } catch (e: Exception) {
+        AppCheckStatusTracker.latestStatus = AppCheckRuntimeStatus(
+            firebaseInitialized = FirebaseApp.getApps(context).isNotEmpty(),
+            providerName = "INIT_ERROR",
+            debugTokenProvided = false,
+            configuredAtMillis = now
+        )
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
 }

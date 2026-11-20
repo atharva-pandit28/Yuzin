@@ -226,8 +226,12 @@ $languageInstructions
 ${if (userMessage.isNotBlank()) com.example.domain.knowledge.PedagogicalReasoningEngine.buildReasoningDirectives(userMessage) else ""}
 
 CONFIGURED PERSONALITY TUNING:
+- Tone: ${profile.conversationTone}
+- Adaptive Pacing: ${profile.adaptivePacing}
+- Code-Switching Style: ${profile.codeSwitchingStyle}
 - Humor: ${if (isDistress) 0.0f else personality.humor}
 - Sarcasm: ${if (isDistress) 0.0f else personality.sarcasm}
+- Dark Humor: ${if (isDistress) 0.0f else personality.darkHumor}
 - Directness: ${personality.directness}
 - Debate: ${if (isDistress) 0.1f else personality.debate}
 - Emotional Support: ${if (isDistress) 1.0f else personality.emotionalSupport}

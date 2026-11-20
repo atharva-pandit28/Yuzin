@@ -1,11 +1,12 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.widget.Toast
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,10 +24,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.AccountDeletionState
+import com.example.data.model.AuthState
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.YuzinViewModel
+import kotlinx.coroutines.launch
+
+private tailrec fun Context.findActivityForAuth(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivityForAuth()
+    else -> null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,12 +46,32 @@ fun PrivacyScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val activityContext = remember(context) { context.findActivityForAuth() ?: context }
+    val scope = rememberCoroutineScope()
+
     val userProfile by viewModel.userProfile.collectAsState()
     val memories by viewModel.memories.collectAsState()
+    val followUps by viewModel.allFollowUps.collectAsState()
+    val authState by viewModel.authState.collectAsState()
+    val syncSummary by viewModel.syncSummary.collectAsState()
+    val connectedDevices by viewModel.connectedDevices.collectAsState()
+    val conflicts by viewModel.syncConflicts.collectAsState()
+    val isNetworkOnline by viewModel.isNetworkOnline.collectAsState()
+    val accountStatusMessage by viewModel.accountStatusMessage.collectAsState()
+    val accountDeletionState by viewModel.accountDeletionState.collectAsState()
+    val safeDiagnostics by viewModel.safeDiagnostics.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshSafeDiagnostics()
+    }
+
     val scrollState = rememberScrollState()
     val colors = LocalYuzinColors.current
 
     var showPurgeConfirm by remember { mutableStateOf(false) }
+    var showConflictsDialog by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = colors.background,
@@ -66,6 +96,37 @@ fun PrivacyScreen(
                 .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
+            // Account & Multi-Device Cloud Sync Section (Phase 13)
+            AccountAndSyncSection(
+                authState = authState,
+                syncSummary = syncSummary,
+                connectedDevices = connectedDevices,
+                conflicts = conflicts,
+                accountStatusMessage = accountStatusMessage,
+                isNetworkOnline = isNetworkOnline,
+                onSignInWithGoogle = { viewModel.signInWithGoogle(activityContext) },
+                onSyncNow = { viewModel.syncCloudNow() },
+                onReviewGuestMigration = { viewModel.triggerManualGuestMigrationReview() },
+                onReviewConflicts = { showConflictsDialog = true },
+                onRemoveDevice = { deviceId -> viewModel.removeConnectedDevice(deviceId) },
+                onExportAccountJson = {
+                    scope.launch {
+                        val json = viewModel.exportAccountDataJson()
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Yuzin Account Archive", json))
+                        Toast.makeText(context, "Exported account archive JSON to clipboard", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRequestSignOut = { showSignOutConfirm = true },
+                onRequestDeleteAccount = {
+                    viewModel.resetAccountDeletionState()
+                    showDeleteAccountDialog = true
+                },
+                onDismissStatusMessage = { viewModel.clearAccountStatusMessage() }
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
+
             // Theme Mode Selection
             Text("Interface Appearance", color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(4.dp))
@@ -75,7 +136,7 @@ fun PrivacyScreen(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = colors.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+                border = BorderStroke(1.dp, colors.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -97,7 +158,7 @@ fun PrivacyScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { viewModel.setThemeMode(mode) }
                                 .testTag("theme_btn_$mode"),
-                            border = androidx.compose.foundation.BorderStroke(
+                            border = BorderStroke(
                                 0.5.dp,
                                 if (isSelected) colors.primary else colors.outline
                             )
@@ -108,7 +169,7 @@ fun PrivacyScreen(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isSelected) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.textSecondary,
                                 modifier = Modifier.padding(vertical = 10.dp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -117,12 +178,12 @@ fun PrivacyScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Local-First Guarantee
+            // Privacy & Sync Architecture Guarantee
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 color = colors.surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f))
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f))
             ) {
                 Row(
                     modifier = Modifier.padding(14.dp),
@@ -131,10 +192,19 @@ fun PrivacyScreen(
                     Icon(Icons.Default.Security, contentDescription = null, tint = colors.primary, modifier = Modifier.size(24.dp))
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text("100% Local-First Architecture", color = colors.primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            text = if (authState is AuthState.SignedIn) "Private Account Sync + Local Cache" else "100% Local-First Guest Mode",
+                            color = colors.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "Conversations, learned memories, notes, and personality preferences are stored solely on your device in a local Room SQLite database.",
+                            text = if (authState is AuthState.SignedIn) {
+                                "Your data is stored locally in Room for offline use and synced strictly under your authenticated Firebase user ID with owner-only security rules."
+                            } else {
+                                "In Guest mode, conversations, memories, notes, tasks, and reminders stay solely on your device in a local Room SQLite database."
+                            },
                             color = colors.textSecondary,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
@@ -158,7 +228,7 @@ fun PrivacyScreen(
                     clipboard.setPrimaryClip(ClipData.newPlainText("Yuzin Memories Export", formatted))
                     Toast.makeText(context, "Exported ${memories.size} memories to clipboard", Toast.LENGTH_SHORT).show()
                 },
-                modifier = Modifier.fillMaxWidth().testTag("export_data_btn"),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("export_data_btn"),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary),
                 border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(
@@ -172,16 +242,53 @@ fun PrivacyScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Clear All Data
+            // Clear Proactive Follow-ups
+            OutlinedButton(
+                onClick = {
+                    viewModel.clearAllFollowUps()
+                    Toast.makeText(context, "Cleared proactive follow-ups", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("clear_followups_btn"),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textPrimary)
+            ) {
+                Icon(Icons.Default.EventBusy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Clear Proactive Follow-ups (${followUps.size})", fontSize = 13.sp)
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // Privacy-Safe Device Diagnostics (Phase 16)
+            SafeDiagnosticsSection(
+                diagnostics = safeDiagnostics,
+                onRefresh = {
+                    viewModel.refreshSafeDiagnostics()
+                    Toast.makeText(context, "Diagnostics refreshed", Toast.LENGTH_SHORT).show()
+                },
+                onCopyReport = {
+                    val report = viewModel.buildSafeDiagnosticsReport()
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Yuzin Safe Diagnostics", report))
+                    Toast.makeText(context, "Copied privacy-safe diagnostics report", Toast.LENGTH_SHORT).show()
+                }
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Clear All Local Data for Current Owner
             Button(
                 onClick = { showPurgeConfirm = true },
-                modifier = Modifier.fillMaxWidth().testTag("purge_data_btn"),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("purge_data_btn"),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = StateError.copy(alpha = 0.85f), contentColor = Color.White)
             ) {
                 Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Clear All Data & Memories", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("Clear Local Data & Memories", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
 
@@ -189,10 +296,10 @@ fun PrivacyScreen(
         if (showPurgeConfirm) {
             AlertDialog(
                 onDismissRequest = { showPurgeConfirm = false },
-                title = { Text("Erase All Data?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+                title = { Text("Erase Local Data?", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
                 text = {
                     Text(
-                        "This will permanently delete all chat history, learned memories, notes, tasks, and scheduled reminders from your device. This action cannot be undone.",
+                        "This will permanently clear local chat history, learned memories, notes, tasks, and scheduled reminders for the active profile on this device.",
                         color = colors.textSecondary,
                         fontSize = 13.sp
                     )
@@ -202,11 +309,11 @@ fun PrivacyScreen(
                         onClick = {
                             viewModel.clearAllData()
                             showPurgeConfirm = false
-                            Toast.makeText(context, "All data permanently cleared", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Local data cleared", Toast.LENGTH_SHORT).show()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = StateError)
                     ) {
-                        Text("Erase Everything", color = Color.White)
+                        Text("Erase Local Data", color = Color.White)
                     }
                 },
                 dismissButton = {
@@ -217,5 +324,153 @@ fun PrivacyScreen(
                 containerColor = colors.surface
             )
         }
+
+        if (showConflictsDialog) {
+            SyncConflictsDialog(
+                conflicts = conflicts,
+                onResolveConflict = { conflict, choice ->
+                    viewModel.resolveSyncConflict(conflict, choice)
+                },
+                onDismiss = { showConflictsDialog = false }
+            )
+        }
+
+        if (showSignOutConfirm) {
+            SignOutConfirmDialog(
+                onConfirmSignOut = { clearCache ->
+                    showSignOutConfirm = false
+                    viewModel.signOut(clearCachedAccountCopy = clearCache)
+                },
+                onDismiss = { showSignOutConfirm = false }
+            )
+        }
+
+        if (showDeleteAccountDialog) {
+            val signedInEmail = (authState as? AuthState.SignedIn)?.email.orEmpty()
+            AccountDeletionDialog(
+                deletionState = accountDeletionState,
+                userEmail = signedInEmail,
+                onConfirmDelete = { viewModel.deleteAccountAndData(activityContext) },
+                onReauthenticateAndRetry = { viewModel.deleteAccountAndData(activityContext) },
+                onDismiss = {
+                    showDeleteAccountDialog = false
+                    if (accountDeletionState is AccountDeletionState.Completed) {
+                        viewModel.resetAccountDeletionState()
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SafeDiagnosticsSection(
+    diagnostics: com.example.util.SafeDiagnosticsSnapshot,
+    onRefresh: () -> Unit,
+    onCopyReport: () -> Unit
+) {
+    val colors = LocalYuzinColors.current
+    val errorTimeFormatted = remember(diagnostics.lastErrorTimestampMillis) {
+        diagnostics.lastErrorTimestampMillis?.let { ts ->
+            java.text.SimpleDateFormat("MMM d, HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(ts))
+        } ?: "None recorded"
+    }
+
+    Text("Device Diagnostics (Privacy-Safe)", color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(
+        "Inspect runtime health on-device without exposing chat messages, contacts, phone numbers, UIDs, or API keys.",
+        color = colors.textSecondary,
+        fontSize = 12.sp
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("safe_diagnostics_card"),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outline)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "System Health Snapshot",
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("refresh_safe_diagnostics_btn")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh Diagnostics", tint = colors.primary, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 6.dp))
+
+            DiagnosticStatusLine(
+                label = "App & OS",
+                value = "v${diagnostics.appVersionName} (${diagnostics.appVersionCode}, ${diagnostics.buildType}) • Android ${diagnostics.androidRelease} (API ${diagnostics.androidSdkInt})"
+            )
+            DiagnosticStatusLine(
+                label = "Permissions",
+                value = "Mic=${if (diagnostics.recordAudioGranted) "OK" else "No"} • Notify=${if (diagnostics.postNotificationsGranted && diagnostics.osNotificationsEnabled) "OK" else "Blocked"} • Contacts=${if (diagnostics.readContactsGranted) "OK" else "No"} • ExactAlarm=${if (diagnostics.canScheduleExactAlarms) "OK" else "No"}"
+            )
+            DiagnosticStatusLine(
+                label = "Voice & Wake",
+                value = "Speech=${diagnostics.voiceSpeechState} • Wake=${diagnostics.wakeServiceStatus} • TTS=${diagnostics.ttsEngineMode}"
+            )
+            DiagnosticStatusLine(
+                label = "Reminders",
+                value = "Pending=${diagnostics.pendingRemindersCount} • Timers=${diagnostics.activeTimersCount} • Notifications=${if (diagnostics.globalNotificationsPaused) "Paused" else if (diagnostics.reminderNotificationsEnabled) "Active" else "Off"}"
+            )
+            DiagnosticStatusLine(
+                label = "Firebase & App Check",
+                value = "Init=${if (diagnostics.firebaseInitialized) "Ready" else "Deferred"} • Provider=${diagnostics.appCheckProvider} • Auth=${diagnostics.authMode}"
+            )
+            DiagnosticStatusLine(
+                label = "Cloud Sync Queue",
+                value = "${diagnostics.syncState} • Pending=${diagnostics.pendingSyncChangesCount} • Conflicts=${diagnostics.syncConflictCount} • Online=${diagnostics.isNetworkOnline}"
+            )
+            DiagnosticStatusLine(
+                label = "Last Error",
+                value = "${diagnostics.lastErrorCategory} ($errorTimeFormatted)"
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onCopyReport,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("copy_safe_diagnostics_btn"),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f))
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Copy Privacy-Safe Diagnostics Report", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticStatusLine(label: String, value: String) {
+    val colors = LocalYuzinColors.current
+    Column(modifier = Modifier.padding(vertical = 3.dp)) {
+        Text(text = label, color = colors.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(text = value, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
     }
 }

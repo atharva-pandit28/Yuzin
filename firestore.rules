@@ -1,0 +1,476 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidServerCreateTimestamps(data) {
+      return data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidServerUpdateTimestamps(data) {
+      return data.createdAt == existing().createdAt &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUnitNumber(val) {
+      return (val is int || val is float) && val >= 0 && val <= 1;
+    }
+
+    function isValidHour(val) {
+      return val is int && val >= 0 && val <= 23;
+    }
+
+    function isValidMinute(val) {
+      return val is int && val >= 0 && val <= 59;
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.userId == userId &&
+             data.displayName is string && data.displayName.size() <= 120 &&
+             data.authProvider is string && data.authProvider.size() >= 1 && data.authProvider.size() <= 40 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+             (!('activeNotificationDeviceId' in data) || (data.activeNotificationDeviceId is string && data.activeNotificationDeviceId.size() <= 128));
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.userId == userId &&
+             data.userName is string && data.userName.size() <= 80 &&
+             data.aiNickname is string && data.aiNickname.size() <= 80 &&
+             data.primaryLanguage is string && data.primaryLanguage.size() <= 40 &&
+             (!('secondaryLanguages' in data) || (data.secondaryLanguages is string && data.secondaryLanguages.size() <= 200)) &&
+             (!('voiceGender' in data) || (data.voiceGender is string && data.voiceGender.size() <= 30)) &&
+             (!('voiceName' in data) || (data.voiceName is string && data.voiceName.size() <= 100)) &&
+             (!('speakingSpeed' in data) || ((data.speakingSpeed is int || data.speakingSpeed is float) && data.speakingSpeed >= 0.25 && data.speakingSpeed <= 3.0)) &&
+             (!('speakingPitch' in data) || ((data.speakingPitch is int || data.speakingPitch is float) && data.speakingPitch >= 0.25 && data.speakingPitch <= 3.0)) &&
+             (!('autoSpeakResponse' in data) || data.autoSpeakResponse is bool) &&
+             (!('spokenResponseEnabled' in data) || data.spokenResponseEnabled is bool) &&
+             (!('voiceConversationEnabled' in data) || data.voiceConversationEnabled is bool) &&
+             (!('interruptWhileSpeaking' in data) || data.interruptWhileSpeaking is bool) &&
+             (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
+             (!('currentPresetName' in data) || (data.currentPresetName is string && data.currentPresetName.size() <= 100)) &&
+             (!('interests' in data) || (data.interests is string && data.interests.size() <= 500)) &&
+             (!('wakeWordPhrase' in data) || (data.wakeWordPhrase is string && data.wakeWordPhrase.size() <= 80)) &&
+             (!('memoryEnabled' in data) || data.memoryEnabled is bool) &&
+             (!('ttsEngineMode' in data) || (data.ttsEngineMode is string && data.ttsEngineMode.size() <= 30)) &&
+             (!('adaptivePacing' in data) || (data.adaptivePacing is string && data.adaptivePacing.size() <= 40)) &&
+             (!('conversationTone' in data) || (data.conversationTone is string && data.conversationTone.size() <= 60)) &&
+             (!('codeSwitchingStyle' in data) || (data.codeSwitchingStyle is string && data.codeSwitchingStyle.size() <= 40)) &&
+             (!('researchMode' in data) || (data.researchMode is string && data.researchMode.size() <= 20)) &&
+             (!('conversationGear' in data) || (data.conversationGear is string && data.conversationGear.size() <= 30)) &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidPersonalityPreferences(data, userId) {
+      return data.userId == userId &&
+             isValidUnitNumber(data.humor) &&
+             isValidUnitNumber(data.sarcasm) &&
+             isValidUnitNumber(data.darkHumor) &&
+             isValidUnitNumber(data.directness) &&
+             isValidUnitNumber(data.debate) &&
+             isValidUnitNumber(data.emotionalSupport) &&
+             isValidUnitNumber(data.verbosity) &&
+             isValidUnitNumber(data.formality) &&
+             isValidUnitNumber(data.curiosity) &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidProactivePreferences(data, userId) {
+      return data.userId == userId &&
+             data.proactiveEnabled is bool &&
+             data.checkInsEnabled is bool &&
+             (!('checkInFrequency' in data) || (data.checkInFrequency is string && data.checkInFrequency.size() <= 30)) &&
+             (!('checkInTimeHour' in data) || isValidHour(data.checkInTimeHour)) &&
+             (!('checkInTimeMinute' in data) || isValidMinute(data.checkInTimeMinute)) &&
+             data.dailySummaryEnabled is bool &&
+             (!('morningSummaryHour' in data) || isValidHour(data.morningSummaryHour)) &&
+             (!('morningSummaryMinute' in data) || isValidMinute(data.morningSummaryMinute)) &&
+             (!('eveningSummaryHour' in data) || isValidHour(data.eveningSummaryHour)) &&
+             (!('eveningSummaryMinute' in data) || isValidMinute(data.eveningSummaryMinute)) &&
+             (!('dailySummaryPreference' in data) || (data.dailySummaryPreference is string && data.dailySummaryPreference.size() <= 30)) &&
+             data.quietHoursEnabled is bool &&
+             (!('quietHoursStartHour' in data) || isValidHour(data.quietHoursStartHour)) &&
+             (!('quietHoursStartMinute' in data) || isValidMinute(data.quietHoursStartMinute)) &&
+             (!('quietHoursEndHour' in data) || isValidHour(data.quietHoursEndHour)) &&
+             (!('quietHoursEndMinute' in data) || isValidMinute(data.quietHoursEndMinute)) &&
+             (!('allowUrgentDuringQuietHours' in data) || data.allowUrgentDuringQuietHours is bool) &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidSession(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() <= 200 &&
+             data.summary is string && data.summary.size() <= 2000 &&
+             data.lastUpdated is int && data.lastUpdated >= 0 &&
+             data.deleted is bool &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidMessage(data, userId) {
+      return data.userId == userId &&
+             data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128 &&
+             data.sender in ['user', 'yuzin'] &&
+             data.text is string && data.text.size() <= 32000 &&
+             data.timestamp is int && data.timestamp >= 0 &&
+             (!('memoryExtracted' in data) || (data.memoryExtracted is string && data.memoryExtracted.size() <= 500)) &&
+             (!('researched' in data) || data.researched is bool) &&
+             (!('researchSourcesJson' in data) || (data.researchSourcesJson is string && data.researchSourcesJson.size() <= 16000)) &&
+             (!('researchStatus' in data) || (data.researchStatus is string && data.researchStatus.size() <= 40)) &&
+             (!('liveGemini' in data) || data.liveGemini is bool) &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.deleted is bool &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidMemory(data, userId) {
+      return data.userId == userId &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+             data.content is string && data.content.size() <= 2000 &&
+             data.confidence is string && data.confidence.size() <= 30 &&
+             data.layer is string && data.layer.size() <= 30 &&
+             data.timestamp is int && data.timestamp >= 0 &&
+             (!('sourceContext' in data) || (data.sourceContext is string && data.sourceContext.size() <= 500)) &&
+             data.lastAccessedAt is int && data.lastAccessedAt >= 0 &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.deleted is bool &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidNote(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() <= 200 &&
+             data.content is string && data.content.size() <= 20000 &&
+             data.noteCreatedAt is int && data.noteCreatedAt >= 0 &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.deleted is bool &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidTask(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() <= 500 &&
+             data.completed is bool &&
+             data.taskCreatedAt is int && data.taskCreatedAt >= 0 &&
+             (!('dueTimeEpochMillis' in data) || (data.dueTimeEpochMillis is int && data.dueTimeEpochMillis >= 0)) &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.deleted is bool &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidReminder(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() <= 300 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+             data.dueTimeEpochMillis is int && data.dueTimeEpochMillis >= 0 &&
+             data.completed is bool &&
+             data.snoozed is bool &&
+             data.snoozeCount is int && data.snoozeCount >= 0 && data.snoozeCount <= 1000 &&
+             (!('snoozeUntilEpochMillis' in data) || (data.snoozeUntilEpochMillis is int && data.snoozeUntilEpochMillis >= 0)) &&
+             data.recurrenceRule is string && data.recurrenceRule.size() <= 40 &&
+             data.category is string && data.category.size() <= 40 &&
+             data.reminderCreatedAt is int && data.reminderCreatedAt >= 0 &&
+             (!('deliveredAt' in data) || (data.deliveredAt is int && data.deliveredAt >= 0)) &&
+             (!('deliveredByDeviceId' in data) || (data.deliveredByDeviceId is string && data.deliveredByDeviceId.size() <= 128)) &&
+             data.status is string && data.status.size() <= 40 &&
+             (!('contactDisplayName' in data) || (data.contactDisplayName is string && data.contactDisplayName.size() <= 120)) &&
+             (!('contactPhoneNumber' in data) || (data.contactPhoneNumber is string && data.contactPhoneNumber.size() <= 40)) &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.deleted is bool &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidFollowUp(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() <= 300 &&
+             data.normalizedKey is string && data.normalizedKey.size() <= 200 &&
+             (!('contextSnippet' in data) || (data.contextSnippet is string && data.contextSnippet.size() <= 300)) &&
+             data.category is string && data.category.size() <= 40 &&
+             (!('suggestedTimeEpochMillis' in data) || (data.suggestedTimeEpochMillis is int && data.suggestedTimeEpochMillis >= 0)) &&
+             (!('sourceSessionId' in data) || (data.sourceSessionId is string && data.sourceSessionId.size() <= 128)) &&
+             (!('sourceTurnTimestamp' in data) || (data.sourceTurnTimestamp is int && data.sourceTurnTimestamp >= 0)) &&
+             data.status is string && data.status.size() <= 40 &&
+             data.userApproved is bool &&
+             data.followUpAttempts is int && data.followUpAttempts >= 0 && data.followUpAttempts <= 100 &&
+             (!('lastFollowedUpAt' in data) || (data.lastFollowedUpAt is int && data.lastFollowedUpAt >= 0)) &&
+             (!('snoozeUntilEpochMillis' in data) || (data.snoozeUntilEpochMillis is int && data.snoozeUntilEpochMillis >= 0)) &&
+             (!('notificationDeliveredAt' in data) || (data.notificationDeliveredAt is int && data.notificationDeliveredAt >= 0)) &&
+             data.followUpCreatedAt is int && data.followUpCreatedAt >= 0 &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0 &&
+             data.deleted is bool &&
+             data.updatedByDeviceId is string && data.updatedByDeviceId.size() >= 1 && data.updatedByDeviceId.size() <= 128;
+    }
+
+    function isValidDevice(data, userId) {
+      return data.userId == userId &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+             data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 30 &&
+             data.appVersion is string && data.appVersion.size() <= 40 &&
+             data.notificationsActive is bool &&
+             data.lastSeenAt is int && data.lastSeenAt >= 0;
+    }
+
+    match /users/{userId} {
+      // PII protection: strictly owner get/delete; no blanket list on /users
+      allow get, delete: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'authProvider', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'authProvider', 'activeNotificationDeviceId', 'createdAt', 'updatedAt']) &&
+                       isValidServerCreateTimestamps(incoming()) &&
+                       isValidUserAccount(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       isValidServerUpdateTimestamps(incoming()) &&
+                       isValidUserAccount(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'authProvider', 'activeNotificationDeviceId', 'updatedAt']);
+
+      match /settings/{settingId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && settingId in ['preferences', 'personality', 'proactive'];
+
+        allow create: if isOwner(userId) &&
+                         isValidServerCreateTimestamps(incoming()) && (
+                           (settingId == 'preferences' &&
+                            incoming().keys().hasAll(['userId', 'userName', 'aiNickname', 'primaryLanguage', 'clientUpdatedAt', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                            incoming().keys().hasOnly([
+                              'userId', 'userName', 'aiNickname', 'primaryLanguage', 'secondaryLanguages',
+                              'voiceGender', 'voiceName', 'speakingSpeed', 'speakingPitch',
+                              'autoSpeakResponse', 'spokenResponseEnabled', 'voiceConversationEnabled', 'interruptWhileSpeaking',
+                              'onboardingCompleted', 'currentPresetName', 'interests', 'wakeWordPhrase',
+                              'memoryEnabled', 'ttsEngineMode', 'adaptivePacing', 'conversationTone',
+                              'codeSwitchingStyle', 'researchMode', 'conversationGear',
+                              'clientUpdatedAt', 'updatedByDeviceId', 'createdAt', 'updatedAt'
+                            ]) &&
+                            isValidUserPreferences(incoming(), userId)) ||
+                           (settingId == 'personality' &&
+                            incoming().keys().hasAll(['userId', 'humor', 'sarcasm', 'darkHumor', 'directness', 'debate', 'emotionalSupport', 'verbosity', 'formality', 'curiosity', 'clientUpdatedAt', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                            incoming().keys().hasOnly(['userId', 'humor', 'sarcasm', 'darkHumor', 'directness', 'debate', 'emotionalSupport', 'verbosity', 'formality', 'curiosity', 'clientUpdatedAt', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                            isValidPersonalityPreferences(incoming(), userId)) ||
+                           (settingId == 'proactive' &&
+                            incoming().keys().hasAll(['userId', 'proactiveEnabled', 'checkInsEnabled', 'dailySummaryEnabled', 'quietHoursEnabled', 'clientUpdatedAt', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                            incoming().keys().hasOnly([
+                              'userId', 'proactiveEnabled', 'checkInsEnabled', 'checkInFrequency', 'checkInTimeHour', 'checkInTimeMinute',
+                              'dailySummaryEnabled', 'morningSummaryHour', 'morningSummaryMinute', 'eveningSummaryHour', 'eveningSummaryMinute', 'dailySummaryPreference',
+                              'quietHoursEnabled', 'quietHoursStartHour', 'quietHoursStartMinute', 'quietHoursEndHour', 'quietHoursEndMinute', 'allowUrgentDuringQuietHours',
+                              'clientUpdatedAt', 'updatedByDeviceId', 'createdAt', 'updatedAt'
+                            ]) &&
+                            isValidProactivePreferences(incoming(), userId))
+                         );
+
+        allow update: if isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) && (
+                           (settingId == 'preferences' &&
+                            isValidUserPreferences(incoming(), userId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'userName', 'aiNickname', 'primaryLanguage', 'secondaryLanguages',
+                              'voiceGender', 'voiceName', 'speakingSpeed', 'speakingPitch',
+                              'autoSpeakResponse', 'spokenResponseEnabled', 'voiceConversationEnabled', 'interruptWhileSpeaking',
+                              'onboardingCompleted', 'currentPresetName', 'interests', 'wakeWordPhrase',
+                              'memoryEnabled', 'ttsEngineMode', 'adaptivePacing', 'conversationTone',
+                              'codeSwitchingStyle', 'researchMode', 'conversationGear',
+                              'clientUpdatedAt', 'updatedByDeviceId', 'updatedAt'
+                            ])) ||
+                           (settingId == 'personality' &&
+                            isValidPersonalityPreferences(incoming(), userId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'humor', 'sarcasm', 'darkHumor', 'directness', 'debate', 'emotionalSupport', 'verbosity', 'formality', 'curiosity',
+                              'clientUpdatedAt', 'updatedByDeviceId', 'updatedAt'
+                            ])) ||
+                           (settingId == 'proactive' &&
+                            isValidProactivePreferences(incoming(), userId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'proactiveEnabled', 'checkInsEnabled', 'checkInFrequency', 'checkInTimeHour', 'checkInTimeMinute',
+                              'dailySummaryEnabled', 'morningSummaryHour', 'morningSummaryMinute', 'eveningSummaryHour', 'eveningSummaryMinute', 'dailySummaryPreference',
+                              'quietHoursEnabled', 'quietHoursStartHour', 'quietHoursStartMinute', 'quietHoursEndHour', 'quietHoursEndMinute', 'allowUrgentDuringQuietHours',
+                              'clientUpdatedAt', 'updatedByDeviceId', 'updatedAt'
+                            ]))
+                         );
+      }
+
+      match /sessions/{sessionId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(sessionId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'summary', 'lastUpdated', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'summary', 'lastUpdated', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidSession(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidSession(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'lastUpdated', 'deleted', 'updatedByDeviceId', 'updatedAt']);
+      }
+
+      match /messages/{messageId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(messageId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll(['userId', 'sessionId', 'sender', 'text', 'timestamp', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'sessionId', 'sender', 'text', 'timestamp', 'memoryExtracted', 'researched', 'researchSourcesJson', 'researchStatus', 'liveGemini', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidMessage(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidMessage(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'memoryExtracted', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'updatedAt']);
+      }
+
+      match /memories/{memoryId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(memoryId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         incoming().keys().hasAll(['userId', 'category', 'content', 'confidence', 'layer', 'timestamp', 'lastAccessedAt', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'category', 'content', 'confidence', 'layer', 'timestamp', 'sourceContext', 'lastAccessedAt', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidMemory(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidMemory(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['category', 'content', 'confidence', 'layer', 'sourceContext', 'lastAccessedAt', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'updatedAt']);
+      }
+
+      match /notes/{noteId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(noteId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(noteId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'content', 'noteCreatedAt', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'content', 'noteCreatedAt', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidNote(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(noteId) &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidNote(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'updatedAt']);
+      }
+
+      match /tasks/{taskId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(taskId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(taskId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'completed', 'taskCreatedAt', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'completed', 'taskCreatedAt', 'dueTimeEpochMillis', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidTask(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(taskId) &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidTask(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'completed', 'dueTimeEpochMillis', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'updatedAt']);
+      }
+
+      match /reminders/{reminderId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(reminderId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(reminderId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'dueTimeEpochMillis', 'completed', 'snoozed', 'snoozeCount', 'recurrenceRule', 'category', 'reminderCreatedAt', 'status', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'description', 'dueTimeEpochMillis', 'completed', 'snoozed', 'snoozeCount', 'snoozeUntilEpochMillis', 'recurrenceRule', 'category', 'reminderCreatedAt', 'deliveredAt', 'deliveredByDeviceId', 'status', 'contactDisplayName', 'contactPhoneNumber', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidReminder(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(reminderId) &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidReminder(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'dueTimeEpochMillis', 'completed', 'snoozed', 'snoozeCount', 'snoozeUntilEpochMillis', 'recurrenceRule', 'category', 'deliveredAt', 'deliveredByDeviceId', 'status', 'contactDisplayName', 'contactPhoneNumber', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'updatedAt']);
+      }
+
+      match /follow_ups/{followUpId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(followUpId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(followUpId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'normalizedKey', 'category', 'status', 'userApproved', 'followUpAttempts', 'followUpCreatedAt', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'normalizedKey', 'contextSnippet', 'category', 'suggestedTimeEpochMillis', 'sourceSessionId', 'sourceTurnTimestamp', 'status', 'userApproved', 'followUpAttempts', 'lastFollowedUpAt', 'snoozeUntilEpochMillis', 'notificationDeliveredAt', 'followUpCreatedAt', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'createdAt', 'updatedAt']) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidFollowUp(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(followUpId) &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidFollowUp(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'normalizedKey', 'contextSnippet', 'category', 'suggestedTimeEpochMillis', 'status', 'userApproved', 'followUpAttempts', 'lastFollowedUpAt', 'snoozeUntilEpochMillis', 'notificationDeliveredAt', 'clientUpdatedAt', 'deleted', 'updatedByDeviceId', 'updatedAt']);
+      }
+
+      match /devices/{deviceId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(deviceId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         incoming().keys().hasAll(['userId', 'deviceName', 'platform', 'appVersion', 'notificationsActive', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'deviceName', 'platform', 'appVersion', 'notificationsActive', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidDevice(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidDevice(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'platform', 'appVersion', 'notificationsActive', 'lastSeenAt', 'updatedAt']);
+      }
+    }
+  }
+}

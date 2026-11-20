@@ -69,15 +69,40 @@ object MemoryPrivacyFilter {
         return false
     }
 
+    private val OAUTH_TOKEN_PATTERN = Pattern.compile("""ya29\.[A-Za-z0-9_.\-]+""")
+    private val GOOGLE_KEY_PATTERN = Pattern.compile("""AIza[A-Za-z0-9_\-]{10,}""")
+    private val JWT_PATTERN = Pattern.compile("""eyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}(?:\.[A-Za-z0-9_\-]*)?""")
+    private val BEARER_PATTERN = Pattern.compile("""(?i)\bbearer\s+[A-Za-z0-9_.\-]+""")
+    private val VENDOR_TOKEN_PATTERN = Pattern.compile("""\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9_\-]{10,}|xox[bp]-[A-Za-z0-9_\-]{10,})""")
+    private val EMAIL_PATTERN = Pattern.compile("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
+    private val URL_QUERY_TOKEN_PATTERN = Pattern.compile("""(?i)([?&](?:key|token|auth|access_token|id_token|signature|sig)=)[^&\s]+""")
+
     /**
      * Sanitizes input text, replacing any accidental sensitive fragments with [REDACTED].
      */
     fun sanitize(text: String): String {
         var clean = text
         clean = PASSWORD_PATTERN.matcher(clean).replaceAll("$1: [REDACTED]")
+        clean = OAUTH_TOKEN_PATTERN.matcher(clean).replaceAll("[REDACTED_TOKEN]")
+        clean = GOOGLE_KEY_PATTERN.matcher(clean).replaceAll("[REDACTED_KEY]")
+        clean = JWT_PATTERN.matcher(clean).replaceAll("[REDACTED_JWT]")
+        clean = BEARER_PATTERN.matcher(clean).replaceAll("Bearer [REDACTED]")
+        clean = VENDOR_TOKEN_PATTERN.matcher(clean).replaceAll("[REDACTED_TOKEN]")
         clean = CREDIT_CARD_PATTERN.matcher(clean).replaceAll("[CARD REDACTED]")
         clean = SSN_PATTERN.matcher(clean).replaceAll("[SSN REDACTED]")
         clean = AADHAAR_PATTERN.matcher(clean).replaceAll("[ID REDACTED]")
         return clean
+    }
+
+    /**
+     * Redacts tokens, API keys, URL auth params, and email addresses from technical exception
+     * messages before writing logs or displaying diagnostic error details.
+     */
+    fun redactTechnicalError(raw: String, maxLength: Int = 300): String {
+        if (raw.isBlank()) return ""
+        var redacted = sanitize(raw)
+        redacted = URL_QUERY_TOKEN_PATTERN.matcher(redacted).replaceAll("$1[REDACTED]")
+        redacted = EMAIL_PATTERN.matcher(redacted).replaceAll("[REDACTED_EMAIL]")
+        return redacted.take(maxLength)
     }
 }

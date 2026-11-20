@@ -42,6 +42,7 @@ fun MemoriesScreen(
 ) {
     val memories by viewModel.memories.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
+    val colors = LocalYuzinColors.current
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedLayerFilter by remember { mutableStateOf("ALL") }
@@ -76,53 +77,60 @@ fun MemoriesScreen(
     }
 
     Scaffold(
-        containerColor = YuzinVoid,
+        containerColor = colors.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = YuzinVoid),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
                 title = {
                     Column {
                         Text(
                             text = "What Yuzin Remembers",
-                            color = YuzinTextPrimary,
+                            color = colors.textPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp
                         )
                         Text(
                             text = "$totalCount memories ($confirmedCount confirmed • $inferredCount inferred)",
-                            color = YuzinTextMuted,
+                            color = colors.textMuted,
                             fontSize = 11.sp
                         )
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = YuzinTextPrimary
+                            tint = colors.textPrimary
                         )
                     }
                 },
                 actions = {
                     IconButton(
                         onClick = { showAddDialog = true },
-                        modifier = Modifier.testTag("add_memory_button")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("add_memory_button")
                     ) {
                         Icon(
                             Icons.Default.Add,
                             contentDescription = "Add Memory",
-                            tint = YuzinCyanPrimary
+                            tint = colors.primary
                         )
                     }
                     IconButton(
                         onClick = { showClearConfirm = true },
-                        modifier = Modifier.testTag("clear_memories_button")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("clear_memories_button")
                     ) {
                         Icon(
                             Icons.Default.DeleteSweep,
                             contentDescription = "Clear Memories",
-                            tint = YuzinError
+                            tint = StateError
                         )
                     }
                 }
@@ -140,8 +148,8 @@ fun MemoriesScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(YuzinSurface)
-                    .border(1.dp, YuzinSurfaceBorder, RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -151,13 +159,13 @@ fun MemoriesScreen(
                         Icon(
                             imageVector = if (userProfile.memoryEnabled) Icons.Default.Lock else Icons.Default.LockOpen,
                             contentDescription = null,
-                            tint = if (userProfile.memoryEnabled) YuzinCyanPrimary else YuzinTextMuted,
+                            tint = if (userProfile.memoryEnabled) colors.primary else colors.textMuted,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Private Local Memory (Room)",
-                            color = YuzinTextPrimary,
+                            color = colors.textPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -167,7 +175,7 @@ fun MemoriesScreen(
                             "Stored strictly on device • Passwords & secrets blacklisted"
                         else
                             "Memory paused: Yuzin will not record or recall context",
-                        color = if (userProfile.memoryEnabled) YuzinTextSecondary else YuzinError,
+                        color = if (userProfile.memoryEnabled) colors.textSecondary else StateError,
                         fontSize = 11.sp
                     )
                 }
@@ -177,8 +185,8 @@ fun MemoriesScreen(
                         viewModel.updateProfile(userProfile.copy(memoryEnabled = it))
                     },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = YuzinCyanPrimary,
-                        checkedTrackColor = YuzinCyanPrimary.copy(alpha = 0.3f)
+                        checkedThumbColor = colors.primary,
+                        checkedTrackColor = colors.primary.copy(alpha = 0.3f)
                     )
                 )
             }
@@ -189,12 +197,15 @@ fun MemoriesScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search memories, projects, habits…", color = YuzinTextMuted, fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = YuzinTextSecondary) },
+                placeholder = { Text("Search memories, projects, habits…", color = colors.textMuted, fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = colors.textSecondary) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = YuzinTextMuted)
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = colors.textMuted)
                         }
                     }
                 },
@@ -203,12 +214,12 @@ fun MemoriesScreen(
                     .testTag("memory_search_input"),
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = YuzinCyanPrimary,
-                    unfocusedBorderColor = YuzinSurfaceBorder,
-                    focusedTextColor = YuzinTextPrimary,
-                    unfocusedTextColor = YuzinTextPrimary,
-                    focusedContainerColor = YuzinSurface,
-                    unfocusedContainerColor = YuzinSurface
+                    focusedBorderColor = colors.primary,
+                    unfocusedBorderColor = colors.outline,
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary,
+                    focusedContainerColor = colors.surface,
+                    unfocusedContainerColor = colors.surface
                 ),
                 singleLine = true
             )
@@ -235,13 +246,13 @@ fun MemoriesScreen(
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = YuzinCyanPrimary.copy(alpha = 0.2f),
-                            selectedLabelColor = YuzinCyanPrimary,
-                            containerColor = YuzinSurface,
-                            labelColor = YuzinTextSecondary
+                            selectedContainerColor = colors.primary.copy(alpha = 0.2f),
+                            selectedLabelColor = colors.primary,
+                            containerColor = colors.surface,
+                            labelColor = colors.textSecondary
                         ),
                         border = FilterChipDefaults.filterChipBorder(
-                            borderColor = if (isSelected) YuzinCyanPrimary else YuzinSurfaceBorder,
+                            borderColor = if (isSelected) colors.primary else colors.outline,
                             enabled = true,
                             selected = isSelected
                         )
@@ -263,20 +274,20 @@ fun MemoriesScreen(
                         Icon(
                             Icons.Default.Psychology,
                             contentDescription = null,
-                            tint = YuzinTextMuted,
+                            tint = colors.textMuted,
                             modifier = Modifier.size(52.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = if (searchQuery.isNotBlank()) "No matching memories found" else "No memories in this layer yet",
-                            color = YuzinTextSecondary,
+                            color = colors.textSecondary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Yuzin naturally forms memories as you talk, or you can add one directly.",
-                            color = YuzinTextMuted,
+                            color = colors.textMuted,
                             fontSize = 12.sp
                         )
                     }
@@ -351,18 +362,18 @@ fun MemoriesScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            containerColor = YuzinSurface,
+            containerColor = colors.surface,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Warning, contentDescription = null, tint = YuzinError)
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = StateError)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Clear All Memories?", color = YuzinTextPrimary, fontWeight = FontWeight.Bold)
+                    Text("Clear All Memories?", color = colors.textPrimary, fontWeight = FontWeight.Bold)
                 }
             },
             text = {
                 Text(
                     "This will permanently delete all $totalCount stored memories across all layers (Projects, Facts, Milestones, and Style preferences). Yuzin will forget everything and start fresh.",
-                    color = YuzinTextSecondary,
+                    color = colors.textSecondary,
                     fontSize = 13.sp
                 )
             },
@@ -372,14 +383,14 @@ fun MemoriesScreen(
                         viewModel.clearAllMemories()
                         showClearConfirm = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = YuzinError, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(containerColor = StateError, contentColor = Color.White)
                 ) {
                     Text("Delete Everything", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) {
-                    Text("Cancel", color = YuzinTextPrimary)
+                    Text("Cancel", color = colors.textPrimary)
                 }
             }
         )
@@ -393,23 +404,24 @@ private fun LayeredMemoryCard(
     onDelete: () -> Unit,
     onConfirm: () -> Unit
 ) {
+    val colors = LocalYuzinColors.current
     val dateStr = remember(item.timestamp) {
         SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(item.timestamp))
     }
 
     val layerColor = when (item.memoryLayer) {
-        MemoryLayer.PROJECT -> YuzinCyanPrimary
-        MemoryLayer.SEMANTIC -> YuzinVioletGlow
-        MemoryLayer.EPISODIC -> Color(0xFF4ADE80) // Emerald green
-        MemoryLayer.INTERACTION -> Color(0xFFFBBF24) // Amber
-        MemoryLayer.SHORT_TERM -> YuzinTextSecondary
+        MemoryLayer.PROJECT -> colors.primary
+        MemoryLayer.SEMANTIC -> colors.secondary
+        MemoryLayer.EPISODIC -> StateSuccess
+        MemoryLayer.INTERACTION -> colors.tertiary
+        MemoryLayer.SHORT_TERM -> colors.textSecondary
     }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = YuzinSurface),
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
         shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, YuzinSurfaceBorder)
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             // Header Row: Layer Badge, Category, Certainty Badge, Actions
@@ -442,12 +454,12 @@ private fun LayeredMemoryCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(YuzinSurfaceBorder.copy(alpha = 0.5f))
+                            .background(colors.outline.copy(alpha = 0.4f))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = item.category,
-                            color = YuzinTextSecondary,
+                            color = colors.textSecondary,
                             fontSize = 10.sp
                         )
                     }
@@ -458,19 +470,19 @@ private fun LayeredMemoryCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(YuzinCyanPrimary.copy(alpha = 0.12f))
+                                .background(colors.primary.copy(alpha = 0.12f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Icon(
                                 Icons.Default.CheckCircle,
                                 contentDescription = null,
-                                tint = YuzinCyanPrimary,
+                                tint = colors.primary,
                                 modifier = Modifier.size(11.dp)
                             )
                             Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = "Confirmed",
-                                color = YuzinCyanPrimary,
+                                color = colors.primary,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -480,19 +492,19 @@ private fun LayeredMemoryCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFFFBBF24).copy(alpha = 0.12f))
+                                .background(colors.tertiary.copy(alpha = 0.14f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Icon(
                                 Icons.Default.TipsAndUpdates,
                                 contentDescription = null,
-                                tint = Color(0xFFFBBF24),
+                                tint = colors.tertiary,
                                 modifier = Modifier.size(11.dp)
                             )
                             Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = "Inferred",
-                                color = Color(0xFFFBBF24),
+                                color = colors.tertiary,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -501,33 +513,38 @@ private fun LayeredMemoryCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Inline Confirm button if inferred
                     if (item.isInferred) {
                         IconButton(
                             onClick = onConfirm,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
                             Icon(
                                 Icons.Default.Check,
                                 contentDescription = "Confirm this memory",
-                                tint = YuzinCyanPrimary,
+                                tint = colors.primary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
                         Icon(
                             Icons.Default.Edit,
                             contentDescription = "Edit memory",
-                            tint = YuzinTextSecondary,
+                            tint = colors.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
                         Icon(
                             Icons.Default.Delete,
                             contentDescription = "Delete memory",
-                            tint = YuzinTextSecondary,
+                            tint = colors.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -539,7 +556,7 @@ private fun LayeredMemoryCard(
             // Memory Content
             Text(
                 text = item.content,
-                color = YuzinTextPrimary,
+                color = colors.textPrimary,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.Normal
@@ -550,7 +567,7 @@ private fun LayeredMemoryCard(
             // Footer: Timestamp and Source Context
             Text(
                 text = "Recorded $dateStr${if (item.sourceContext.isNotBlank()) " • ${item.sourceContext}" else ""}",
-                color = YuzinTextMuted,
+                color = colors.textMuted,
                 fontSize = 10.sp
             )
         }
@@ -568,6 +585,7 @@ private fun AddEditMemoryDialog(
     onDismiss: () -> Unit,
     onConfirm: (layer: String, category: String, content: String, confidence: String) -> Unit
 ) {
+    val colors = LocalYuzinColors.current
     var layer by remember { mutableStateOf(initialLayer) }
     var category by remember { mutableStateOf(initialCategory) }
     var content by remember { mutableStateOf(initialContent) }
@@ -589,12 +607,12 @@ private fun AddEditMemoryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = YuzinSurface,
-        title = { Text(title, color = YuzinTextPrimary, fontWeight = FontWeight.Bold) },
+        containerColor = colors.surface,
+        title = { Text(title, color = colors.textPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Layer Selector
-                Text("Memory Layer:", color = YuzinTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("Memory Layer:", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Spacer(modifier = Modifier.height(6.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -616,8 +634,8 @@ private fun AddEditMemoryDialog(
                             },
                             label = { Text(label, fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YuzinCyanPrimary.copy(alpha = 0.2f),
-                                selectedLabelColor = YuzinCyanPrimary
+                                selectedContainerColor = colors.primary.copy(alpha = 0.2f),
+                                selectedLabelColor = colors.primary
                             )
                         )
                     }
@@ -626,7 +644,7 @@ private fun AddEditMemoryDialog(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // Certainty Selector
-                Text("Certainty Status:", color = YuzinTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("Certainty Status:", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
@@ -634,8 +652,8 @@ private fun AddEditMemoryDialog(
                         onClick = { confidence = MemoryCertainty.CONFIRMED.displayName },
                         label = { Text("Confirmed Fact", fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = YuzinCyanPrimary.copy(alpha = 0.2f),
-                            selectedLabelColor = YuzinCyanPrimary
+                            selectedContainerColor = colors.primary.copy(alpha = 0.2f),
+                            selectedLabelColor = colors.primary
                         )
                     )
                     FilterChip(
@@ -643,8 +661,8 @@ private fun AddEditMemoryDialog(
                         onClick = { confidence = MemoryCertainty.INFERRED.displayName },
                         label = { Text("Inferred Preference", fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFFFBBF24).copy(alpha = 0.2f),
-                            selectedLabelColor = Color(0xFFFBBF24)
+                            selectedContainerColor = colors.tertiary.copy(alpha = 0.2f),
+                            selectedLabelColor = colors.tertiary
                         )
                     )
                 }
@@ -652,7 +670,7 @@ private fun AddEditMemoryDialog(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // Category Chips
-                Text("Category:", color = YuzinTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("Category:", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Spacer(modifier = Modifier.height(6.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -664,8 +682,8 @@ private fun AddEditMemoryDialog(
                             onClick = { category = cat },
                             label = { Text(cat, fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = YuzinCyanPrimary.copy(alpha = 0.2f),
-                                selectedLabelColor = YuzinCyanPrimary
+                                selectedContainerColor = colors.primary.copy(alpha = 0.2f),
+                                selectedLabelColor = colors.primary
                             )
                         )
                     }
@@ -677,15 +695,15 @@ private fun AddEditMemoryDialog(
                 OutlinedTextField(
                     value = content,
                     onValueChange = { content = it },
-                    placeholder = { Text("What should Yuzin remember? (e.g. Building an Android app in Jetpack Compose)", color = YuzinTextMuted, fontSize = 13.sp) },
+                    placeholder = { Text("What should Yuzin remember? (e.g. Building an Android app in Jetpack Compose)", color = colors.textMuted, fontSize = 13.sp) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(110.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = YuzinCyanPrimary,
-                        unfocusedBorderColor = YuzinSurfaceBorder,
-                        focusedTextColor = YuzinTextPrimary,
-                        unfocusedTextColor = YuzinTextPrimary
+                        focusedBorderColor = colors.primary,
+                        unfocusedBorderColor = colors.outline,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary
                     )
                 )
             }
@@ -699,8 +717,8 @@ private fun AddEditMemoryDialog(
                 },
                 enabled = content.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = YuzinCyanPrimary,
-                    contentColor = Color(0xFF001F29)
+                    containerColor = colors.primary,
+                    contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
                 )
             ) {
                 Text("Save Memory", fontWeight = FontWeight.Bold)
@@ -708,7 +726,7 @@ private fun AddEditMemoryDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = YuzinTextPrimary)
+                Text("Cancel", color = colors.textPrimary)
             }
         }
     )

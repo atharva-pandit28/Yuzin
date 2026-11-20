@@ -8,6 +8,7 @@ enum class AiDiagnosticCode {
     APP_CHECK_FAILURE,
     NETWORK_FAILURE,
     MODEL_UNAVAILABLE,
+    QUOTA_EXCEEDED,
     REQUEST_TIMEOUT,
     EMPTY_RESPONSE,
     OFFLINE_LOCAL_MODE
@@ -109,10 +110,21 @@ data class AiDiagnostic(
                 code = AiDiagnosticCode.MODEL_UNAVAILABLE,
                 summary = "Model Unavailable ($model)",
                 technicalDetails = details,
-                actionableGuidance = "Verify that Firebase AI Logic is enabled for your project in the Firebase Console.",
+                actionableGuidance = "Verify that model $model is deployed and supported on Firebase AI Logic for this project.",
                 isLiveGemini = false,
                 modelAttempted = model,
                 httpStatusCode = statusCode
+            )
+        }
+
+        fun quotaExceeded(details: String = "Quota or rate limit reached (HTTP 429)"): AiDiagnostic {
+            return AiDiagnostic(
+                code = AiDiagnosticCode.QUOTA_EXCEEDED,
+                summary = "Rate Limit / Quota Exceeded (HTTP 429)",
+                technicalDetails = details,
+                actionableGuidance = "API rate limit reached on project. Requests will resume once the quota window resets.",
+                isLiveGemini = false,
+                httpStatusCode = 429
             )
         }
 

@@ -14,8 +14,9 @@ data class UserProfile(
     val voiceName: String = "",
     val speakingSpeed: Float = 1.0f,
     val speakingPitch: Float = 1.0f,
-    val autoSpeakResponse: Boolean = true,
+    val autoSpeakResponse: Boolean = false,
     val spokenResponseEnabled: Boolean = true,
+    val voiceConversationEnabled: Boolean = false,
     val interruptWhileSpeaking: Boolean = true,
     val isOnboardingCompleted: Boolean = false,
     val currentPresetName: String = "The Sarcastic Best Friend",
@@ -46,10 +47,10 @@ data class UserProfile(
     val inferredEnglishCount: Int = 0,
     val researchMode: String = "AUTO", // "AUTO", "ALWAYS", "OFF"
 
-    // Phase 6: Proactive Companion & Automation (Strictly Opt-in)
+    // Phase 6 & 12: Proactive Companion & Automation (Strictly Opt-in)
     val proactiveEnabled: Boolean = false,
     val checkInsEnabled: Boolean = false,
-    val checkInFrequency: String = "ONCE_DAILY", // "OFF", "ONCE_DAILY", "TWICE_DAILY"
+    val checkInFrequency: String = "LOW", // "MINIMAL", "LOW", "BALANCED" (also supports legacy "ONCE_DAILY", "TWICE_DAILY", "EVERY_6_HOURS")
     val checkInTimeHour: Int = 14,
     val checkInTimeMinute: Int = 0,
     val dailySummaryEnabled: Boolean = false,
@@ -67,8 +68,26 @@ data class UserProfile(
     val globalNotificationsPaused: Boolean = false,
     val hasRequestedNotificationPermission: Boolean = false,
     val notificationPermissionDenied: Boolean = false,
+    val reminderNotificationsEnabled: Boolean = true,
+    val followUpNotificationsEnabled: Boolean = true,
+    val briefingNotificationsEnabled: Boolean = true,
+    val calendarAccessForBriefingEnabled: Boolean = false,
+    val lastCheckInDeliveredEpochMillis: Long = 0L,
+    val lastDailyBriefingDeliveredDateKey: String = "",
     val conversationGear: String = "ADAPTIVE", // "FRIEND", "ASSISTANT", "DEBATE", "ADAPTIVE"
-    val themeMode: String = "SYSTEM"           // "SYSTEM", "DARK", "LIGHT"
+    val themeMode: String = "SYSTEM",          // "SYSTEM", "DARK", "LIGHT"
+
+    // Phase 11: Quick Activation & Privacy Controls (All Opt-In / Default OFF)
+    val autoListenOnOpen: Boolean = false,
+    val notificationShortcutEnabled: Boolean = false,
+    val backgroundListeningEnabled: Boolean = false,
+
+    // Phase 13: Account & Cloud Sync Metadata (device-local flags stay local)
+    val ownerId: String = "local_user",
+    val profileUpdatedAt: Long = 0L,
+    val lastSyncedAt: Long = 0L,
+    val updatedByDeviceId: String = "",
+    val migratedGuestToUid: String = ""
 ) {
     fun toPersonalityProfile(): PersonalityProfile {
         return PersonalityProfile(
@@ -81,6 +100,124 @@ data class UserProfile(
             verbosity = verbosity,
             formality = formality,
             curiosity = curiosity
+        )
+    }
+
+    fun toOwnerSnapshot(targetOwnerId: String = ownerId): OwnerProfileSnapshot {
+        return OwnerProfileSnapshot(
+            ownerId = targetOwnerId,
+            userName = userName,
+            aiNickname = aiNickname,
+            primaryLanguage = primaryLanguage,
+            secondaryLanguages = secondaryLanguages,
+            voiceGender = voiceGender,
+            voiceName = voiceName,
+            speakingSpeed = speakingSpeed,
+            speakingPitch = speakingPitch,
+            autoSpeakResponse = autoSpeakResponse,
+            spokenResponseEnabled = spokenResponseEnabled,
+            voiceConversationEnabled = voiceConversationEnabled,
+            interruptWhileSpeaking = interruptWhileSpeaking,
+            isOnboardingCompleted = isOnboardingCompleted,
+            currentPresetName = currentPresetName,
+            interests = interests,
+            wakeWordPhrase = wakeWordPhrase,
+            memoryEnabled = memoryEnabled,
+            ttsEngineMode = ttsEngineMode,
+            humor = humor,
+            sarcasm = sarcasm,
+            darkHumor = darkHumor,
+            directness = directness,
+            debate = debate,
+            emotionalSupport = emotionalSupport,
+            verbosity = verbosity,
+            formality = formality,
+            curiosity = curiosity,
+            adaptivePacing = adaptivePacing,
+            conversationTone = conversationTone,
+            codeSwitchingStyle = codeSwitchingStyle,
+            researchMode = researchMode,
+            conversationGear = conversationGear,
+            proactiveEnabled = proactiveEnabled,
+            checkInsEnabled = checkInsEnabled,
+            checkInFrequency = checkInFrequency,
+            checkInTimeHour = checkInTimeHour,
+            checkInTimeMinute = checkInTimeMinute,
+            dailySummaryEnabled = dailySummaryEnabled,
+            morningSummaryHour = morningSummaryHour,
+            morningSummaryMinute = morningSummaryMinute,
+            eveningSummaryHour = eveningSummaryHour,
+            eveningSummaryMinute = eveningSummaryMinute,
+            dailySummaryPreference = dailySummaryPreference,
+            quietHoursEnabled = quietHoursEnabled,
+            quietHoursStartHour = quietHoursStartHour,
+            quietHoursStartMinute = quietHoursStartMinute,
+            quietHoursEndHour = quietHoursEndHour,
+            quietHoursEndMinute = quietHoursEndMinute,
+            allowUrgentDuringQuietHours = allowUrgentDuringQuietHours,
+            profileUpdatedAt = profileUpdatedAt,
+            lastSyncedAt = lastSyncedAt,
+            updatedByDeviceId = updatedByDeviceId,
+            migratedGuestToUid = migratedGuestToUid
+        )
+    }
+
+    fun applyOwnerSnapshotPreserveDeviceLocal(snapshot: OwnerProfileSnapshot): UserProfile {
+        return copy(
+            ownerId = snapshot.ownerId,
+            userName = snapshot.userName,
+            aiNickname = snapshot.aiNickname,
+            primaryLanguage = snapshot.primaryLanguage,
+            secondaryLanguages = snapshot.secondaryLanguages,
+            voiceGender = snapshot.voiceGender,
+            voiceName = snapshot.voiceName,
+            speakingSpeed = snapshot.speakingSpeed,
+            speakingPitch = snapshot.speakingPitch,
+            autoSpeakResponse = snapshot.autoSpeakResponse,
+            spokenResponseEnabled = snapshot.spokenResponseEnabled,
+            voiceConversationEnabled = snapshot.voiceConversationEnabled,
+            interruptWhileSpeaking = snapshot.interruptWhileSpeaking,
+            isOnboardingCompleted = snapshot.isOnboardingCompleted,
+            currentPresetName = snapshot.currentPresetName,
+            interests = snapshot.interests,
+            wakeWordPhrase = snapshot.wakeWordPhrase,
+            memoryEnabled = snapshot.memoryEnabled,
+            ttsEngineMode = snapshot.ttsEngineMode,
+            humor = snapshot.humor,
+            sarcasm = snapshot.sarcasm,
+            darkHumor = snapshot.darkHumor,
+            directness = snapshot.directness,
+            debate = snapshot.debate,
+            emotionalSupport = snapshot.emotionalSupport,
+            verbosity = snapshot.verbosity,
+            formality = snapshot.formality,
+            curiosity = snapshot.curiosity,
+            adaptivePacing = snapshot.adaptivePacing,
+            conversationTone = snapshot.conversationTone,
+            codeSwitchingStyle = snapshot.codeSwitchingStyle,
+            researchMode = snapshot.researchMode,
+            conversationGear = snapshot.conversationGear,
+            proactiveEnabled = snapshot.proactiveEnabled,
+            checkInsEnabled = snapshot.checkInsEnabled,
+            checkInFrequency = snapshot.checkInFrequency,
+            checkInTimeHour = snapshot.checkInTimeHour,
+            checkInTimeMinute = snapshot.checkInTimeMinute,
+            dailySummaryEnabled = snapshot.dailySummaryEnabled,
+            morningSummaryHour = snapshot.morningSummaryHour,
+            morningSummaryMinute = snapshot.morningSummaryMinute,
+            eveningSummaryHour = snapshot.eveningSummaryHour,
+            eveningSummaryMinute = snapshot.eveningSummaryMinute,
+            dailySummaryPreference = snapshot.dailySummaryPreference,
+            quietHoursEnabled = snapshot.quietHoursEnabled,
+            quietHoursStartHour = snapshot.quietHoursStartHour,
+            quietHoursStartMinute = snapshot.quietHoursStartMinute,
+            quietHoursEndHour = snapshot.quietHoursEndHour,
+            quietHoursEndMinute = snapshot.quietHoursEndMinute,
+            allowUrgentDuringQuietHours = snapshot.allowUrgentDuringQuietHours,
+            profileUpdatedAt = snapshot.profileUpdatedAt,
+            lastSyncedAt = snapshot.lastSyncedAt,
+            updatedByDeviceId = snapshot.updatedByDeviceId,
+            migratedGuestToUid = snapshot.migratedGuestToUid
         )
     }
 }

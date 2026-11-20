@@ -467,4 +467,143 @@ class YuzinUniversalKnowledgeTest {
         assertTrue("Directives must contain Core Thesis mandate", directives.contains("Core Thesis", ignoreCase = true))
         assertTrue("Directives must contain Himalayan or geological precision", directives.contains("Himalayan", ignoreCase = true) || directives.contains("plate tectonics", ignoreCase = true))
     }
+
+    // ==========================================
+    // 7. CRITICAL MANDATED 10-QUESTION REGRESSION & PROVENANCE TESTS (53-65)
+    // ==========================================
+
+    private fun assertHonestLocalFallback(response: com.example.domain.ai.AiResponse) {
+        assertFalse("Must preserve honest local fallback provenance", response.isLiveGemini)
+        val text = response.replyText
+        assertFalse("Must NOT contain generic template 'this concept'", text.contains("this concept", ignoreCase = true))
+        assertFalse("Must NOT contain canned filler 'revolve karta hai'", text.contains("revolve karta hai", ignoreCase = true))
+        assertFalse("Must NOT contain fake template 'structured logic'", text.contains("structured logic", ignoreCase = true))
+    }
+
+    @Test
+    fun test53_skyBlueRayleighScatteringMandate() = runBlocking {
+        val response = conversationEngine.getResponse("Why is the sky blue?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Must explain Rayleigh scattering", text.contains("Rayleigh", ignoreCase = true) || text.contains("scattering", ignoreCase = true))
+        assertTrue("Must explain atmospheric gases (nitrogen/oxygen)", text.contains("nitrogen", ignoreCase = true) || text.contains("oxygen", ignoreCase = true) || text.contains("atmosphere", ignoreCase = true))
+        assertTrue("Must mention wavelength", text.contains("wavelength", ignoreCase = true))
+        assertTrue("Must mention sunset fact", text.contains("sunset", ignoreCase = true) || text.contains("red", ignoreCase = true))
+    }
+
+    @Test
+    fun test54_exactPhysicalFailureQuery() = runBlocking {
+        // Exact user query that failed on physical device:
+        val response = conversationEngine.getResponse(
+            "Explain why the sky appears blue, in simple language, with one interesting fact.",
+            defaultProfile.copy(primaryLanguage = "Hinglish"),
+            defaultPersonality,
+            emptyList(),
+            emptyList()
+        )
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertFalse("Must NOT output ''This concept' ko seedhe aur articulate tarike se dekhein toh'", text.startsWith("'This concept'", ignoreCase = true))
+        assertTrue("Must explain Rayleigh Scattering in Hinglish", text.contains("Rayleigh", ignoreCase = true))
+        assertTrue("Must explain short blue wavelength scattering", text.contains("wavelength", ignoreCase = true) || text.contains("scatter", ignoreCase = true))
+        assertTrue("Must include sunset interesting fact", text.contains("sunset", ignoreCase = true) || text.contains("laal", ignoreCase = true))
+    }
+
+    @Test
+    fun test55_quantumComputingMandate() = runBlocking {
+        val response = conversationEngine.getResponse("Explain quantum computing simply.", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Must explain qubits or superposition", text.contains("qubit", ignoreCase = true) || text.contains("superposition", ignoreCase = true))
+    }
+
+    @Test
+    fun test56_mrnaVaccinesMandate() = runBlocking {
+        val response = conversationEngine.getResponse("How do mRNA vaccines work?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Must explain spike protein or antibodies", text.contains("spike", ignoreCase = true) || text.contains("antibodies", ignoreCase = true) || text.contains("nanoparticle", ignoreCase = true))
+    }
+
+    @Test
+    fun test57_worldWarOneMandate() = runBlocking {
+        val response = conversationEngine.getResponse("What caused World War 1?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Must mention Franz Ferdinand or alliances or Sarajevo", text.contains("Franz Ferdinand", ignoreCase = true) || text.contains("Sarajevo", ignoreCase = true) || text.contains("alliance", ignoreCase = true))
+    }
+
+    @Test
+    fun test58_photosynthesisMandate() = runBlocking {
+        val response = conversationEngine.getResponse("What is photosynthesis?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Must mention formula, sunlight, glucose or chlorophyll", text.contains("chlorophyll", ignoreCase = true) || text.contains("glucose", ignoreCase = true) || text.contains("light", ignoreCase = true))
+    }
+
+    @Test
+    fun test59_percentageMathCalculationMandate() = runBlocking {
+        val response = conversationEngine.getResponse("Calculate 15% of 850.", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Calculation must equal 127.5: got '$text'", text.contains("127.5"))
+    }
+
+    @Test
+    fun test60_theoryOfRelativityMandate() = runBlocking {
+        val response = conversationEngine.getResponse("Who developed the theory of relativity?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Must name Albert Einstein", text.contains("Einstein", ignoreCase = true))
+        assertTrue("Must describe Special or General Relativity", text.contains("Relativity", ignoreCase = true))
+    }
+
+    @Test
+    fun test61_blackHolesMandate() = runBlocking {
+        val response = conversationEngine.getResponse("Explain black holes in simple language.", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Must explain event horizon or gravitational singularity", text.contains("Event Horizon", ignoreCase = true) || text.contains("Singularity", ignoreCase = true) || text.contains("gravity", ignoreCase = true))
+    }
+
+    @Test
+    fun test62_sunsetsLookRedMandate() = runBlocking {
+        val response = conversationEngine.getResponse("Why do sunsets look red?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Must explain Rayleigh scattering / atmospheric distance", text.contains("Rayleigh", ignoreCase = true) || text.contains("path", ignoreCase = true) || text.contains("atmosphere", ignoreCase = true))
+        assertTrue("Must explain longer red wavelengths passing through", text.contains("red", ignoreCase = true) && (text.contains("wavelength", ignoreCase = true) || text.contains("scatter", ignoreCase = true)))
+    }
+
+    @Test
+    fun test63_ramVsStorageMandate() = runBlocking {
+        val response = conversationEngine.getResponse("What is the difference between RAM and storage?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertTrue("Must explain Volatile vs Non-Volatile persistence", text.contains("Volatile", ignoreCase = true) || text.contains("temporary", ignoreCase = true) || text.contains("permanent", ignoreCase = true))
+        assertTrue("Must explain speed difference", text.contains("speed", ignoreCase = true) || text.contains("latency", ignoreCase = true) || text.contains("MB/s", ignoreCase = true))
+    }
+
+    @Test
+    fun test64_multilingualCoverageHindiAndHinglish() = runBlocking {
+        val hindiResponse = conversationEngine.getResponse("आकाश नीला क्यों दिखाई देता है?", defaultProfile.copy(primaryLanguage = "Hindi"), defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(hindiResponse)
+        assertTrue("Hindi reply must mention रेले प्रकीर्णन or तरंगदैर्घ्य", hindiResponse.replyText.contains("रेले प्रकीर्णन") || hindiResponse.replyText.contains("तरंगदैर्घ्य"))
+
+        val hinglishRam = conversationEngine.getResponse("RAM aur storage mein kya difference hai?", defaultProfile.copy(primaryLanguage = "Hinglish"), defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(hinglishRam)
+        assertTrue("Hinglish RAM reply must discuss Volatile and speed", hinglishRam.replyText.contains("Volatile", ignoreCase = true) || hinglishRam.replyText.contains("Desk", ignoreCase = true))
+    }
+
+    @Test
+    fun test65_noGenericTemplateOnUnmatchedTopic() = runBlocking {
+        // Query completely outside knowledge base
+        val response = conversationEngine.getResponse("What is the administrative procedure for renewing a commercial fishing permit in Alaska?", defaultProfile, defaultPersonality, emptyList(), emptyList())
+        assertHonestLocalFallback(response)
+        val text = response.replyText
+        assertFalse("Must NOT claim 'this concept' revolves around structured logic", text.contains("structured logic", ignoreCase = true))
+        assertFalse("Must NOT contain 'revolve karta hai'", text.contains("revolve karta hai", ignoreCase = true))
+        assertTrue("Must honestly acknowledge offline limitation and offer supported subjects", text.contains("offline", ignoreCase = true) || text.contains("local database", ignoreCase = true))
+    }
 }
+

@@ -125,13 +125,48 @@ object ActionRegistry {
             type = ActionType.CREATE_REMINDER,
             description = "Create a reminder with alarm or notification",
             requiredParameters = listOf("title"),
-            optionalParameters = listOf("time", "date"),
+            optionalParameters = listOf("time", "date", "dueTime", "recurrenceRule"),
             requiredPermission = "com.android.alarm.permission.SET_ALARM",
             requiresConfirmationByDefault = false,
             examples = listOf(
-                "Remind me to call Rahul tomorrow at 10",
-                "Rahul ko call karne ka reminder daal do kal 10 baje",
-                "10 बजे कॉल करने का रिमाइंडर लगाओ"
+                "Remind me to call Mom at 7 PM",
+                "Kal subah 8 baje mujhe uthne ke liye remind karna",
+                "Remind me to submit my assignment tomorrow"
+            )
+        ),
+        ActionDefinition(
+            type = ActionType.MANAGE_REMINDER,
+            description = "List, edit/move, snooze, complete, or cancel scheduled reminders",
+            requiredParameters = listOf("operation"), // LIST, EDIT, SNOOZE, COMPLETE, CANCEL
+            optionalParameters = listOf("query", "dueTime", "scope", "snoozeMinutes"),
+            requiresConfirmationByDefault = false, // true for CANCEL/DELETE
+            examples = listOf(
+                "What reminders do I have today?",
+                "Move my gym reminder to 6 PM",
+                "Cancel my 7 PM reminder"
+            )
+        ),
+        ActionDefinition(
+            type = ActionType.MANAGE_TIMER,
+            description = "Check remaining time or cancel active timers",
+            requiredParameters = listOf("operation"), // CHECK, CANCEL
+            optionalParameters = listOf("label"),
+            requiresConfirmationByDefault = false,
+            examples = listOf(
+                "How much time is left on my timer?",
+                "Cancel my timer"
+            )
+        ),
+        ActionDefinition(
+            type = ActionType.MANAGE_NOTE,
+            description = "Search, list, edit, or delete saved notes",
+            requiredParameters = listOf("operation"), // LIST, SEARCH, EDIT, DELETE
+            optionalParameters = listOf("query", "content"),
+            requiresConfirmationByDefault = false, // true for DELETE
+            examples = listOf(
+                "Find my note about project deadline",
+                "Edit my deadline note to Monday",
+                "Delete my project note"
             )
         )
     )
@@ -144,9 +179,10 @@ object ActionRegistry {
 
     fun isConfirmationRequired(type: ActionType, parameters: Map<String, String>): Boolean {
         if (type == ActionType.SHARE_TEXT) return true
-        if (type == ActionType.MANAGE_TASK && parameters["operation"]?.equals("DELETE", ignoreCase = true) == true) {
-            return true
-        }
+        val op = parameters["operation"]?.uppercase() ?: ""
+        if (type == ActionType.MANAGE_TASK && op == "DELETE") return true
+        if (type == ActionType.MANAGE_NOTE && op == "DELETE") return true
+        if (type == ActionType.MANAGE_REMINDER && (op == "CANCEL" || op == "DELETE")) return true
         return getDefinition(type)?.requiresConfirmationByDefault ?: false
     }
 }
