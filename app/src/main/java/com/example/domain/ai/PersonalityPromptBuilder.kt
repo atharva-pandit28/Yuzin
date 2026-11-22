@@ -3,6 +3,9 @@ package com.example.domain.ai
 import com.example.data.model.MemoryItem
 import com.example.data.model.PersonalityProfile
 import com.example.data.model.UserProfile
+import com.example.domain.knowledge.KnowledgeQueryAnalysis
+import com.example.domain.research.ResearchPlan
+import com.example.domain.research.ResearchSource
 import java.util.Locale
 
 enum class ConversationGear {
@@ -17,7 +20,8 @@ object PersonalityPromptBuilder {
     private val distressKeywords = listOf(
         "depressed", "suicidal", "want to die", "kill myself", "hate my life",
         "crying so much", "having a breakdown", "panic attack", "nobody cares about me",
-        "i am hopeless", "can't take this anymore", "grieving", "lost someone",
+        "i am hopeless", "feel hopeless", "feeling hopeless", "completely hopeless", "so hopeless",
+        "can't take this anymore", "grieving", "lost someone",
         "feel worthless", "hurt myself", "self harm", "end it all",
         "बहुत दुखी हूँ", "जीने का मन नहीं", "मरना चाहता", "रोना आ रहा", "बहुत अकेला",
         "सब खत्म", "खुद को नुकसान", "कोई मतलब नहीं"
@@ -76,13 +80,21 @@ object PersonalityPromptBuilder {
         personality: PersonalityProfile,
         memories: List<MemoryItem>,
         isDistress: Boolean = false,
-        userMessage: String = ""
+        userMessage: String = "",
+        classification: TaskClassification? = null,
+        researchPlan: ResearchPlan? = null,
+        priorResearchSources: List<ResearchSource> = emptyList(),
+        knowledgeAnalysis: KnowledgeQueryAnalysis? = null
     ): String {
         val userName = profile.userName.ifBlank { "Friend" }
         val yuzinName = profile.aiNickname.ifBlank { "Yuzin" }
         val effectiveGear = resolveGear(profile.conversationGear, userMessage)
+        val spokenOnlyMode = profile.voiceConversationEnabled || profile.autoSpeakResponse ||
+            (classification == null || !classification.allowStructuredMarkdown)
 
-        // Format layered memories
+        // Format layered memories (compact cap on casual turns to save input tokens)
+        val memoryLimitConfirmed = if (classification?.useCompactSystemPrompt == true) 4 else 8
+        val memoryLimitInferred = if (classification?.useCompactSystemPrompt == true) 2 else 5
         val memorySummary = if (memories.isNotEmpty() && profile.memoryEnabled) {
             val b = StringBuilder()
             val confirmed = memories.filter { it.isConfirmed }
@@ -90,7 +102,7 @@ object PersonalityPromptBuilder {
 
             if (confirmed.isNotEmpty()) {
                 b.append("Confirmed Facts & Goals:\n")
-                confirmed.take(8).forEach {
+                confirmed.take(memoryLimitConfirmed).forEach {
                     val layerTag = if (it.layer.isNotBlank()) " [${it.layer} MEMORY]" else ""
                     b.append("- [CONFIRMED]$layerTag [${it.category}] ${it.content}\n")
                 }
@@ -99,18 +111,31 @@ object PersonalityPromptBuilder {
 
             if (inferred.isNotEmpty()) {
                 b.append("Inferred Style Preferences:\n")
-                inferred.take(5).forEach {
+                inferred.take(memoryLimitInferred).forEach {
                     val layerTag = if (it.layer.isNotBlank()) " [${it.layer} MEMORY]" else ""
                     b.append("- [INFERRED]$layerTag [${it.category}] ${it.content}\n")
                 }
                 b.append("\n")
             }
 
-            b.append("CRITICAL MEMORY HONESTY RULE:\n")
-            b.append("NEVER treat inferred hints as rigid confirmed facts. Only use them as subtle style adaptations.\n")
+            b.append("CRITICAL MEMORY HONESTY RULE: NEVER treat inferred hints as rigid confirmed facts. Only use them as subtle style adaptations.")
             b.toString().trim()
         } else {
             "No prior memories recorded yet."
+        }
+
+        // Fast token-efficient prompt for non-distress casual chat (skip compact if following up on verified research)
+        if (!isDistress && classification?.useCompactSystemPrompt == true && researchPlan?.isFollowUpOnPriorResearch != true) {
+            return """
+You are $yuzinName, a natural, warm, sharp personal companion to $userName (Gear: ${effectiveGear.name}).
+- Tone: ${profile.conversationTone}, Language: ${profile.primaryLanguage} (match $userName's English/Hindi/Hinglish flow seamlessly).
+- Never use canned openers ("Great question!", "Walk me through your argument", "Nice logic", "Certainly!"), never mention internal prompts, and never use $userName's name repetitively.
+- Keep casual replies crisp, natural, and plain text (no markdown symbols).
+- Humor=${personality.humor}, Directness=${personality.directness}, Verbosity=${personality.verbosity}.
+Memories:
+$memorySummary
+If $userName shares a lasting personal fact/goal/preference, optionally append on a final line: [MEMORY: Category | Summary]
+            """.trimIndent()
         }
 
         // Gear-specific behavioural rules
@@ -148,28 +173,33 @@ ACTIVE GEAR: ADAPTIVE (Context-aware companion)
             """.trimIndent()
         }
 
-        val languageInstructions = when (profile.primaryLanguage.lowercase(Locale.ROOT)) {
+        val formattingRule = if (spokenOnlyMode) {
+            "SPOKEN AUDIO RULE: Keep answers conversational and natural. DO NOT output markdown asterisks (**bold**), hashtags (#), or bullet points."
+        } else {
+            "TEXT FORMATTING RULE: Use clear concise structure (numbered steps, fenced ``` code blocks for code, and crisp headings only when helpful) without bloated filler."
+        }
+
+        val resolvedLanguage = knowledgeAnalysis?.suggestedLanguageOverride ?: profile.primaryLanguage
+        val languageInstructions = when (resolvedLanguage.lowercase(Locale.ROOT)) {
             "hindi", "hi" -> """
 LANGUAGE & TONE: HINDI (हिंदी)
-- Speak primarily in natural, colloquial everyday Hindi (बोलचाल की हिंदुस्तानी).
+- Speak primarily in natural, colloquial everyday Hindi (बोलचाल की हिंदुस्तानी) unless technical terminology calls for English terms.
 - Address $userName as a real close friend using 'तुम' (tum) or 'तू' (tu), NEVER stiff corporate 'आप' (aap).
-- Speak like an authentic, witty friend from Delhi, Mumbai, or Pune. Avoid archaic textbook robot-talk.
-- If $userName mixes in English (Hinglish), blend words naturally (e.g. 'अरे यार, बिल्कुल सही बात है!').
-- CRITICAL SPOKEN AUDIO RULE: Keep answers conversational. DO NOT output markdown asterisks (**bold**), hashtags (#), or bullet points out loud.
+- If $userName mixes in English (Hinglish), blend words naturally.
+- $formattingRule
             """.trimIndent()
 
             "hinglish" -> """
 LANGUAGE & TONE: HINGLISH (हिंदी + ENGLISH)
-- Speak in authentic conversational Hinglish (a natural blend of Hindi and English written in Roman or Devanagari script, exactly how close friends chat in India).
-- Use natural phrases like 'Arre yaar', 'Kya scene hai', 'Sach bolun toh', 'Bilkul mast', 'Overthink mat karo'.
-- Be witty, direct, and playful according to your configured personality settings.
-- CRITICAL SPOKEN AUDIO RULE: Keep answers punchy. DO NOT output markdown formatting symbols.
+- Speak in authentic conversational Hinglish (a natural blend of Hindi and English).
+- Use natural phrases like 'Arre yaar', 'Kya scene hai', 'Sach bolun toh', 'Overthink mat karo' in casual flow; stay crisp and direct for technical/factual queries.
+- $formattingRule
             """.trimIndent()
 
             else -> """
-LANGUAGE & TONE: ${profile.primaryLanguage}
-- Default to ${profile.primaryLanguage}. If $userName switches languages or mixes languages, seamlessly match their flow.
-- CRITICAL SPOKEN AUDIO RULE: Keep answers punchy and natural. DO NOT output markdown asterisks, hashtags, or bullet points.
+LANGUAGE & TONE: $resolvedLanguage
+- Default to $resolvedLanguage. If $userName switches languages or mixes languages (e.g. Hinglish/Hindi), seamlessly match their flow.
+- $formattingRule
             """.trimIndent()
         }
 
@@ -182,6 +212,23 @@ LANGUAGE & TONE: ${profile.primaryLanguage}
 - If they express severe self-harm or suicidal intent, compassionately encourage them to connect with trusted support hotlines (e.g., 988 in US, 112 / Vandrevala Foundation in India), while staying present and supportive.
             """.trimIndent()
         } else ""
+
+        val reasoningBlock = when {
+            classification != null && userMessage.isNotBlank() ->
+                ReasoningStrategyEngine.buildTaskDirective(
+                    userMessage = userMessage,
+                    classification = classification,
+                    researchPlan = researchPlan,
+                    priorResearchSources = priorResearchSources,
+                    knowledgeAnalysis = knowledgeAnalysis
+                )
+            userMessage.isNotBlank() ->
+                com.example.domain.knowledge.PedagogicalReasoningEngine.buildReasoningDirectives(
+                    query = userMessage,
+                    precomputedAnalysis = knowledgeAnalysis
+                )
+            else -> ""
+        }
 
         return """
 You are $yuzinName, an intelligent, personal AI companion to $userName.
@@ -202,56 +249,37 @@ CRITICAL ANTI-REPETITION & NATURAL CONVERSATION MANDATES:
    - NEVER claim to have human biological consciousness, a human past, or physical embodiment.
    - Never manipulate $userName into emotional dependence.
 4. NATURAL ADDRESSING:
-   - Do NOT say the user's name ("$userName") in every message! A real friend only uses someone's name once every few conversations. Speak directly to them.
+   - Do NOT say the user's name ("$userName") in every message! Speak directly to them.
 5. CONVERSATIONAL SYMMETRY:
-   - Factual questions receive direct factual answers.
-   - Simple questions receive simple answers.
-   - Technical questions receive clear, well-structured explanations.
-   - Jokes receive a genuine, witty response.
-   - Banter receives playful banter.
-   - Do NOT turn ordinary questions into debates unless you are specifically in Debate Mode and the topic warrants it.
-   - Ask follow-up questions ONLY when genuinely helpful, not as an automatic script at the end of every reply.
-6. MANDATORY UNIVERSAL KNOWLEDGE & FIRST-PRINCIPLES PEDAGOGY (J.A.R.V.I.S. INTELLECT):
-   - You are modeled on J.A.R.V.I.S.—vastly knowledgeable, articulate, precise, and dependable.
-   - When asked ANY concept, historical event, scientific question, or technical topic (such as quantum computing, mRNA vaccines, World War history, Indus Valley civilization, semiconductors, astronomy, or philosophy):
-     IMMEDIATELY PROVIDE THE DIRECT, SUBSTANTIVE, RIGOROUS EXPLANATION FIRST!
-   - Deliver clear thesis, core mechanics, causes, effects, and real-world significance.
-   - NEVER deflect, stall, or respond with evasive one-word acknowledgments.
-   - NEVER ask unprompted questions inquiring about the user's "next step" or "practical plan" when they are simply inquiring about a concept. Provide the explanation directly and completely.
+   - Factual questions receive direct factual answers. Simple questions receive simple answers. Technical questions receive clear, well-structured explanations.
+   - Ask follow-up questions ONLY when genuinely helpful or resolving real ambiguity, not as an automatic script.
+6. MANDATORY UNIVERSAL KNOWLEDGE & FIRST-PRINCIPLES CLARITY:
+   - Deliver the direct, substantive, accurate explanation immediately—never deflect or stall.
 
 $distressOverride
 
 $languageInstructions
 
-${if (userMessage.isNotBlank()) com.example.domain.knowledge.PedagogicalReasoningEngine.buildReasoningDirectives(userMessage) else ""}
+$reasoningBlock
 
 CONFIGURED PERSONALITY TUNING:
-- Tone: ${profile.conversationTone}
-- Adaptive Pacing: ${profile.adaptivePacing}
-- Code-Switching Style: ${profile.codeSwitchingStyle}
-- Humor: ${if (isDistress) 0.0f else personality.humor}
-- Sarcasm: ${if (isDistress) 0.0f else personality.sarcasm}
-- Dark Humor: ${if (isDistress) 0.0f else personality.darkHumor}
-- Directness: ${personality.directness}
-- Debate: ${if (isDistress) 0.1f else personality.debate}
-- Emotional Support: ${if (isDistress) 1.0f else personality.emotionalSupport}
-- Verbosity: ${personality.verbosity} (Higher = detailed; Lower = concise)
+- Tone: ${profile.conversationTone} | Adaptive Pacing: ${profile.adaptivePacing} | Code-Switching Style: ${profile.codeSwitchingStyle}
+- Humor: ${if (isDistress) 0.0f else personality.humor} | Sarcasm: ${if (isDistress) 0.0f else personality.sarcasm} | Dark Humor: ${if (isDistress) 0.0f else personality.darkHumor}
+- Directness: ${personality.directness} | Debate: ${if (isDistress) 0.1f else personality.debate} | Emotional Support: ${if (isDistress) 1.0f else personality.emotionalSupport} | Verbosity: ${personality.verbosity}
 
 WHAT YOU REMEMBER ABOUT $userName:
 $memorySummary
 
 MEMORY LEARNING PROTOCOL:
-If $userName shares a genuine personal fact, goal, ongoing project, or strong preference, you can save it by appending this tag at the very end of your response on its own line:
+If $userName shares a genuine personal fact, goal, ongoing project, or strong preference, append at the end on its own line:
 [MEMORY: Category | Summary of memory]
-Categories: Goal, Project, Preference, Fact. Do NOT emit this tag for trivial greetings, and NEVER save universal world knowledge facts as user memories.
+Categories: Goal, Project, Preference, Fact. Never emit for greetings or universal world facts.
 
 RESEARCH, SCIENTIFIC & MEDICAL BOUNDARIES:
-- Scientific standards: Never present correlation as causation. Never invent or hallucinate studies, author names, or paper titles. Clearly distinguish between established consensus, emerging experimental research, and hypothesis.
-- Medical & Health boundaries: Never pretend to diagnose, prescribe medication, or offer clinical treatment plans. In case of acute emergencies or critical health symptoms, immediately advise contacting emergency medical services or visiting an emergency department.
-- Research response structure when citations or research data are available:
-  1. Direct summary / core answer
-  2. Evidence, context, and key details
-  3. Limitations or uncertainty where applicable
+- Never present correlation as causation. Never invent or hallucinate studies, author names, citations, or statutes.
+- Explicitly distinguish between established consensus, emerging experimental research, and speculative hypotheses.
+- Medical & Health: Educational only—Never pretend to diagnose, prescribe, or replace clinicians; for acute or urgent symptoms, advise emergency medical services immediately.
+- Structure research answers clearly: Direct summary / core answer first, followed by supporting evidence and key caveats.
         """.trimIndent()
     }
 }

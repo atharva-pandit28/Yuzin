@@ -630,7 +630,7 @@ object ActionParser {
         // 4. LIST notes: "Show my notes", "List all notes", "What notes do I have?"
         val isList = listOf(
             "show my notes", "show notes", "list notes", "list my notes", "what notes",
-            "read my notes", "mere notes dikhao", "notes dikhao", "नोट्स दिखाओ"
+            "read my notes", "open my notes", "open notes", "mere notes dikhao", "notes dikhao", "नोट्स दिखाओ"
         ).any { lower.contains(it) || clean.contains(it) }
         if (isList) {
             return ActionRequest(
@@ -857,41 +857,69 @@ object ActionParser {
 
     private fun parseOpenApp(clean: String, lower: String): ActionRequest? {
         val knownApps = listOf(
-            "spotify", "youtube", "whatsapp", "camera", "maps", "chrome",
-            "calculator", "settings", "clock", "gmail", "twitter", "instagram",
-            "phone", "messages", "gallery", "linkedin", "telegram", "uber", "zomato"
+            "spotify", "youtube", "whatsapp", "camera", "maps", "google maps", "chrome",
+            "google chrome", "calculator", "settings", "clock", "gmail", "twitter", "instagram",
+            "phone", "messages", "gallery", "photos", "linkedin", "telegram", "uber", "zomato"
         )
 
-        val patternEng = Pattern.compile("""(?i)\b(?:open|launch|start(?:\s+app)?)\s+([a-zA-Z0-9 ]+)\b""")
-        val mEng = patternEng.matcher(clean)
-        if (mEng.find()) {
-            val app = mEng.group(1)?.trim().orEmpty()
-            if (app.isNotBlank() && app.length < 25 &&
-                !app.startsWith("my ") &&
-                !app.contains("note", true) &&
-                !app.contains("task", true) &&
-                !app.contains("timer", true) &&
-                !app.contains("reminder", true)
-            ) {
-                return ActionRequest(
-                    actionType = ActionType.OPEN_APP,
-                    parameters = mapOf("appName" to app),
-                    summary = "Open $app",
-                    requiresConfirmation = false
-                )
+        val nonAppObjects = setOf(
+            "question", "questions", "mind", "source", "ended", "door", "window",
+            "file", "files", "tab", "tabs", "link", "url", "website", "site", "chat",
+            "conversation", "arms", "house", "air", "field", "water", "letter", "secret",
+            "book", "market", "session", "issue", "ticket", "pull request", "account",
+            "eyes", "discussion", "topic"
+        )
+
+        fun isExcludedPhrase(candidate: String): Boolean {
+            val cLower = candidate.trim().lowercase()
+            if (cLower.isBlank() || cLower.length >= 32) return true
+            if (cLower.startsWith("my ") || cLower.startsWith("a ") || cLower.startsWith("an ")) return true
+            if (cLower.contains("note") || cLower.contains("task") ||
+                cLower.contains("timer") || cLower.contains("reminder") ||
+                cLower.contains("alarm") || cLower.contains("calendar")
+            ) return true
+            if (cLower in nonAppObjects) return true
+            if (nonAppObjects.any { nonApp -> cLower.startsWith("$nonApp ") || cLower.endsWith(" $nonApp") }) {
+                return true
+            }
+            return false
+        }
+
+        fun cleanCapturedApp(rawApp: String): String {
+            return rawApp.trim()
+                .replace(Regex("""(?i)^(?:up|the|my|app)\s+"""), "")
+                .replace(Regex("""(?i)\s+(?:app|application|ko|for me|please|right now|now|on my phone)$"""), "")
+                .replace(Regex("""(?i)\s+(?:app|application)$"""), "")
+                .trim()
+        }
+
+        // Guard against conversational uses like "what is an open question" or "tell me about open source"
+        val conversationalOpenPrefix = Regex("""(?i)\b(?:an|a|the|is|are|about|have|has|with|for)\s+(?:open|launch|start)\b""")
+        if (!conversationalOpenPrefix.containsMatchIn(lower)) {
+            val patternEng = Pattern.compile(
+                """(?i)^(?:can you |could you |please |just |now )*(?:open(?:\s+up)?|launch|start(?:\s+the)?)\s+([a-zA-Z0-9][a-zA-Z0-9 ._-]{0,30})\b"""
+            )
+            val mEng = patternEng.matcher(clean)
+            if (mEng.find()) {
+                val app = cleanCapturedApp(mEng.group(1).orEmpty())
+                if (!isExcludedPhrase(app)) {
+                    return ActionRequest(
+                        actionType = ActionType.OPEN_APP,
+                        parameters = mapOf("appName" to app),
+                        summary = "Open $app",
+                        requiresConfirmation = false
+                    )
+                }
             }
         }
 
-        val patternHin = Pattern.compile("""(?i)(?:^|\s+)([a-zA-Z0-9\u0900-\u097F]+)\s+(?:kholo|chalu karo|open karo|start karo|खोलो|चालू करो|शुरू करो)(?:\s+|$)""")
+        val patternHin = Pattern.compile(
+            """(?i)(?:^|\s+)(?:mere phone mein\s+|phone mein\s+|abhi\s+)?([a-zA-Z0-9\u0900-\u097F]+(?:\s+[a-zA-Z0-9\u0900-\u097F]+){0,2})\s+(?:app\s+|ko\s+)?(?:kholo|khol do|chalu karo|chalao|open karo|start karo|खोलो|खोल दो|चालू करो|शुरू करो)(?:\s+|$)"""
+        )
         val mHin = patternHin.matcher(clean)
         if (mHin.find()) {
-            val app = mHin.group(1)?.trim().orEmpty()
-            if (app.isNotBlank() && app.length < 25 &&
-                !app.contains("note", true) &&
-                !app.contains("task", true) &&
-                !app.contains("timer", true) &&
-                !app.contains("reminder", true)
-            ) {
+            val app = cleanCapturedApp(mHin.group(1).orEmpty())
+            if (!isExcludedPhrase(app)) {
                 return ActionRequest(
                     actionType = ActionType.OPEN_APP,
                     parameters = mapOf("appName" to app),
@@ -902,11 +930,14 @@ object ActionParser {
         }
 
         for (ka in knownApps) {
-            if (lower.contains("open $ka") || lower.contains("$ka kholo")) {
+            if (lower.contains("open $ka") || lower.contains("launch $ka") || lower.contains("$ka kholo")) {
+                val formatted = ka.split(" ").joinToString(" ") { word ->
+                    word.replaceFirstChar { it.uppercase() }
+                }
                 return ActionRequest(
                     actionType = ActionType.OPEN_APP,
-                    parameters = mapOf("appName" to ka.replaceFirstChar { it.uppercase() }),
-                    summary = "Open ${ka.replaceFirstChar { it.uppercase() }}",
+                    parameters = mapOf("appName" to formatted),
+                    summary = "Open $formatted",
                     requiresConfirmation = false
                 )
             }

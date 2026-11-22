@@ -58,23 +58,26 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (BuildConfig.DEBUG) {
-            // 2. Debug: Read debug token from Intent extra
+            // 2. Debug: Read debug token from Intent extra or verify existing persisted debug secret
+            val persistenceKey = app.persistenceKey
+            val prefs = context.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX$persistenceKey",
+                Context.MODE_PRIVATE
+            )
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
+            val persistedSecret = prefs.getString(DEBUG_SECRET_KEY, null)
 
             if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = app.persistenceKey
-                val prefs = context.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
-                )
                 // CRITICAL: MUST use commit() instead of apply() so the secret is written
                 // synchronously before DebugAppCheckProviderFactory reads it.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
+                Log.d(TAG, "App Check debug secret configured from launch intent.")
+            } else if (!persistedSecret.isNullOrEmpty()) {
+                Log.d(TAG, "App Check using previously persisted debug secret.")
             } else {
-                Log.w(TAG, "No debug token found in Intent extra.")
+                Log.w(TAG, "No debug token in Intent extra; DebugAppCheckProviderFactory will generate/require a registered Logcat debug UUID on device.")
             }
 
             FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
@@ -83,7 +86,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             AppCheckStatusTracker.latestStatus = AppCheckRuntimeStatus(
                 firebaseInitialized = true,
                 providerName = "DEBUG_PROVIDER",
-                debugTokenProvided = !debugToken.isNullOrEmpty(),
+                debugTokenProvided = !debugToken.isNullOrEmpty() || !persistedSecret.isNullOrEmpty(),
                 configuredAtMillis = now
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")

@@ -24,6 +24,9 @@ import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.AppDatabase
+import com.example.domain.action.ActionParser
+import com.example.domain.action.ActionType
+import com.example.domain.action.AppLauncherHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -323,19 +326,72 @@ class WakePhraseService : Service() {
     }
 
     private fun launchMainActivity(trailingCommand: String) {
+        val trimmedCommand = trailingCommand.trim()
+        val isForeground = QuickActivationHelper.isAppInForeground()
+
+        // If triggered while Yuzin is already in the foreground, deliver directly via broadcast
+        // so the active ViewModel executes the command or opens listening once without relaunching UI.
+        if (isForeground) {
+            val broadcastIntent = Intent(ACTION_WAKE_ACTIVATED).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_TRAILING_COMMAND, trimmedCommand)
+            }
+            sendBroadcast(broadcastIntent)
+            return
+        }
+
+        // Handle direct voice app-launch commands cleanly while respecting Android BAL restrictions.
+        if (trimmedCommand.isNotBlank()) {
+            val parsed = ActionParser.parseCommand(trimmedCommand)
+            if (parsed?.actionType == ActionType.OPEN_APP) {
+                val appName = parsed.parameters["appName"].orEmpty()
+                val result = AppLauncherHelper.executeAppLaunch(
+                    context = this,
+                    rawAppName = appName,
+                    isForeground = false
+                )
+                if (!result.isSuccess) {
+                    QuickActivationHelper.postWakeHandoffNotification(
+                        context = this,
+                        title = "App not opened",
+                        body = result.message,
+                        trailingCommand = trimmedCommand
+                    )
+                }
+                return
+            }
+        }
+
+        // Background wake activation: post compliant user-tappable handoff notification and
+        // only attempt direct activity launch inside a guarded try/catch.
+        val handoffTitle = if (trimmedCommand.isNotBlank()) {
+            "Yuzin heard a request"
+        } else {
+            "Yuzin is listening"
+        }
+        val handoffBody = if (trimmedCommand.isNotBlank()) {
+            "Tap to continue: \"$trimmedCommand\""
+        } else {
+            "Tap to finish your voice request with Yuzin."
+        }
+        QuickActivationHelper.postWakeHandoffNotification(
+            context = this,
+            title = handoffTitle,
+            body = handoffBody,
+            trailingCommand = trimmedCommand
+        )
+
         val intent = Intent(this, MainActivity::class.java).apply {
             action = QuickActivationHelper.ACTION_TALK_TO_YUZIN
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_START_LISTENING, true)
-            putExtra(EXTRA_TRAILING_COMMAND, trailingCommand)
+            putExtra(EXTRA_START_LISTENING, trimmedCommand.isBlank())
+            putExtra(EXTRA_TRAILING_COMMAND, trimmedCommand)
         }
-        startActivity(intent)
-
-        val broadcastIntent = Intent(ACTION_WAKE_ACTIVATED).apply {
-            setPackage(packageName)
-            putExtra(EXTRA_TRAILING_COMMAND, trailingCommand)
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            // Android 10+ may block background activity launches; handoff notification remains visible.
         }
-        sendBroadcast(broadcastIntent)
     }
 
     private fun stopListeningLoop() {

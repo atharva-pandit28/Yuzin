@@ -96,6 +96,11 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val _latestDiagnostic = MutableStateFlow<com.example.domain.ai.AiDiagnostic?>(null)
     val latestDiagnostic: StateFlow<com.example.domain.ai.AiDiagnostic?> = _latestDiagnostic.asStateFlow()
 
+    private val _aiUsageSnapshot = MutableStateFlow(
+        conversationEngine.costAndCacheEngine.getUsageSnapshot(repository.activeOwnerId)
+    )
+    val aiUsageSnapshot: StateFlow<com.example.domain.ai.AiUsageSnapshot> = _aiUsageSnapshot.asStateFlow()
+
     private val _lastDiagnosticErrorCategory = MutableStateFlow("NONE")
     private val _lastDiagnosticErrorTimestamp = MutableStateFlow<Long?>(null)
     private val _safeDiagnostics = MutableStateFlow(com.example.util.SafeDiagnosticsSnapshot())
@@ -274,6 +279,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private var lastConsumedUtteranceToken: Long = -1L
     private var lastSubmittedVoiceTranscript: String = ""
     private var lastSubmittedVoiceTimeMs: Long = 0L
+    private var lastHandledWakeCommand: String = ""
+    private var lastHandledWakeTimeMs: Long = 0L
 
     private val activeOwnerGeneration = AtomicLong(0L)
     private val accountTransitionMutex = Mutex()
@@ -336,10 +343,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         cloudSyncEngine.onRemindersConverged = {
             viewModelScope.launch {
                 try {
-                    com.example.domain.proactive.ProactiveManager.rescheduleAllActiveReminders(
-                        getApplication(),
-                        repository
-                    )
+                    accountTransitionMutex.withLock {
+                        if (authManager.authState.value is com.example.data.model.AuthState.SignedIn) {
+                            com.example.domain.proactive.ProactiveManager.rescheduleAllActiveReminders(
+                                getApplication(),
+                                repository
+                            )
+                        }
+                    }
                 } catch (_: Exception) {
                 }
             }
@@ -565,8 +576,11 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             ?: _lastRetryablePrompt.value?.takeIf { it.isNotBlank() }
             ?: messages.value.lastOrNull { it.sender == "user" && it.text.isNotBlank() }?.text?.trim()
             ?: return
-        val lastMessage = messages.value.lastOrNull()
-        val skipInsert = lastMessage?.sender == "user" && lastMessage.text.trim() == candidate
+        val currentMessages = messages.value
+        val lastMessage = currentMessages.lastOrNull()
+        val prevMessage = if (currentMessages.size >= 2) currentMessages[currentMessages.size - 2] else null
+        val skipInsert = (lastMessage?.sender == "user" && lastMessage.text.trim() == candidate) ||
+            (lastMessage?.sender == "yuzin" && prevMessage?.sender == "user" && prevMessage.text.trim() == candidate)
         sendMessageInternal(text = candidate, fromVoice = false, skipDuplicateUserInsert = skipInsert)
     }
 
@@ -844,6 +858,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             val sourcesJson = com.example.domain.research.ResearchSource.toJsonArray(aiResponse.sources)
 
             _latestDiagnostic.value = aiResponse.diagnostic
+            _aiUsageSnapshot.value = conversationEngine.costAndCacheEngine.getUsageSnapshot(requestOwnerId)
 
             repository.insertMessage(
                 sessionId = sessionId,
@@ -1046,11 +1061,22 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleWakeActivation(trailingCommand: String) {
+        val normalized = trailingCommand.trim()
+        val now = clockMillisProvider()
+        if (normalized.isNotBlank() &&
+            normalized == lastHandledWakeCommand &&
+            (now - lastHandledWakeTimeMs) < 1500L
+        ) {
+            return
+        }
+        lastHandledWakeCommand = normalized
+        lastHandledWakeTimeMs = now
+
         _bypassOnboardingForVoiceEntry.value = true
         setVoiceConversationEnabled(true)
         _navigateToChatEvents.tryEmit(Unit)
-        if (trailingCommand.isNotBlank()) {
-            sendMessage(trailingCommand, fromVoice = true)
+        if (normalized.isNotBlank()) {
+            sendMessage(normalized, fromVoice = true)
         } else {
             startVoiceInput()
         }
@@ -1065,13 +1091,26 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         startListeningExtra: Boolean = false,
         trailingCommand: String = ""
     ) {
+        val normalized = trailingCommand.trim()
         when {
             action == com.example.domain.wake.QuickActivationHelper.ACTION_TALK_TO_YUZIN || startListeningExtra -> {
+                val now = clockMillisProvider()
+                if (normalized.isNotBlank() &&
+                    normalized == lastHandledWakeCommand &&
+                    (now - lastHandledWakeTimeMs) < 1500L
+                ) {
+                    _navigateToChatEvents.tryEmit(Unit)
+                    return
+                }
+                if (normalized.isNotBlank()) {
+                    lastHandledWakeCommand = normalized
+                    lastHandledWakeTimeMs = now
+                }
                 _bypassOnboardingForVoiceEntry.value = true
                 setVoiceConversationEnabled(true)
                 _navigateToChatEvents.tryEmit(Unit)
-                if (trailingCommand.isNotBlank()) {
-                    sendMessage(trailingCommand, fromVoice = true)
+                if (normalized.isNotBlank()) {
+                    sendMessage(normalized, fromVoice = true)
                 } else {
                     pendingVoiceEntryFromActivation = true
                     waitingForMicPermissionToStartListening = true
@@ -1604,6 +1643,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     outgoingTimers
                 )
                 repository.clearAllData()
+                conversationEngine.costAndCacheEngine.invalidateOwner(owner)
+                _aiUsageSnapshot.value = conversationEngine.costAndCacheEngine.resetOwnerUsageStats(owner)
                 val newId = repository.createNewSession()
                 _currentSessionId.value = newId
             }
@@ -1623,7 +1664,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         profile: UserProfile,
         text: String,
         expectedOwnerId: String = repository.activeOwnerId,
-        expectedGeneration: Long = activeOwnerGeneration.get()
+        expectedGeneration: Long = activeOwnerGeneration.get(),
+        researchStatus: String = "NONE"
     ) {
         if (activeOwnerGeneration.get() != expectedGeneration || repository.activeOwnerId != expectedOwnerId) {
             return
@@ -1633,6 +1675,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 sessionId = sessionId,
                 sender = "yuzin",
                 text = text,
+                researchStatus = researchStatus,
                 ownerId = expectedOwnerId
             )
         }
@@ -1793,7 +1836,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "Action could not be completed: ${execResult.message}"
         }
-        replyAndSpeak(sessionId, profile, reply, expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+        replyAndSpeak(
+            sessionId = sessionId,
+            profile = profile,
+            text = reply,
+            expectedOwnerId = requestOwnerId,
+            expectedGeneration = requestGeneration,
+            researchStatus = "DEVICE_ACTION"
+        )
     }
 
     private suspend fun resolveContactAndCreateReminder(
@@ -3038,6 +3088,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         activeOwnerGeneration.incrementAndGet()
         activeAiChatJob?.cancel()
         activeAiChatJob = null
+        conversationEngine.costAndCacheEngine.clearAllCaches()
+        _aiUsageSnapshot.value = conversationEngine.costAndCacheEngine.getUsageSnapshot(repository.activeOwnerId)
         _isThinking.value = false
         cancelVoiceInput()
         stopSpeech()
@@ -3084,6 +3136,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 markNewAccountOnboarded = true
             )
             _localProfileOverride.value = switched
+            _aiUsageSnapshot.value = conversationEngine.costAndCacheEngine.getUsageSnapshot(user.uid)
 
             // Ensure active session belongs to the new owner
             val ownerSessions = repository.allSessions.first()
@@ -3283,6 +3336,11 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 val outgoingReminders = repository.getRemindersRawSync(outgoingOwner)
                 val outgoingTimers = repository.getTimersForOwnerSync(outgoingOwner)
 
+                val uid = signedIn?.uid
+                if (uid != null) {
+                    cloudSyncEngine.prepareSignOutCleanup(uid)
+                }
+
                 cancelWorkAndResetTransientStateOnOwnerChange()
                 com.example.domain.proactive.ProactiveManager.cancelOwnerScheduledAlarms(
                     appCtx,
@@ -3290,12 +3348,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     outgoingTimers
                 )
 
-                val uid = signedIn?.uid
-                if (uid != null) {
-                    cloudSyncEngine.prepareSignOutCleanup(uid)
-                    if (clearCachedAccountCopy) {
-                        repository.clearOwnerLocalCache(uid)
-                    }
+                if (uid != null && clearCachedAccountCopy) {
+                    repository.clearOwnerLocalCache(uid)
                 }
                 authManager.signOut()
                 _pendingGuestMigration.value = null
@@ -3424,6 +3478,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _safeDiagnostics.value.activeTimersCount
         }
+        val latestUsage = conversationEngine.costAndCacheEngine.getUsageSnapshot(activeOwner)
+        _aiUsageSnapshot.value = latestUsage
         val snapshot = com.example.util.SafeDiagnosticsCollector.collect(
             context = getApplication(),
             profile = userProfile.value,
@@ -3437,6 +3493,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             activeTimersCount = initialTimersCount,
             lastErrorCategory = _lastDiagnosticErrorCategory.value,
             lastErrorTimestampMillis = _lastDiagnosticErrorTimestamp.value,
+            latestAiDiagnostic = _latestDiagnostic.value,
+            aiUsageSnapshot = latestUsage,
             nowMillis = clockMillisProvider()
         )
         _safeDiagnostics.value = snapshot
@@ -3460,8 +3518,28 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     fun buildSafeDiagnosticsReport(): String = refreshSafeDiagnostics().formatHumanReadableReport()
 
+    fun setAiBudgetPolicy(
+        budgetMode: com.example.domain.ai.AiBudgetMode,
+        allowDeepBlazeModel: Boolean
+    ) {
+        val owner = repository.activeOwnerId
+        _aiUsageSnapshot.value = conversationEngine.costAndCacheEngine.updateBudgetPolicy(
+            ownerId = owner,
+            budgetMode = budgetMode,
+            allowDeepBlazeModel = allowDeepBlazeModel
+        )
+        refreshSafeDiagnostics()
+    }
+
+    fun resetAiUsageStats() {
+        val owner = repository.activeOwnerId
+        _aiUsageSnapshot.value = conversationEngine.costAndCacheEngine.resetOwnerUsageStats(owner)
+        refreshSafeDiagnostics()
+    }
+
     override fun onCleared() {
         super.onCleared()
+        conversationEngine.costAndCacheEngine.clearAllCaches()
         cloudSyncEngine.shutdown()
         speechService.shutdown()
         ttsService.shutdown()

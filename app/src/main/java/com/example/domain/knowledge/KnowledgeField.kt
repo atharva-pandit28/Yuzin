@@ -80,6 +80,7 @@ enum class KnowledgeField(
                 lower.contains("integral") || lower.contains("derivative") || lower.contains("calculus") ||
                 lower.contains("algebra") || lower.contains("geometry") || lower.contains("probability") ||
                 lower.contains("theorem") || lower.contains("bayes") || lower.contains("math") ||
+                lower.contains("statistics") || lower.contains("standard deviation") || lower.contains("quadratic") ||
                 lower.contains("गणित") || lower.contains("समीकरण") || lower.contains("कैलकुलस")
             ) {
                 return MATHEMATICS_AND_EDUCATION
@@ -92,6 +93,7 @@ enum class KnowledgeField(
                 lower.contains("neural network") || lower.contains("cybersecurity") || lower.contains("robotics") ||
                 lower.contains("internet") || lower.contains("blockchain") || lower.contains("chips") ||
                 lower.contains("transistor") || lower.contains("moore's law") || lower.contains("quantum computing") ||
+                lower.contains("large language model") || lower.contains("transformer") ||
                 lower.contains("कंप्यूटर") || lower.contains("आर्टिफिशियल") || lower.contains("न्यूरल")
             ) {
                 return TECHNOLOGY_AND_ENGINEERING
@@ -117,6 +119,7 @@ enum class KnowledgeField(
                 lower.contains("ganga") || lower.contains("border") || lower.contains("ocean") ||
                 lower.contains("desert") || lower.contains("plate tectonics") || lower.contains("earthquake") ||
                 lower.contains("geography") || lower.contains("ghats") || lower.contains("biodiversity") ||
+                lower.contains("climate change") || lower.contains("monsoon") ||
                 lower.contains("भूगोल") || lower.contains("राजधानी") || lower.contains("नदी") ||
                 lower.contains("नदियाँ")
             ) {
@@ -128,7 +131,8 @@ enum class KnowledgeField(
                 lower.contains("central bank") || lower.contains("treaty") || lower.contains("united nations") ||
                 lower.contains("democracy") || lower.contains("monarchy") || lower.contains("economics") ||
                 lower.contains("taxation") || lower.contains("preamble") || lower.contains("fundamental rights") ||
-                lower.contains("purchasing power") || lower.contains("repo rate") ||
+                lower.contains("purchasing power") || lower.contains("repo rate") || lower.contains("entrepreneurship") ||
+                lower.contains("supply and demand") || lower.contains("jurisdiction") || lower.contains("statute") ||
                 lower.contains("अर्थव्यवस्था") || lower.contains("संविधान") || lower.contains("मौद्रिक")
             ) {
                 return POLITICS_ECONOMICS_SOCIETY
@@ -140,6 +144,7 @@ enum class KnowledgeField(
                 lower.contains("sikhism") || lower.contains("philosophy") || lower.contains("stoicism") ||
                 lower.contains("mythology") || lower.contains("literature") || lower.contains("gita") ||
                 lower.contains("upanishad") || lower.contains("vedas") || lower.contains("vedanta") ||
+                lower.contains("psychology") || lower.contains("cognitive bias") || lower.contains("linguistics") ||
                 lower.contains("धर्म") || lower.contains("दर्शन") || lower.contains("धर्मों")
             ) {
                 return CULTURE_RELIGION_HUMANITY

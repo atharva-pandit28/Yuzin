@@ -46,23 +46,55 @@ object ContextualMemoryRetriever {
 
     /**
      * Retrieves up to [maxResults] relevant memories for the current prompt.
-     * Irrelevant memories are strictly filtered out (negative injection protection).
+     * When [userPrompt] is a short referential follow-up (e.g. "What do you think about this?"),
+     * incorporates tokens from recent turns in [recentMessages] so continuity holds without
+     * polluting unrelated topics.
      */
+    @JvmOverloads
     fun retrieveRelevant(
         userPrompt: String,
         allMemories: List<MemoryItem>,
         maxResults: Int = 8,
-        minRelevanceThreshold: Float = 0.25f
+        minRelevanceThreshold: Float = 0.25f,
+        recentMessages: List<com.example.data.model.ConversationMessage> = emptyList()
     ): List<MemoryItem> {
         if (allMemories.isEmpty()) return emptyList()
 
-        val promptTokens = tokenize(userPrompt)
         val lowerPrompt = userPrompt.lowercase()
+        val isBroadPersonalRecall = listOf(
+            "what do you remember", "do you remember about me", "my memories",
+            "about me", "know about me", "याद है", "मेरे बारे", "यादें"
+        ).any { lowerPrompt.contains(it) }
+        if (isBroadPersonalRecall) {
+            return allMemories
+                .sortedWith(compareByDescending<MemoryItem> { it.isConfirmed }.thenByDescending { it.timestamp })
+                .take(maxResults)
+        }
 
-        val isProjectContext = PROJECT_TRIGGERS.any { lowerPrompt.contains(it) }
-        val isFoodContext = FOOD_TRIGGERS.any { lowerPrompt.contains(it) }
-        val isEpisodicContext = EPISODIC_TRIGGERS.any { lowerPrompt.contains(it) }
-        val isStyleContext = STYLE_TRIGGERS.any { lowerPrompt.contains(it) }
+        val basePromptTokens = tokenize(userPrompt)
+        val isReferentialFollowUp = recentMessages.isNotEmpty() && (
+            basePromptTokens.size <= 3 ||
+                lowerPrompt.contains("about this") ||
+                lowerPrompt.contains("about that") ||
+                lowerPrompt.contains("do you think") ||
+                lowerPrompt.contains("why") ||
+                lowerPrompt.contains("iska ") ||
+                lowerPrompt.contains("ye ")
+            )
+        val recentWindowText = if (isReferentialFollowUp) {
+            recentMessages.takeLast(3).joinToString(" ") { it.text }
+        } else ""
+        val combinedLower = "$lowerPrompt ${recentWindowText.lowercase()}".trim()
+        val promptTokens = if (recentWindowText.isNotBlank()) {
+            basePromptTokens.union(tokenize(recentWindowText))
+        } else {
+            basePromptTokens
+        }
+
+        val isProjectContext = PROJECT_TRIGGERS.any { combinedLower.contains(it) }
+        val isFoodContext = FOOD_TRIGGERS.any { combinedLower.contains(it) }
+        val isEpisodicContext = EPISODIC_TRIGGERS.any { combinedLower.contains(it) }
+        val isStyleContext = STYLE_TRIGGERS.any { combinedLower.contains(it) }
 
         val scored = mutableListOf<ScoredMemory>()
 
@@ -93,7 +125,7 @@ object ContextualMemoryRetriever {
                 MemoryLayer.PROJECT -> {
                     if (isProjectContext) {
                         score += 0.55f
-                        if (lowerPrompt.contains(item.category.lowercase())) {
+                        if (combinedLower.contains(item.category.lowercase())) {
                             score += 0.35f
                         }
                     } else if (overlapCount == 0) {

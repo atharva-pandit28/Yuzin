@@ -14,25 +14,91 @@ class ResearchCoordinator(
         query: String,
         mode: ResearchMode = ResearchMode.AUTO
     ): ResearchResult {
-        if (!ResearchQueryClassifier.shouldTriggerResearch(query, mode)) {
+        val plan = ResearchPlanner.plan(query = query, mode = mode)
+        if (!plan.shouldTriggerSearch && mode != ResearchMode.ALWAYS) {
             return ResearchResult.empty(query)
         }
 
-        // 1. Try external provider if registered
+        // 1. Try external provider if registered and verify returned sources strictly
         if (externalProvider != null && externalProvider.isAvailable) {
             val result = externalProvider.performResearch(query)
             if (result.status == ResearchStatus.VERIFIED) {
-                return result.copy(sources = deduplicateSources(result.sources))
+                val report = SourceEvaluationEngine.evaluate(
+                    rawSources = result.sources,
+                    replyText = result.rawSummary,
+                    isTimeSensitive = plan.isTimeSensitive,
+                    requiresMultipleSources = plan.requireMultipleSources
+                )
+                return if (report.verified) {
+                    result.copy(
+                        status = ResearchStatus.VERIFIED,
+                        sources = report.vettedSources,
+                        verificationReport = report
+                    )
+                } else {
+                    result.copy(
+                        status = ResearchStatus.NO_RESULTS,
+                        sources = emptyList(),
+                        isLiveSearch = true,
+                        errorMessage = "Retrieved links failed citation hygiene validation.",
+                        verificationReport = report
+                    )
+                }
+            }
+            if (result.status == ResearchStatus.ERROR || result.status == ResearchStatus.NO_RESULTS) {
+                return result
             }
         }
 
-        // 2. If Gemini is available, Google Search Grounding is handled during generation
+        // 2. Execute genuine live grounded Gemini search rather than returning an ungrounded VERIFIED stub
         if (geminiApiService.hasValidApiKey()) {
-            return ResearchResult(
-                query = query,
-                status = ResearchStatus.VERIFIED,
-                isLiveSearch = true
+            val diagResult = geminiApiService.generateContentWithDiagnostics(
+                systemInstruction = "Provide factual, neutral, source-grounded findings for this research query.",
+                conversationHistory = emptyList(),
+                userMessage = query,
+                enableSearch = true
             )
+            if (!diagResult.isSuccess) {
+                return ResearchResult(
+                    query = query,
+                    status = ResearchStatus.ERROR,
+                    sources = emptyList(),
+                    errorMessage = diagResult.diagnostic.userFriendlyReason(),
+                    isLiveSearch = false
+                )
+            }
+            if (!diagResult.searchToolSucceeded) {
+                return ResearchResult.unavailable(
+                    query = query,
+                    reason = "Live Google Search grounding was unavailable for this request (${diagResult.diagnostic.userFriendlyReason()})."
+                )
+            }
+            val report = SourceEvaluationEngine.evaluate(
+                rawSources = diagResult.sources,
+                replyText = diagResult.text.orEmpty(),
+                isTimeSensitive = plan.isTimeSensitive,
+                requiresMultipleSources = plan.requireMultipleSources
+            )
+            return if (report.verified) {
+                ResearchResult(
+                    query = query,
+                    status = ResearchStatus.VERIFIED,
+                    sources = report.vettedSources,
+                    rawSummary = diagResult.text.orEmpty(),
+                    isLiveSearch = true,
+                    verificationReport = report
+                )
+            } else {
+                ResearchResult(
+                    query = query,
+                    status = ResearchStatus.NO_RESULTS,
+                    sources = emptyList(),
+                    rawSummary = diagResult.text.orEmpty(),
+                    errorMessage = "Search executed, but no verifiable external sources were returned.",
+                    isLiveSearch = true,
+                    verificationReport = report
+                )
+            }
         }
 
         // 3. Honest unavailable state: neither API key nor external search provider is configured
@@ -44,26 +110,11 @@ class ResearchCoordinator(
 
     companion object {
         fun deduplicateSources(sources: List<ResearchSource>): List<ResearchSource> {
-            val seen = mutableSetOf<String>()
-            val result = mutableListOf<ResearchSource>()
-            for (source in sources) {
-                val cleanUrl = source.url.trim().removeSuffix("/")
-                if (cleanUrl.isNotBlank() && seen.add(cleanUrl.lowercase())) {
-                    result.add(source)
-                }
-            }
-            return result.sortedByDescending { source ->
-                val d = source.domain.lowercase()
-                when {
-                    d.endsWith(".gov") || d.endsWith(".gov.in") || d.endsWith(".nic.in") -> 100
-                    d.endsWith(".edu") || d.endsWith(".ac.in") || d.endsWith(".ac.uk") -> 90
-                    d.contains("nature.com") || d.contains("science.org") || d.contains("nih.gov") || d.contains("who.int") -> 85
-                    d.contains("isro.gov") || d.contains("nasa.gov") || d.contains("cern") -> 80
-                    d.endsWith(".org") || d.contains("wikipedia.org") -> 70
-                    d.contains("reuters.com") || d.contains("apnews.com") || d.contains("bloomberg.com") -> 60
-                    else -> 10
-                }
-            }
+            val filtered = SourceEvaluationEngine.validateAndFilterSources(
+                rawSources = sources,
+                rejectPlaceholders = false
+            )
+            return filtered.validSources
         }
 
         fun formatEvidenceCitations(sources: List<ResearchSource>): String {
@@ -72,7 +123,8 @@ class ResearchCoordinator(
             b.append("\n\n**Verified Sources & Evidence:**\n")
             deduplicateSources(sources).take(5).forEachIndexed { index, s ->
                 val domainTag = if (s.domain.isNotBlank()) " [${s.domain}]" else ""
-                b.append("${index + 1}. [${s.title}](${s.url})$domainTag\n")
+                val dateTag = if (!s.publicationDate.isNullOrBlank()) " (${s.publicationDate})" else ""
+                b.append("${index + 1}. [${s.title}](${s.url})$domainTag$dateTag\n")
             }
             return b.toString()
         }

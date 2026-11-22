@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.example.domain.wake.QuickActivationHelper.setAppForegrounded(true)
         val hasMic = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         if (!isChangingConfigurations) {
+            com.example.domain.wake.QuickActivationHelper.setAppForegrounded(false)
             viewModel.onAppBackgrounded()
         }
     }

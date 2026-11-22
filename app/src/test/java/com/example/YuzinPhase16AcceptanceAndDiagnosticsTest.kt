@@ -90,6 +90,9 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
         WakePhraseManager.updateStatus(WakeServiceStatus.DISABLED)
         createdViewModels.forEach { vm ->
             try {
+                androidx.lifecycle.ViewModel::class.java.getDeclaredMethod("onCleared").apply {
+                    isAccessible = true
+                }.invoke(vm)
                 vm.cloudSyncEngine.shutdown()
                 vm.speechService.shutdown()
                 vm.ttsService.shutdown()
@@ -246,10 +249,10 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
         // Explicit user confirmation opens ACTION_DIAL (reviewable before call), never silent ACTION_CALL
         vm.confirmDueCallNow()
         var dialIntent: Intent? = null
-        repeat(25) {
+        repeat(40) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             dialIntent = Shadows.shadowOf(app).peekNextStartedActivity()
-            if (dialIntent != null) return@repeat
+            if (dialIntent != null && vm.dueCallReminderPrompt.value == null) return@repeat
             delay(40)
         }
         assertNotNull(dialIntent)

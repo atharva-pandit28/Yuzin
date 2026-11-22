@@ -3,17 +3,21 @@ package com.example.domain.ai
 import android.content.Context
 import android.util.Log
 import com.example.domain.research.ResearchSource
+import com.example.domain.research.SourceEvaluationEngine
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Candidate
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.GenerateContentResponse
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -27,7 +31,10 @@ data class GeminiOutput(
     val sources: List<ResearchSource> = emptyList(),
     val searchQueries: List<String> = emptyList(),
     val isGrounded: Boolean = false,
-    val modelUsed: String = GeminiApiService.DEFAULT_MODEL
+    val modelUsed: String = GeminiApiService.DEFAULT_MODEL,
+    val usageMetrics: AiUsageMetrics = AiUsageMetrics(modelUsed = modelUsed),
+    val rejectedSourceCount: Int = 0,
+    val groundedClaimCount: Int = 0
 )
 
 data class GeminiDiagnosticResult(
@@ -36,10 +43,20 @@ data class GeminiDiagnosticResult(
     val diagnostic: AiDiagnostic,
     val modelUsed: String = GeminiApiService.DEFAULT_MODEL,
     val sources: List<ResearchSource> = emptyList(),
-    val isGrounded: Boolean = false
+    val isGrounded: Boolean = false,
+    val usageMetrics: AiUsageMetrics = AiUsageMetrics(modelUsed = modelUsed),
+    val latencyMs: Long = 0L,
+    val searchAttempted: Boolean = false,
+    val searchToolSucceeded: Boolean = isGrounded,
+    val rejectedSourceCount: Int = 0,
+    val groundedClaimCount: Int = 0
 )
 
-class GeminiApiService(private val context: Context? = null) {
+open class GeminiApiService(private val context: Context? = null) {
+
+    @Volatile
+    var lastRuntimeDiagnostic: AiDiagnostic? = null
+        protected set
 
     companion object {
         private const val TAG = "GeminiApiService"
@@ -56,6 +73,43 @@ class GeminiApiService(private val context: Context? = null) {
             } catch (_: Exception) {
                 true
             }
+        }
+
+        /**
+         * Normalizes conversation history and appends [userMessage] cleanly:
+         * - Drops blank entries
+         * - Strips invalid leading model turns
+         * - Merges adjacent turns with the same role
+         * - Avoids duplicating [userMessage] when the DB history already ends with it
+         */
+        fun normalizeConversationContents(
+            conversationHistory: List<Pair<String, String>>,
+            userMessage: String
+        ): List<Pair<String, String>> {
+            val cleaned = mutableListOf<Pair<String, String>>()
+            for ((sender, rawText) in conversationHistory.takeLast(10)) {
+                val text = rawText.trim()
+                if (text.isBlank()) continue
+                val role = if (sender.equals("user", ignoreCase = true)) "user" else "model"
+                if (cleaned.isEmpty() && role == "model") continue
+                if (cleaned.isNotEmpty() && cleaned.last().first == role) {
+                    val prev = cleaned.removeAt(cleaned.lastIndex)
+                    cleaned.add(role to "${prev.second}\n$text")
+                } else {
+                    cleaned.add(role to text)
+                }
+            }
+
+            val trimmedPrompt = userMessage.trim()
+            if (trimmedPrompt.isNotBlank()) {
+                val last = cleaned.lastOrNull()
+                if (last == null || last.first != "user") {
+                    cleaned.add("user" to trimmedPrompt)
+                } else if (last.second != trimmedPrompt) {
+                    cleaned[cleaned.lastIndex] = "user" to "${last.second}\n$trimmedPrompt"
+                }
+            }
+            return cleaned
         }
 
         /**
@@ -85,16 +139,30 @@ class GeminiApiService(private val context: Context? = null) {
                 }
                 ex is UnknownHostException || ex is ConnectException || ex is SocketTimeoutException ||
                 combined.contains("unable to resolve host") || combined.contains("network error") ||
-                combined.contains("connection refused") -> {
+                combined.contains("connection refused") || combined.contains("failed to connect") ||
+                combined.contains("no address associated") -> {
                     AiDiagnostic.networkFailure("Device could not reach Firebase AI endpoints: ${safeMsg.ifBlank { "Network unreachable" }}")
                 }
                 combined.contains("appcheck") || combined.contains("app check") ||
-                combined.contains("403") || combined.contains("forbidden") ||
-                combined.contains("permission_denied") || combined.contains("unauthenticated") -> {
-                    AiDiagnostic.appCheckFailure("Firebase rejected request due to App Check or permission restrictions (HTTP 403 / AppCheck token invalid).")
+                combined.contains("attestation") || combined.contains("403") ||
+                combined.contains("forbidden") -> {
+                    AiDiagnostic.appCheckFailure(
+                        "Firebase rejected request due to App Check verification or project restrictions (HTTP 403): ${safeMsg.ifBlank { "App Check token invalid" }}"
+                    )
                 }
-                combined.contains("429") || combined.contains("resource has been exhausted") || combined.contains("quota") || combined.contains("rate limit") -> {
+                combined.contains("429") || combined.contains("resource has been exhausted") ||
+                combined.contains("quota") || combined.contains("rate limit") -> {
                     AiDiagnostic.quotaExceeded("Quota or rate limits exceeded on Firebase project (HTTP 429): $safeMsg")
+                }
+                combined.contains("api key") || combined.contains("api_key") ||
+                combined.contains("service_disabled") || combined.contains("has not been used in project") ||
+                combined.contains("billing") || combined.contains("401") ||
+                combined.contains("unauthenticated") || combined.contains("permission_denied") -> {
+                    val code = if (combined.contains("401")) 401 else if (combined.contains("400")) 400 else null
+                    AiDiagnostic.configOrAuthFailure(
+                        details = "Firebase AI Logic authorization or project API configuration failed: ${safeMsg.ifBlank { "Check Firebase AI Logic & SHA config" }}",
+                        statusCode = code
+                    )
                 }
                 combined.contains("404") || combined.contains("not found") ||
                 combined.contains("invalidmodel") || combined.contains("model not found") -> {
@@ -102,6 +170,12 @@ class GeminiApiService(private val context: Context? = null) {
                         model = DEFAULT_MODEL,
                         details = "Model $DEFAULT_MODEL / $FALLBACK_MODEL not found or not deployed on Firebase backend (HTTP 404): $safeMsg",
                         statusCode = 404
+                    )
+                }
+                combined.contains("400") || combined.contains("invalid_argument") || combined.contains("bad request") -> {
+                    AiDiagnostic.configOrAuthFailure(
+                        details = "Firebase AI Logic rejected request payload or configuration (HTTP 400): ${safeMsg.ifBlank { "Bad request" }}",
+                        statusCode = 400
                     )
                 }
                 combined.contains("empty") -> {
@@ -118,6 +192,29 @@ class GeminiApiService(private val context: Context? = null) {
                     )
                 }
             }
+        }
+
+        /**
+         * Identifies transient server/timeout hiccups suitable for a single bounded backoff retry.
+         * Never retries App Check 403, Auth 401, Bad Request 400, Quota 429, or Cancellation.
+         */
+        fun isTransientRetryableException(ex: Throwable?): Boolean {
+            if (ex == null || ex is kotlinx.coroutines.CancellationException) {
+                return ex is TimeoutCancellationException
+            }
+            if (ex is SocketTimeoutException) return true
+            val msg = "${ex.message.orEmpty()} ${ex.cause?.message.orEmpty()}".lowercase()
+            if (msg.contains("403") || msg.contains("401") || msg.contains("400") ||
+                msg.contains("404") || msg.contains("429") || msg.contains("app check") ||
+                msg.contains("quota") || msg.contains("permission_denied") ||
+                msg.contains("billing")
+            ) {
+                return false
+            }
+            return msg.contains("503") || msg.contains("502") || msg.contains("500") ||
+                msg.contains("unavailable") || msg.contains("temporarily") ||
+                msg.contains("internal error") || msg.contains("timed out") ||
+                (ex is IOException && ex !is UnknownHostException)
         }
     }
 
@@ -139,7 +236,7 @@ class GeminiApiService(private val context: Context? = null) {
     }
 
     /**
-     * Inspects Firebase runtime setup on demand with context awareness.
+     * Inspects Firebase runtime setup on demand without misreporting untested initialization as live-verified AI.
      */
     fun getDetailedStatus(ctx: Context? = context): AiDiagnostic {
         if (!isConfigured(ctx)) {
@@ -159,15 +256,30 @@ class GeminiApiService(private val context: Context? = null) {
             }
         }
 
+        if (!isNetworkAvailable(ctx)) {
+            return AiDiagnostic.networkFailure("Device network is currently offline.")
+        }
+
+        val appCheck = com.example.util.AppCheckStatusTracker.latestStatus
+        if (appCheck.providerName == "RELEASE_MISSING_SITE_KEY" || appCheck.providerName == "INIT_ERROR") {
+            return AiDiagnostic.appCheckFailure(
+                "App Check provider reported ${appCheck.providerName}."
+            )
+        }
+
+        val last = lastRuntimeDiagnostic
+        if (last != null) {
+            return last
+        }
+
         val app = try { FirebaseApp.getInstance() } catch (_: Exception) { null }
         val projectId = app?.options?.projectId ?: "unknown"
-
         return AiDiagnostic(
-            code = AiDiagnosticCode.LIVE_SUCCESS,
-            summary = "Firebase Core Initialized",
-            technicalDetails = "Connected to Firebase project: $projectId (package: ${app?.options?.applicationId ?: "active"}).",
-            actionableGuidance = "Firebase core is ready for AI Logic requests.",
-            isLiveGemini = true
+            code = AiDiagnosticCode.OFFLINE_LOCAL_MODE,
+            summary = "Firebase Ready (Awaiting Live AI Check)",
+            technicalDetails = "Firebase project $projectId initialized (App Check: ${appCheck.providerName}). No live Gemini call has verified connectivity yet.",
+            actionableGuidance = "Send a message or tap Retry to test live Gemini connectivity.",
+            isLiveGemini = false
         )
     }
 
@@ -179,90 +291,319 @@ class GeminiApiService(private val context: Context? = null) {
     }
 
     /**
+     * Generates content with a full Phase 18 ModelGenerationProfile, extracting UsageMetadata,
+     * applying selective transient backoff retries, and preserving subclass fakes cleanly.
+     */
+    open suspend fun generateContentWithProfile(
+        context: Context? = this.context,
+        systemInstruction: String,
+        conversationHistory: List<Pair<String, String>>,
+        userMessage: String,
+        profile: ModelGenerationProfile
+    ): GeminiDiagnosticResult {
+        if (this::class.java != GeminiApiService::class.java) {
+            return generateContentWithDiagnostics(
+                context = context,
+                systemInstruction = systemInstruction,
+                conversationHistory = conversationHistory,
+                userMessage = userMessage,
+                enableSearch = profile.enableSearch
+            )
+        }
+        return executeProfileRequest(
+            context = context,
+            systemInstruction = systemInstruction,
+            conversationHistory = conversationHistory,
+            userMessage = userMessage,
+            profile = profile
+        )
+    }
+
+    /**
      * Generates content with diagnostics, returning both output and safe diagnostic metadata.
      */
-    suspend fun generateContentWithDiagnostics(
+    open suspend fun generateContentWithDiagnostics(
         context: Context? = this.context,
         systemInstruction: String,
         conversationHistory: List<Pair<String, String>>,
         userMessage: String,
         enableSearch: Boolean = false
     ): GeminiDiagnosticResult {
+        val defaultProfile = ModelGenerationProfile(
+            modelName = DEFAULT_MODEL,
+            fallbackModelName = FALLBACK_MODEL,
+            tierUsed = ModelTier.BALANCED_FLASH,
+            temperature = if (enableSearch) 0.3f else 0.75f,
+            topP = 0.95f,
+            maxOutputTokens = 1600,
+            thinkingLevel = null,
+            enableSearch = enableSearch,
+            timeoutMs = 60_000L
+        )
+        return executeProfileRequest(
+            context = context,
+            systemInstruction = systemInstruction,
+            conversationHistory = conversationHistory,
+            userMessage = userMessage,
+            profile = defaultProfile
+        )
+    }
+
+    private suspend fun executeProfileRequest(
+        context: Context?,
+        systemInstruction: String,
+        conversationHistory: List<Pair<String, String>>,
+        userMessage: String,
+        profile: ModelGenerationProfile
+    ): GeminiDiagnosticResult {
         return withContext(Dispatchers.IO) {
+            val startedMs = System.currentTimeMillis()
             if (!isConfigured(context)) {
                 val diag = classifyException(null, null, isConfigured = false)
+                lastRuntimeDiagnostic = diag
                 return@withContext GeminiDiagnosticResult(
                     isSuccess = false,
                     text = null,
                     diagnostic = diag,
-                    modelUsed = DEFAULT_MODEL
+                    modelUsed = profile.modelName
                 )
             }
 
             if (!isNetworkAvailable(context)) {
                 val diag = AiDiagnostic.networkFailure("No active network connection detected. Engaging local knowledge engine immediately.")
+                lastRuntimeDiagnostic = diag
                 return@withContext GeminiDiagnosticResult(
                     isSuccess = false,
                     text = null,
                     diagnostic = diag,
-                    modelUsed = DEFAULT_MODEL
+                    modelUsed = profile.modelName
                 )
             }
 
-            val contents = mutableListOf<Content>()
-            conversationHistory.takeLast(10).forEach { (sender, text) ->
-                val role = if (sender == "user") "user" else "model"
-                contents.add(content(role) { text(text) })
+            val normalizedTurns = normalizeConversationContents(conversationHistory, userMessage)
+            val contents = normalizedTurns.map { (role, text) ->
+                content(role) { text(text) }
             }
-            contents.add(content("user") { text(userMessage) })
 
-            // 1. Try Primary Model: gemini-3.8-flash
-            val primaryResult = invokeModelWithTimeout(DEFAULT_MODEL, systemInstruction, enableSearch, contents)
+            val primaryModel = profile.modelName
+            val fallbackModel = profile.fallbackModelName
+            val enableSearch = profile.enableSearch
+
+            // 1. Try Primary Model (with single jittered retry for transient server/timeout errors)
+            var primaryResult = invokeModelWithTimeout(
+                modelName = primaryModel,
+                systemInstruction = systemInstruction,
+                enableSearch = enableSearch,
+                contents = contents,
+                temperature = profile.temperature,
+                topP = profile.topP,
+                maxOutputTokens = profile.maxOutputTokens,
+                thinkingLevel = profile.thinkingLevel,
+                timeoutMs = profile.timeoutMs
+            )
+
+            // If thinkingConfig isn't accepted by backend/model on HTTP 400, strip thinkingConfig once
+            val firstEx = primaryResult.exceptionOrNull()
+            if (primaryResult.isFailure && profile.thinkingLevel != null &&
+                firstEx?.message.orEmpty().lowercase().let { it.contains("thinking") || it.contains("400") || it.contains("invalid_argument") }
+            ) {
+                primaryResult = invokeModelWithTimeout(
+                    modelName = primaryModel,
+                    systemInstruction = systemInstruction,
+                    enableSearch = enableSearch,
+                    contents = contents,
+                    temperature = profile.temperature,
+                    topP = profile.topP,
+                    maxOutputTokens = profile.maxOutputTokens,
+                    thinkingLevel = null,
+                    timeoutMs = profile.timeoutMs
+                )
+            } else if (primaryResult.isFailure && isTransientRetryableException(firstEx)) {
+                delay(450L)
+                primaryResult = invokeModelWithTimeout(
+                    modelName = primaryModel,
+                    systemInstruction = systemInstruction,
+                    enableSearch = enableSearch,
+                    contents = contents,
+                    temperature = profile.temperature,
+                    topP = profile.topP,
+                    maxOutputTokens = profile.maxOutputTokens,
+                    thinkingLevel = profile.thinkingLevel,
+                    timeoutMs = profile.timeoutMs
+                )
+            }
+
             if (primaryResult.isSuccess) {
                 val out = primaryResult.getOrNull()
                 if (out != null && out.text.isNotBlank()) {
+                    val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                    val liveDiag = AiDiagnostic.liveSuccess(primaryModel)
+                    lastRuntimeDiagnostic = liveDiag
                     return@withContext GeminiDiagnosticResult(
                         isSuccess = true,
                         text = out.text,
-                        diagnostic = AiDiagnostic.liveSuccess(DEFAULT_MODEL),
-                        modelUsed = DEFAULT_MODEL,
+                        diagnostic = liveDiag,
+                        modelUsed = primaryModel,
                         sources = out.sources,
-                        isGrounded = out.isGrounded
+                        isGrounded = out.isGrounded,
+                        usageMetrics = out.usageMetrics.copy(latencyMs = latency, modelUsed = primaryModel),
+                        latencyMs = latency,
+                        searchAttempted = enableSearch,
+                        searchToolSucceeded = enableSearch,
+                        rejectedSourceCount = out.rejectedSourceCount,
+                        groundedClaimCount = out.groundedClaimCount
                     )
                 }
             }
 
             val primaryEx = primaryResult.exceptionOrNull()
+            val primaryDiag = classifyException(primaryEx, null, isConfigured = true)
             val safePrimaryMsg = com.example.domain.memory.MemoryPrivacyFilter.redactTechnicalError(primaryEx?.message.orEmpty())
-            Log.w(TAG, "Primary model ($DEFAULT_MODEL) failed: $safePrimaryMsg. Retrying with $FALLBACK_MODEL...")
+            Log.w(TAG, "Primary model ($primaryModel, search=$enableSearch) failed [${primaryDiag.code}]: $safePrimaryMsg")
 
-            // 2. Try Fallback Model: gemini-3.5-flash-lite
-            val fallbackResult = invokeModelWithTimeout(FALLBACK_MODEL, systemInstruction, enableSearch, contents)
+            // Do not hammer endpoints or mask clear project/auth/network/quota failures
+            if (primaryDiag.code in setOf(
+                    AiDiagnosticCode.APP_CHECK_FAILURE,
+                    AiDiagnosticCode.QUOTA_EXCEEDED,
+                    AiDiagnosticCode.NETWORK_FAILURE
+                )
+            ) {
+                lastRuntimeDiagnostic = primaryDiag
+                return@withContext GeminiDiagnosticResult(
+                    isSuccess = false,
+                    text = null,
+                    diagnostic = primaryDiag,
+                    modelUsed = primaryModel,
+                    latencyMs = System.currentTimeMillis() - startedMs,
+                    searchAttempted = enableSearch,
+                    searchToolSucceeded = false
+                )
+            }
+
+            // If search grounding failed (e.g., unsupported tool on project/model), retry primary without search
+            var secondaryEx: Throwable? = null
+            if (enableSearch) {
+                val primaryUnsearched = invokeModelWithTimeout(
+                    modelName = primaryModel,
+                    systemInstruction = systemInstruction,
+                    enableSearch = false,
+                    contents = contents,
+                    temperature = profile.temperature,
+                    topP = profile.topP,
+                    maxOutputTokens = profile.maxOutputTokens,
+                    thinkingLevel = null,
+                    timeoutMs = profile.timeoutMs
+                )
+                if (primaryUnsearched.isSuccess) {
+                    val out = primaryUnsearched.getOrNull()
+                    if (out != null && out.text.isNotBlank()) {
+                        val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                        val liveDiag = AiDiagnostic.liveSuccess(primaryModel)
+                        lastRuntimeDiagnostic = liveDiag
+                        return@withContext GeminiDiagnosticResult(
+                            isSuccess = true,
+                            text = out.text,
+                            diagnostic = liveDiag,
+                            modelUsed = primaryModel,
+                            sources = emptyList(),
+                            isGrounded = false,
+                            usageMetrics = out.usageMetrics.copy(latencyMs = latency, modelUsed = primaryModel),
+                            latencyMs = latency,
+                            searchAttempted = true,
+                            searchToolSucceeded = false
+                        )
+                    }
+                } else {
+                    secondaryEx = primaryUnsearched.exceptionOrNull()
+                }
+            }
+
+            // 2. Try Fallback Model (e.g. gemini-3.5-flash-lite or gemini-3.8-flash)
+            val fallbackResult = invokeModelWithTimeout(
+                modelName = fallbackModel,
+                systemInstruction = systemInstruction,
+                enableSearch = enableSearch,
+                contents = contents,
+                temperature = profile.temperature,
+                topP = profile.topP,
+                maxOutputTokens = profile.maxOutputTokens,
+                thinkingLevel = null,
+                timeoutMs = profile.timeoutMs
+            )
             if (fallbackResult.isSuccess) {
                 val out = fallbackResult.getOrNull()
                 if (out != null && out.text.isNotBlank()) {
+                    val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                    val liveDiag = AiDiagnostic.liveSuccess(fallbackModel)
+                    lastRuntimeDiagnostic = liveDiag
                     return@withContext GeminiDiagnosticResult(
                         isSuccess = true,
                         text = out.text,
-                        diagnostic = AiDiagnostic.liveSuccess(FALLBACK_MODEL),
-                        modelUsed = FALLBACK_MODEL,
+                        diagnostic = liveDiag,
+                        modelUsed = fallbackModel,
                         sources = out.sources,
-                        isGrounded = out.isGrounded
+                        isGrounded = out.isGrounded,
+                        usageMetrics = out.usageMetrics.copy(latencyMs = latency, modelUsed = fallbackModel),
+                        latencyMs = latency,
+                        searchAttempted = enableSearch,
+                        searchToolSucceeded = enableSearch,
+                        rejectedSourceCount = out.rejectedSourceCount,
+                        groundedClaimCount = out.groundedClaimCount
                     )
                 }
             }
 
-            val fallbackEx = fallbackResult.exceptionOrNull()
-            val finalEx = fallbackEx ?: primaryEx
-            val safeFinalMsg = com.example.domain.memory.MemoryPrivacyFilter.redactTechnicalError(finalEx?.message.orEmpty())
-            Log.e(TAG, "Firebase AI generation failed on both models ($DEFAULT_MODEL, $FALLBACK_MODEL): ${finalEx?.javaClass?.simpleName}: $safeFinalMsg")
+            var fallbackEx = fallbackResult.exceptionOrNull()
+            if (enableSearch && fallbackEx != null) {
+                val fallbackUnsearched = invokeModelWithTimeout(
+                    modelName = fallbackModel,
+                    systemInstruction = systemInstruction,
+                    enableSearch = false,
+                    contents = contents,
+                    temperature = profile.temperature,
+                    topP = profile.topP,
+                    maxOutputTokens = profile.maxOutputTokens,
+                    thinkingLevel = null,
+                    timeoutMs = profile.timeoutMs
+                )
+                if (fallbackUnsearched.isSuccess) {
+                    val out = fallbackUnsearched.getOrNull()
+                    if (out != null && out.text.isNotBlank()) {
+                        val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                        val liveDiag = AiDiagnostic.liveSuccess(fallbackModel)
+                        lastRuntimeDiagnostic = liveDiag
+                        return@withContext GeminiDiagnosticResult(
+                            isSuccess = true,
+                            text = out.text,
+                            diagnostic = liveDiag,
+                            modelUsed = fallbackModel,
+                            sources = emptyList(),
+                            isGrounded = false,
+                            usageMetrics = out.usageMetrics.copy(latencyMs = latency, modelUsed = fallbackModel),
+                            latencyMs = latency,
+                            searchAttempted = true,
+                            searchToolSucceeded = false
+                        )
+                    }
+                } else {
+                    fallbackEx = fallbackUnsearched.exceptionOrNull()
+                }
+            }
 
-            val diag = classifyException(primaryEx, fallbackEx, isConfigured = true)
+            val finalEx = fallbackEx ?: secondaryEx ?: primaryEx
+            val safeFinalMsg = com.example.domain.memory.MemoryPrivacyFilter.redactTechnicalError(finalEx?.message.orEmpty())
+            Log.e(TAG, "Firebase AI generation failed on models ($primaryModel -> $fallbackModel): ${finalEx?.javaClass?.simpleName}: $safeFinalMsg")
+
+            val diag = classifyException(primaryEx, fallbackEx ?: secondaryEx, isConfigured = true)
+            lastRuntimeDiagnostic = diag
             GeminiDiagnosticResult(
                 isSuccess = false,
                 text = null,
                 diagnostic = diag,
-                modelUsed = DEFAULT_MODEL
+                modelUsed = primaryModel,
+                latencyMs = System.currentTimeMillis() - startedMs,
+                searchAttempted = enableSearch,
+                searchToolSucceeded = false
             )
         }
     }
@@ -302,7 +643,8 @@ class GeminiApiService(private val context: Context? = null) {
                     text = result.text,
                     sources = result.sources,
                     isGrounded = result.isGrounded,
-                    modelUsed = result.modelUsed
+                    modelUsed = result.modelUsed,
+                    usageMetrics = result.usageMetrics
                 )
             )
         } else {
@@ -314,7 +656,12 @@ class GeminiApiService(private val context: Context? = null) {
         modelName: String,
         systemInstruction: String,
         enableSearch: Boolean,
-        contents: List<Content>
+        contents: List<Content>,
+        temperature: Float = if (enableSearch) 0.3f else 0.75f,
+        topP: Float = 0.95f,
+        maxOutputTokens: Int = 1600,
+        thinkingLevel: ThinkingLevel? = null,
+        timeoutMs: Long = 60_000L
     ): Result<GeminiOutput> {
         return try {
             val model = Firebase.ai.generativeModel(
@@ -323,13 +670,20 @@ class GeminiApiService(private val context: Context? = null) {
                     content { text(systemInstruction) }
                 } else null,
                 generationConfig = generationConfig {
-                    temperature = if (enableSearch) 0.3f else 0.8f
-                    topP = 0.95f
+                    this.temperature = temperature
+                    this.topP = topP
+                    this.maxOutputTokens = maxOutputTokens
+                    if (thinkingLevel != null) {
+                        this.thinkingConfig = thinkingConfig {
+                            this.thinkingLevel = thinkingLevel
+                            this.includeThoughts = false
+                        }
+                    }
                 },
                 tools = if (enableSearch) listOf(Tool.googleSearch()) else null
             )
 
-            val response: GenerateContentResponse = withTimeout(60_000L) {
+            val response: GenerateContentResponse = withTimeout(timeoutMs) {
                 model.generateContent(contents)
             }
 
@@ -339,6 +693,10 @@ class GeminiApiService(private val context: Context? = null) {
             } else {
                 Result.failure(Exception("Model $modelName returned an empty response"))
             }
+        } catch (tce: TimeoutCancellationException) {
+            Result.failure(tce)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -348,46 +706,96 @@ class GeminiApiService(private val context: Context? = null) {
         val replyText = response.text.orEmpty()
         val candidate = response.candidates.firstOrNull() ?: return null
 
-        val (sources, searchQueries) = extractGroundingMetadata(candidate)
+        val extraction = extractDetailedGroundingMetadata(candidate)
+        val usage = response.usageMetadata
+        val usageMetrics = if (usage != null) {
+            AiUsageMetrics(
+                promptTokens = usage.promptTokenCount,
+                candidateTokens = usage.candidatesTokenCount ?: 0,
+                thoughtsTokens = usage.thoughtsTokenCount,
+                cachedTokens = usage.cachedContentTokenCount,
+                totalTokens = usage.totalTokenCount,
+                modelUsed = response.modelVersion?.takeIf { it.isNotBlank() } ?: modelName,
+                isEstimated = false
+            )
+        } else {
+            AiUsageMetrics(modelUsed = modelName, isEstimated = true)
+        }
 
         return GeminiOutput(
             text = replyText,
-            sources = sources,
-            searchQueries = searchQueries,
-            isGrounded = sources.isNotEmpty(),
-            modelUsed = modelName
+            sources = extraction.sources,
+            searchQueries = extraction.searchQueries,
+            isGrounded = extraction.sources.isNotEmpty(),
+            modelUsed = modelName,
+            usageMetrics = usageMetrics,
+            rejectedSourceCount = extraction.rejectedCount,
+            groundedClaimCount = extraction.groundedClaimCount
         )
     }
 
+    data class GroundingExtractionResult(
+        val sources: List<ResearchSource>,
+        val searchQueries: List<String>,
+        val rejectedCount: Int = 0,
+        val groundedClaimCount: Int = 0
+    )
+
     fun extractGroundingMetadata(candidate: Candidate): Pair<List<ResearchSource>, List<String>> {
-        val groundingMetadata = candidate.groundingMetadata ?: return emptyList<ResearchSource>() to emptyList()
-        val sources = mutableListOf<ResearchSource>()
+        val result = extractDetailedGroundingMetadata(candidate)
+        return result.sources to result.searchQueries
+    }
+
+    fun extractDetailedGroundingMetadata(candidate: Candidate): GroundingExtractionResult {
+        val groundingMetadata = candidate.groundingMetadata ?: return GroundingExtractionResult(emptyList(), emptyList())
+        val rawSources = mutableListOf<ResearchSource>()
         val searchQueries = mutableListOf<String>()
 
         groundingMetadata.webSearchQueries?.forEach { q ->
             if (q.isNotBlank()) searchQueries.add(q)
         }
 
-        val seenUrls = mutableSetOf<String>()
-        groundingMetadata.groundingChunks?.forEach { chunk ->
+        val claimsByChunkIndex = mutableMapOf<Int, MutableList<String>>()
+        var supportCount = 0
+        groundingMetadata.groundingSupports?.forEach { support ->
+            val segText = support.segment?.text?.trim().orEmpty()
+            val indices = support.groundingChunkIndices.orEmpty()
+            if (segText.isNotBlank() && indices.isNotEmpty()) {
+                supportCount++
+                indices.forEach { idx ->
+                    claimsByChunkIndex.getOrPut(idx) { mutableListOf() }.add(segText)
+                }
+            }
+        }
+
+        groundingMetadata.groundingChunks?.forEachIndexed { idx, chunk ->
             val web = chunk.web
             if (web != null) {
                 val uri = web.uri?.trim().orEmpty()
                 val title = web.title?.trim().orEmpty()
                 val domain = web.domain?.trim().orEmpty().ifBlank { ResearchSource.extractDomain(uri) }
-                if (uri.isNotBlank() && seenUrls.add(uri)) {
-                    sources.add(
+                val claims = claimsByChunkIndex[idx]?.distinct()?.take(3).orEmpty()
+                if (uri.isNotBlank()) {
+                    rawSources.add(
                         ResearchSource(
                             title = title.ifBlank { domain.ifBlank { "Web Source" } },
                             url = uri,
-                            domain = domain
+                            snippet = claims.firstOrNull().orEmpty(),
+                            domain = domain,
+                            supportedClaims = claims
                         )
                     )
                 }
             }
         }
 
-        return sources to searchQueries
+        val filtered = SourceEvaluationEngine.validateAndFilterSources(rawSources, rejectPlaceholders = true)
+        return GroundingExtractionResult(
+            sources = filtered.validSources,
+            searchQueries = searchQueries,
+            rejectedCount = filtered.rejectedUrls.size,
+            groundedClaimCount = supportCount
+        )
     }
 
     fun parseCandidateResponse(jsonResponse: JSONObject, modelName: String = DEFAULT_MODEL): GeminiOutput? {
@@ -402,8 +810,9 @@ class GeminiApiService(private val context: Context? = null) {
         } else ""
 
         val groundingMetadata = candidate.optJSONObject("groundingMetadata")
-        val sources = mutableListOf<ResearchSource>()
+        val rawSources = mutableListOf<ResearchSource>()
         val searchQueries = mutableListOf<String>()
+        var supportCount = 0
 
         if (groundingMetadata != null) {
             val queriesJson = groundingMetadata.optJSONArray("webSearchQueries")
@@ -414,21 +823,46 @@ class GeminiApiService(private val context: Context? = null) {
                 }
             }
 
+            val claimsByChunkIndex = mutableMapOf<Int, MutableList<String>>()
+            val supportsJson = groundingMetadata.optJSONArray("groundingSupports")
+            if (supportsJson != null) {
+                for (i in 0 until supportsJson.length()) {
+                    val sup = supportsJson.optJSONObject(i) ?: continue
+                    val segText = sup.optJSONObject("segment")?.optString("text", "")?.trim().orEmpty()
+                    val indices = sup.optJSONArray("groundingChunkIndices")
+                    if (segText.isNotBlank() && indices != null && indices.length() > 0) {
+                        supportCount++
+                        for (j in 0 until indices.length()) {
+                            val idx = indices.optInt(j, -1)
+                            if (idx >= 0) {
+                                claimsByChunkIndex.getOrPut(idx) { mutableListOf() }.add(segText)
+                            }
+                        }
+                    }
+                }
+            }
+
             val chunksJson = groundingMetadata.optJSONArray("groundingChunks")
             if (chunksJson != null) {
-                val seenUrls = mutableSetOf<String>()
                 for (i in 0 until chunksJson.length()) {
                     val chunk = chunksJson.getJSONObject(i)
                     val web = chunk.optJSONObject("web")
                     if (web != null) {
                         val uri = web.optString("uri", "").trim()
                         val title = web.optString("title", "").trim()
-                        if (uri.isNotBlank() && seenUrls.add(uri)) {
-                            sources.add(
+                        val pubDate = web.optString("publicationDate", "").takeIf { it.isNotBlank() }
+                        val domain = web.optString("domain", "").trim().ifBlank { ResearchSource.extractDomain(uri) }
+                        val claims = claimsByChunkIndex[i]?.distinct()?.take(3).orEmpty()
+                        val snippet = web.optString("snippet", "").trim().ifBlank { claims.firstOrNull().orEmpty() }
+                        if (uri.isNotBlank()) {
+                            rawSources.add(
                                 ResearchSource(
-                                    title = title.ifBlank { ResearchSource.extractDomain(uri).ifBlank { "Web Source" } },
+                                    title = title.ifBlank { domain.ifBlank { "Web Source" } },
                                     url = uri,
-                                    domain = ResearchSource.extractDomain(uri)
+                                    snippet = snippet,
+                                    domain = domain,
+                                    publicationDate = pubDate,
+                                    supportedClaims = claims
                                 )
                             )
                         }
@@ -437,12 +871,15 @@ class GeminiApiService(private val context: Context? = null) {
             }
         }
 
+        val filtered = SourceEvaluationEngine.validateAndFilterSources(rawSources, rejectPlaceholders = true)
         return GeminiOutput(
             text = replyText,
-            sources = sources,
+            sources = filtered.validSources,
             searchQueries = searchQueries,
-            isGrounded = sources.isNotEmpty(),
-            modelUsed = modelName
+            isGrounded = filtered.validSources.isNotEmpty(),
+            modelUsed = modelName,
+            rejectedSourceCount = filtered.rejectedUrls.size,
+            groundedClaimCount = supportCount
         )
     }
 }

@@ -222,6 +222,7 @@ object OfflineKnowledgeBase {
             .replace("evaluate", "")
             .replace("solve", "")
             .replace("find", "")
+            .replace("convert", "")
             .replace("equals", "")
             .replace("equal", "")
             .trim()
@@ -231,6 +232,39 @@ object OfflineKnowledgeBase {
 
         val name = if (userName.isNotBlank()) userName else "sir"
 
+        // Delegate quadratic, inequality, stats, geometry, trig, expanded conversions & physics formulas
+        com.example.domain.knowledge.ScientificMathEngine.evaluate(userMessage, name)?.let {
+            return it
+        }
+
+        // 0. Unit Conversions: km <-> miles, c <-> f, kg <-> lbs
+        val unitRegex = Regex("""^(-?\d+(?:\.\d+)?)\s*(km|kilometers?|miles?|mi|c|celsius|f|fahrenheit|kg|kilograms?|lbs?|pounds?)\s+(?:to|in|into)\s+(km|kilometers?|miles?|mi|c|celsius|f|fahrenheit|kg|kilograms?|lbs?|pounds?)$""")
+        unitRegex.find(clean)?.let { m ->
+            val v = m.groupValues[1].toDoubleOrNull()
+            val from = m.groupValues[2]
+            val to = m.groupValues[3]
+            if (v != null) {
+                val converted: Pair<Double, String>? = when {
+                    (from.startsWith("km") || from.startsWith("kilometer")) && (to.startsWith("mi")) ->
+                        (v * 0.621371) to "miles"
+                    from.startsWith("mi") && (to.startsWith("km") || to.startsWith("kilometer")) ->
+                        (v / 0.621371) to "km"
+                    (from == "c" || from == "celsius") && (to == "f" || to == "fahrenheit") ->
+                        ((v * 9.0 / 5.0) + 32.0) to "°F"
+                    (from == "f" || from == "fahrenheit") && (to == "c" || to == "celsius") ->
+                        ((v - 32.0) * 5.0 / 9.0) to "°C"
+                    (from.startsWith("kg") || from.startsWith("kilogram")) && (to.startsWith("lb") || to.startsWith("pound")) ->
+                        (v * 2.20462) to "lbs"
+                    (from.startsWith("lb") || from.startsWith("pound")) && (to.startsWith("kg") || to.startsWith("kilogram")) ->
+                        (v / 2.20462) to "kg"
+                    else -> null
+                }
+                if (converted != null) {
+                    return "${formatNumber(v)} $from equals ${formatNumber(converted.first)} ${converted.second}."
+                }
+            }
+        }
+
         // 1. Percentage: "15% of 850" or "20 percent of 500"
         val percentRegex = Regex("""(\d+(?:\.\d+)?)\s*(?:%|percent)\s*(?:of)\s*(\d+(?:\.\d+)?)""")
         percentRegex.find(clean)?.let { match ->
@@ -238,15 +272,42 @@ object OfflineKnowledgeBase {
             val total = match.groupValues[2].toDoubleOrNull()
             if (p != null && total != null) {
                 val res = (p / 100.0) * total
-                val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale.US, "%.2f", res)
-                val pStr = if (p % 1.0 == 0.0) p.toLong().toString() else p.toString()
-                val totalStr = if (total % 1.0 == 0.0) total.toLong().toString() else total.toString()
-                return "$pStr% of $totalStr is $formatted, $name."
+                return "${formatNumber(p)}% of ${formatNumber(total)} is ${formatNumber(res)}, $name."
             }
         }
 
-        // 2. Square root: "sqrt(144)" or "square root of 81"
-        val sqrtRegex = Regex("""(?:sqrt|square root of)\s*\(?(\d+(?:\.\d+)?)\)?""")
+        // 2. Simple linear equation: "2x + 6 = 14" or "3x - 5 = 16"
+        val linearRegex = Regex("""^\s*(-?\d*(?:\.\d+)?)\s*x\s*([+-])\s*(\d+(?:\.\d+)?)\s*=\s*(-?\d+(?:\.\d+)?)\s*$""")
+        linearRegex.find(clean)?.let { match ->
+            val aStr = match.groupValues[1]
+            val a = when (aStr) {
+                "", "+" -> 1.0
+                "-" -> -1.0
+                else -> aStr.toDoubleOrNull()
+            }
+            val op = match.groupValues[2]
+            val bVal = match.groupValues[3].toDoubleOrNull()
+            val cVal = match.groupValues[4].toDoubleOrNull()
+            if (a != null && a != 0.0 && bVal != null && cVal != null) {
+                val signedB = if (op == "-") -bVal else bVal
+                val x = (cVal - signedB) / a
+                return "Solving ${match.value.trim()}: x equals ${formatNumber(x)}."
+            }
+        }
+
+        // 3. Factorial: "5!" or "factorial of 5"
+        val factRegex = Regex("""^(?:factorial\s+of\s+(\d+)|(\d+)\s*!)$""")
+        factRegex.find(clean)?.let { match ->
+            val n = (match.groupValues[1].ifBlank { match.groupValues[2] }).toIntOrNull()
+            if (n != null && n in 0..20) {
+                var acc = 1L
+                for (i in 2..n) acc *= i
+                return "$n! equals $acc."
+            }
+        }
+
+        // 4. Standalone square root: "sqrt(144)" or "square root of 81"
+        val sqrtRegex = Regex("""^(?:sqrt|square root of)\s*\(?(\d+(?:\.\d+)?)\)?$""")
         sqrtRegex.find(clean)?.let { match ->
             val n = match.groupValues[1].toDoubleOrNull()
             if (n != null && n >= 0) {
@@ -256,56 +317,145 @@ object OfflineKnowledgeBase {
             }
         }
 
-        // 3. Multiplication: "15 * 84", "15 x 84", "15 times 84"
-        val mulRegex = Regex("""(\d+(?:\.\d+)?)\s*(?:\*|x|times|into)\s*(\d+(?:\.\d+)?)""")
-        mulRegex.find(clean)?.let { match ->
-            val a = match.groupValues[1].toDoubleOrNull()
-            val b = match.groupValues[2].toDoubleOrNull()
-            if (a != null && b != null) {
-                val res = a * b
-                val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale.US, "%.2f", res)
-                return "$a × $b equals $formatted, $name."
-            }
-        }
+        // 5. Full PEMDAS Arithmetic Expression Evaluator (supports +, -, *, ×, /, ÷, ^, (), sqrt(...))
+        val exprCandidate = clean
+            .replace("divided by", "/")
+            .replace("times", "*")
+            .replace("into", "*")
+            .replace("plus", "+")
+            .replace("minus", "-")
+            .replace("×", "*")
+            .replace("÷", "/")
+            .replace(Regex("""(\d)\s*x\s*(\d)"""), "$1 * $2")
+            .trim()
 
-        // 4. Division: "1000 / 8", "250 divided by 5"
-        val divRegex = Regex("""(\d+(?:\.\d+)?)\s*(?:\/|divided by)\s*(\d+(?:\.\d+)?)""")
-        divRegex.find(clean)?.let { match ->
-            val a = match.groupValues[1].toDoubleOrNull()
-            val b = match.groupValues[2].toDoubleOrNull()
-            if (a != null && b != null) {
-                if (b == 0.0) return "Division by zero is undefined, $name."
-                val res = a / b
-                val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale.US, "%.2f", res)
-                return "$a divided by $b equals $formatted, $name."
-            }
-        }
+        val hasOperatorOrFunc = exprCandidate.any { it in charArrayOf('+', '-', '*', '/', '^') } ||
+            exprCandidate.contains("sqrt(")
+        val validCharsOnly = exprCandidate.isNotBlank() &&
+            exprCandidate.matches(Regex("""^[0-9.\s+\-*/^()a-z]+$""")) &&
+            exprCandidate.replace("sqrt", "").none { it in 'a'..'z' }
 
-        // 5. Addition: "450 + 350", "450 plus 350"
-        val addRegex = Regex("""(\d+(?:\.\d+)?)\s*(?:\+|plus)\s*(\d+(?:\.\d+)?)""")
-        addRegex.find(clean)?.let { match ->
-            val a = match.groupValues[1].toDoubleOrNull()
-            val b = match.groupValues[2].toDoubleOrNull()
-            if (a != null && b != null) {
-                val res = a + b
-                val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale.US, "%.2f", res)
-                return "$a + $b equals $formatted, $name."
-            }
-        }
-
-        // 6. Subtraction: "1000 - 450", "1000 minus 450"
-        val subRegex = Regex("""(\d+(?:\.\d+)?)\s*(?:\-|minus)\s*(\d+(?:\.\d+)?)""")
-        subRegex.find(clean)?.let { match ->
-            val a = match.groupValues[1].toDoubleOrNull()
-            val b = match.groupValues[2].toDoubleOrNull()
-            if (a != null && b != null) {
-                val res = a - b
-                val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale.US, "%.2f", res)
-                return "$a - $b equals $formatted, $name."
+        if (hasOperatorOrFunc && validCharsOnly) {
+            try {
+                val result = evaluateArithmeticExpression(exprCandidate)
+                if (result.isInfinite() || result.isNaN()) {
+                    return "Division by zero or undefined mathematical operation, $name."
+                }
+                return "$exprCandidate equals ${formatNumber(result)}, $name."
+            } catch (_: ArithmeticException) {
+                return "Division by zero is undefined, $name."
+            } catch (_: Exception) {
+                // Fall through if not a clean mathematical expression
             }
         }
 
         return null
+    }
+
+    private fun formatNumber(value: Double): String {
+        if (kotlin.math.abs(value - value.toLong()) < 1e-9 && kotlin.math.abs(value) <= 1e14) {
+            return value.toLong().toString()
+        }
+        return String.format(Locale.US, "%.4f", value).trimEnd('0').trimEnd('.')
+    }
+
+    private fun evaluateArithmeticExpression(expr: String): Double {
+        var pos = -1
+        var ch = -1
+
+        fun nextChar() {
+            pos++
+            ch = if (pos < expr.length) expr[pos].code else -1
+        }
+
+        fun eat(charToEat: Int): Boolean {
+            while (ch == ' '.code) nextChar()
+            if (ch == charToEat) {
+                nextChar()
+                return true
+            }
+            return false
+        }
+
+        lateinit var parseExpression: () -> Double
+        lateinit var parseFactor: () -> Double
+
+        fun parsePower(): Double {
+            var x = parseFactor()
+            if (eat('^'.code)) {
+                val exp = parsePower()
+                x = Math.pow(x, exp)
+            }
+            return x
+        }
+
+        fun parseTerm(): Double {
+            var x = parsePower()
+            while (true) {
+                when {
+                    eat('*'.code) -> x *= parsePower()
+                    eat('/'.code) -> {
+                        val denom = parsePower()
+                        if (denom == 0.0) throw ArithmeticException("Division by zero")
+                        x /= denom
+                    }
+                    else -> return x
+                }
+            }
+        }
+
+        parseExpression = {
+            var x = parseTerm()
+            var done = false
+            while (!done) {
+                when {
+                    eat('+'.code) -> x += parseTerm()
+                    eat('-'.code) -> x -= parseTerm()
+                    else -> done = true
+                }
+            }
+            x
+        }
+
+        parseFactor = {
+            while (ch == ' '.code) nextChar()
+            when {
+                eat('+'.code) -> parseFactor()
+                eat('-'.code) -> -parseFactor()
+                eat('('.code) -> {
+                    val v = parseExpression()
+                    if (!eat(')'.code)) throw IllegalArgumentException("Missing closing parenthesis")
+                    v
+                }
+                ch in '0'.code..'9'.code || ch == '.'.code -> {
+                    val start = pos
+                    while (ch in '0'.code..'9'.code || ch == '.'.code) nextChar()
+                    expr.substring(start, pos).toDouble()
+                }
+                ch in 'a'.code..'z'.code -> {
+                    val start = pos
+                    while (ch in 'a'.code..'z'.code) nextChar()
+                    val func = expr.substring(start, pos)
+                    if (!eat('('.code)) throw IllegalArgumentException("Expected '(' after function $func")
+                    val arg = parseExpression()
+                    if (!eat(')'.code)) throw IllegalArgumentException("Expected ')' after function argument")
+                    when (func) {
+                        "sqrt" -> {
+                            if (arg < 0.0) throw IllegalArgumentException("Negative sqrt")
+                            sqrt(arg)
+                        }
+                        else -> throw IllegalArgumentException("Unknown function: $func")
+                    }
+                }
+                else -> throw IllegalArgumentException("Unexpected char: ${ch.toChar()}")
+            }
+        }
+
+        nextChar()
+        val result = parseExpression()
+        while (ch == ' '.code) nextChar()
+        if (pos < expr.length) throw IllegalArgumentException("Unexpected trailing tokens")
+        return result
     }
 
     /**
@@ -318,7 +468,7 @@ object OfflineKnowledgeBase {
         if (lower.contains("what time") || lower.contains("current time") || lower == "time" || lower.contains("kitna baje")) {
             val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
             val formatted = timeFmt.format(Date())
-            return "It is currently $formatted, $name. All systems operational."
+            return "It is currently $formatted, $name."
         }
 
         if (lower.contains("what is the date") || lower.contains("today's date") || lower.contains("current date") || lower == "date" || lower.contains("aaj ka date")) {
@@ -373,6 +523,7 @@ object OfflineKnowledgeBase {
             lower.contains("gravity") || lower.contains("गुरुत्वाकर्षण") -> "gravity_mechanics"
             lower.contains("climate change") || lower.contains("global warming") || lower.contains("जलवायु परिवर्तन") -> "climate_change"
             (lower.contains("sky") && (lower.contains("blue") || lower.contains("color") || lower.contains("colour") || lower.contains("appear"))) ||
+            ((lower.contains("aasman") || lower.contains("aasmaan") || lower.contains("aakash")) && (lower.contains("neela") || lower.contains("blue") || lower.contains("rang"))) ||
             lower.contains("rayleigh") || lower.contains("scattering of light") ||
             lower.contains("आसमान नीला") || lower.contains("आकाश नीला") -> "sky_blue_rayleigh_scattering"
             ((lower.contains("sunset") || lower.contains("sunrise")) && (lower.contains("red") || lower.contains("orange") || lower.contains("color") || lower.contains("colour"))) ||
@@ -399,74 +550,85 @@ object OfflineKnowledgeBase {
     }
 
     /**
-     * Synthesizes an articulate, informative explanation for general queries
-     * when offline, maintaining JARVIS-caliber poise and delivering direct, helpful answers.
+     * Provides an honest, helpful explanation when an informational or current-events query
+     * cannot be answered locally and live Gemini/Search failed. Never invents facts or dumps
+     * an unrelated science topic menu.
      */
-    fun synthesizeGeneralExplanation(userMessage: String, languageCode: String, gear: ConversationGear): String {
+    fun buildHonestUnavailableResponse(
+        userMessage: String,
+        languageCode: String,
+        gear: ConversationGear,
+        diagnostic: AiDiagnostic = AiDiagnostic.offlineLocalMode()
+    ): String {
         val isHinglish = languageCode.equals("hinglish", ignoreCase = true)
         val isHindi = languageCode.equals("hindi", ignoreCase = true) || userMessage.any { it in '\u0900'..'\u097F' }
 
         val rawSubject = cleanUserSubject(userMessage)
         val subject = rawSubject.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+        val reason = diagnostic.userFriendlyReason()
+
+        val guidance = diagnostic.actionableGuidance.takeIf { it.isNotBlank() } ?: "Please check your connection or retry."
 
         if (isHindi) {
             return when (gear) {
                 ConversationGear.DEBATE -> {
-                    "'$subject' पर तार्किक विश्लेषण करते हुए मुख्य दृष्टिकोण:\n\n" +
-                    "• समर्थन पक्ष: संरचनात्मक दक्षता, व्यावहारिक परिणाम और प्रणालीगत उपयोगिता पर बल देता है।\n" +
-                    "• समीक्षक पक्ष: संभावित सीमाओं, अप्रत्याशित बाधाओं और दीर्घकालिक प्रभावों को रेखांकित करता है।\n\n" +
-                    "किसी ठोस निष्कर्ष पर पहुंचने के लिए दोनों पक्षों के ठोस साक्ष्यों का निष्पक्ष मूल्यांकन आवश्यक है।"
+                    "मैं '$subject' पर एकतरफ़ा तथ्य गढ़ना नहीं चाहता। अभी लाइव शोध उपलब्ध नहीं है ($reason) और स्थानीय डेटाबेस में इसका सत्यापित विवरण नहीं है।\n\n" +
+                    "यदि आप मुख्य बिंदु या संदर्भ यहाँ साझा करें, तो हम तुरंत दोनों दृष्टिकोणों और तर्कों पर चर्चा कर सकते हैं।"
+                }
+                ConversationGear.ASSISTANT -> {
+                    "विषय: '$subject' — स्थानीय डेटाबेस में सत्यापित विवरण उपलब्ध नहीं है और लाइव एआई कनेक्शन विफल रहा ($reason)।\n\n" +
+                    "$guidance या यदि आपके पास कोई टेक्स्ट है तो यहाँ पेस्ट करें ताकि मैं उसका सारांश बना सकूँ।"
                 }
                 else -> {
-                    "'$subject' के संबंध में सत्यापित डेटा स्थानीय ऑफ़लाइन मेमोरी में उपलब्ध नहीं है, तथा लाइव क्लाउड एआई (Gemini) वर्तमान में विच्छेदित है।\n\n" +
-                    "ऑफ़लाइन स्थिति में मैं निम्न क्षेत्रों में सहायता कर सकता हूँ:\n" +
-                    "• भौतिकी व खगोल (आकाश का रंग, रेले प्रकीर्णन, सापेक्षता, क्वांटम कंप्यूटिंग, ब्लैक होल)\n" +
-                    "• जीव विज्ञान (mRNA वैक्सीन, प्रकाश संश्लेषण, मानव शरीर विज्ञान)\n" +
-                    "• कंप्यूटर विज्ञान (रैम बनाम स्टोरेज, एल्गोरिदम, सिस्टम आर्किटेक्चर)\n" +
-                    "• इतिहास (प्रथम व द्वितीय विश्व युद्ध, सिंधु घाटी, मौर्य साम्राज्य)\n" +
-                    "• सटीक गणितीय गणनाएं और दैनिक रिमाइंडर।\n\n" +
-                    "विस्तृत लाइव जानकारी के लिए कृपया नेटवर्क सक्रिय करें, अथवा उपरोक्त किसी भी विषय पर प्रश्न पूछें।"
-                }
-            }
-        } else if (isHinglish) {
-            return when (gear) {
-                ConversationGear.DEBATE -> {
-                    "'$subject' par objective debate ke do key perspectives bante hain:\n\n" +
-                    "• Supporting View: Iski practical efficiency, innovative value aur measurable outcomes ko highlight karta hai.\n" +
-                    "• Critical View: Unmodelled variables, boundary conditions aur execution risks par sawal uthata hai.\n\n" +
-                    "Ek solid conclusion ke liye dono sides ke empirical evidence ko weigh karna zaroori hai."
-                }
-                else -> {
-                    "'$subject' ke baare mein verified offline data filhaal mere local database mein available nahi hai, aur live cloud intelligence (Gemini) disconnected hai.\n\n" +
-                    "Offline mode mein main in topics par detail mein help kar sakta hoon:\n" +
-                    "• Science & Physics (Aasman ka neela rang, Rayleigh scattering, relativity, quantum computing, black holes)\n" +
-                    "• Biology & Health (mRNA vaccines, photosynthesis, human circulatory system)\n" +
-                    "• Computers & Tech (RAM vs storage, algorithms, system architecture)\n" +
-                    "• World & Indian History (World War 1 & 2, Indus Valley, Maurya samrajya)\n" +
-                    "• Exact math calculations aur device reminders schedule karna.\n\n" +
-                    "Live research ke liye network connect karein, ya upar diye gaye kisi bhi topic par discuss kar sakte hain."
-                }
-            }
-        } else {
-            return when (gear) {
-                ConversationGear.DEBATE -> {
-                    "An objective analysis of '$subject' highlights two distinct analytical frameworks:\n\n" +
-                    "• Proponent View: Focuses on systemic efficiency, empirical utility, and distinct advantages in operational environments.\n" +
-                    "• Counterpoint View: Emphasizes edge cases, structural constraints, and secondary trade-offs.\n\n" +
-                    "A rigorous conclusion requires weighing both perspectives against observable data."
-                }
-                else -> {
-                    "I do not currently have verified offline documentation on '$subject' in my local database, and live cloud intelligence (Gemini) is disconnected.\n\n" +
-                    "Locally offline, I can provide full technical explanations across:\n" +
-                    "• Science & Physics (Why the sky is blue, Rayleigh scattering, relativity, quantum computing, black holes)\n" +
-                    "• Biology & Medicine (mRNA vaccines, photosynthesis, human anatomy and physiology)\n" +
-                    "• Computing & Architecture (RAM vs storage, algorithm complexity, operating systems)\n" +
-                    "• World & Civilisation History (World War 1 & 2, Indus Valley, Maurya and Roman empires)\n" +
-                    "• Real-time arithmetic calculations, timers, and scheduled reminders.\n\n" +
-                    "Please restore network connectivity for live generation, or feel free to explore any of the core topics above."
+                    "यार, मेरे पास अभी '$subject' पर स्थानीय जानकारी नहीं है, और लाइव एआई कनेक्शन अभी जुड़ नहीं पा रहा ($reason)।\n\n" +
+                    "कनेक्शन ठीक होने पर 'Retry with Live Gemini' दबा देना, या चाहो तो मुख्य बिंदु बताओ—हम यहीं साथ मिलकर बात कर लेंगे।"
                 }
             }
         }
+
+        if (isHinglish) {
+            return when (gear) {
+                ConversationGear.DEBATE -> {
+                    "'$subject' par bina verified facts ke main andaza nahi lagana chahta. Live Gemini lookup abhi fail hua hai ($reason).\n\n" +
+                    "Aap is topic ke key points ya apna view yahan share kar sakte hain, toh hum seedhe us par solid debate aur analysis kar sakte hain."
+                }
+                ConversationGear.ASSISTANT -> {
+                    "'$subject' par local records mein verified summary nahi hai, aur live Gemini abhi connect nahi ho paaya ($reason).\n\n" +
+                    "Next steps: $guidance Ya phir relevant article text paste karein toh main use structure karke explain kar dunga."
+                }
+                else -> {
+                    "Yaar, '$subject' ke baare mein verified details mere offline notes mein nahi hain, aur live Gemini abhi connect nahi ho raha ($reason).\n\n" +
+                    "Network ya App Check dekh kar 'Retry with Live Gemini' tap karo, ya chaho toh context share karo—hum yahin discuss kar lenge."
+                }
+            }
+        }
+
+        return when (gear) {
+            ConversationGear.DEBATE -> {
+                "I don't have verified offline details on '$subject' right now, and live Gemini lookup couldn't complete ($reason).\n\n" +
+                "Rather than guessing at the facts, share the core claim or article details you're looking at and we can stress-test the arguments together—or tap Retry once live connectivity is active."
+            }
+            ConversationGear.ASSISTANT -> {
+                "Status: Verified offline information on '$subject' is not stored locally, and live Gemini is currently unavailable ($reason).\n\n" +
+                "Recommended action: $guidance Alternatively, paste any source text or key points here and I will break them down."
+            }
+            else -> {
+                "I'd love to dig into '$subject' with you, though I don't have verified offline info on it stored locally and live Gemini couldn't connect right now ($reason).\n\n" +
+                "$guidance Or feel free to drop whatever you're reading here and we'll talk through it together."
+            }
+        }
+    }
+
+    /**
+     * Synthesizes a clean fallback response for general queries without irrelevant topic menus.
+     */
+    fun synthesizeGeneralExplanation(userMessage: String, languageCode: String, gear: ConversationGear): String {
+        return buildHonestUnavailableResponse(
+            userMessage = userMessage,
+            languageCode = languageCode,
+            gear = gear,
+            diagnostic = AiDiagnostic.offlineLocalMode()
+        )
     }
 
     private fun cleanUserSubject(message: String): String {
@@ -481,7 +643,7 @@ object OfflineKnowledgeBase {
             "how do", "how does", "how to", "how is",
             "why do", "why does", "why is", "why are",
             "what do", "what does", "what is", "what are", "what was", "what were",
-            "who developed", "who created", "who discovered", "who invented", "who is", "who was",
+            "who developed", "who created", "who discovered", "who invented", "who won", "who is", "who was",
             "samjhao", "kya hai", "kaise kaam karta hai", "kise kehte hain",
             "batao", "kya hota hai", "aap kya jaante ho", "tum kya jaante ho"
         )

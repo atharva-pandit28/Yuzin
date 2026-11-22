@@ -60,6 +60,16 @@ data class SafeDiagnosticsSnapshot(
     val pendingSyncChangesCount: Int = 0,
     val syncConflictCount: Int = 0,
     val isNetworkOnline: Boolean = false,
+    val aiConnectionStatus: String = "NOT_CHECKED",
+    val aiLastModelUsed: String = "NONE",
+    val aiLastTaskCategory: String = "NONE",
+    val aiBudgetMode: String = "BALANCED",
+    val aiTodayTokens: Long = 0L,
+    val aiMonthlyTokens: Long = 0L,
+    val aiCacheHitsToday: Int = 0,
+    val aiResearchCallsToday: Int = 0,
+    val aiGroundedTurnsToday: Int = 0,
+    val aiSearchFallbacksToday: Int = 0,
     val lastErrorCategory: String = "NONE",
     val lastErrorTimestampMillis: Long? = null
 ) {
@@ -107,6 +117,10 @@ data class SafeDiagnosticsSnapshot(
             appendLine("Pending Sync Changes: $pendingSyncChangesCount")
             appendLine("Sync Conflicts: $syncConflictCount")
             appendLine("Network Online: $isNetworkOnline")
+            appendLine("AI Engine Status: $aiConnectionStatus")
+            appendLine("AI Last Model & Route: $aiLastModelUsed ($aiLastTaskCategory)")
+            appendLine("AI Usage & Budget: $aiBudgetMode • Today=${aiTodayTokens} tok • Month=${aiMonthlyTokens} tok • CacheHits=$aiCacheHitsToday")
+            appendLine("AI Research Metrics: Calls=$aiResearchCallsToday • Grounded=$aiGroundedTurnsToday • Fallbacks=$aiSearchFallbacksToday")
             appendLine()
             appendLine("[Last Error Summary]")
             appendLine("Category: $lastErrorCategory")
@@ -134,6 +148,8 @@ object SafeDiagnosticsCollector {
         activeTimersCount: Int,
         lastErrorCategory: String,
         lastErrorTimestampMillis: Long?,
+        latestAiDiagnostic: AiDiagnostic? = null,
+        aiUsageSnapshot: com.example.domain.ai.AiUsageSnapshot? = null,
         nowMillis: Long = System.currentTimeMillis()
     ): SafeDiagnosticsSnapshot {
         val recordAudio = hasPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -230,6 +246,20 @@ object SafeDiagnosticsCollector {
             pendingSyncChangesCount = syncSummary.pendingChangesCount.coerceAtLeast(0),
             syncConflictCount = syncConflictCount.coerceAtLeast(0),
             isNetworkOnline = isNetworkOnline,
+            aiConnectionStatus = latestAiDiagnostic?.code?.name ?: if (!firebaseInit && !appCheckStatus.firebaseInitialized) {
+                "FIREBASE_UNINITIALIZED"
+            } else {
+                "READY_UNVERIFIED"
+            },
+            aiLastModelUsed = aiUsageSnapshot?.lastModelUsed ?: "NONE",
+            aiLastTaskCategory = aiUsageSnapshot?.lastTaskCategory ?: "NONE",
+            aiBudgetMode = aiUsageSnapshot?.budgetMode?.name ?: "BALANCED",
+            aiTodayTokens = aiUsageSnapshot?.todayTokens ?: 0L,
+            aiMonthlyTokens = aiUsageSnapshot?.monthlyTokens ?: 0L,
+            aiCacheHitsToday = aiUsageSnapshot?.cacheHitsToday ?: 0,
+            aiResearchCallsToday = aiUsageSnapshot?.researchCallsToday ?: 0,
+            aiGroundedTurnsToday = aiUsageSnapshot?.groundedTurnsToday ?: 0,
+            aiSearchFallbacksToday = aiUsageSnapshot?.searchFallbacksToday ?: 0,
             lastErrorCategory = safeCategory,
             lastErrorTimestampMillis = lastErrorTimestampMillis
         )

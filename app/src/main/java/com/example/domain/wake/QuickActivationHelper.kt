@@ -34,6 +34,18 @@ object QuickActivationHelper {
     const val SHORTCUT_ID_TALK = "talk_to_yuzin"
     const val SHORTCUT_CHANNEL_ID = "yuzin_quick_shortcut_channel"
     const val SHORTCUT_NOTIFICATION_ID = 4041
+    const val APP_LAUNCH_CHANNEL_ID = "yuzin_app_launch_channel"
+    const val APP_LAUNCH_NOTIFICATION_ID = 4042
+    const val WAKE_HANDOFF_NOTIFICATION_ID = 4043
+
+    @Volatile
+    private var appInForeground: Boolean = false
+
+    fun isAppInForeground(): Boolean = appInForeground
+
+    fun setAppForegrounded(foreground: Boolean) {
+        appInForeground = foreground
+    }
 
     fun createTalkToYuzinIntent(context: Context): Intent {
         return Intent(context, MainActivity::class.java).apply {
@@ -127,6 +139,110 @@ object QuickActivationHelper {
                 }
                 nm.createNotificationChannel(channel)
             }
+        }
+    }
+
+    fun ensureAppLaunchChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.getNotificationChannel(APP_LAUNCH_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    APP_LAUNCH_CHANNEL_ID,
+                    "Yuzin App & Voice Handoff",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "One-tap handoff notifications when Yuzin is activated in the background"
+                    setShowBadge(true)
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    /**
+     * Posts a BAL-compliant user-tappable notification launching [launchIntent] directly.
+     */
+    fun postAppLaunchHandoffNotification(
+        context: Context,
+        appName: String,
+        launchIntent: Intent
+    ): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        ensureAppLaunchChannel(context)
+        val launchPi = PendingIntent.getActivity(
+            context,
+            4201,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val openYuzinPi = PendingIntent.getActivity(
+            context,
+            4202,
+            createOpenChatIntent(context),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, APP_LAUNCH_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_shortcut_voice)
+            .setContentTitle("Open $appName")
+            .setContentText("Tap to launch $appName via Yuzin")
+            .setContentIntent(launchPi)
+            .addAction(R.drawable.ic_shortcut_voice, "Open $appName", launchPi)
+            .addAction(R.drawable.ic_chat_shortcut, "Yuzin Chat", openYuzinPi)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        return try {
+            nm.notify(APP_LAUNCH_NOTIFICATION_ID, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Posts a BAL-compliant notification when wake phrase fires while Yuzin is backgrounded,
+     * either reporting why an app launch failed or letting the user tap to continue voice chat.
+     */
+    fun postWakeHandoffNotification(
+        context: Context,
+        title: String,
+        body: String,
+        trailingCommand: String = ""
+    ): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        ensureAppLaunchChannel(context)
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            action = if (trailingCommand.isBlank()) ACTION_TALK_TO_YUZIN else ACTION_OPEN_CHAT
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(WakePhraseService.EXTRA_START_LISTENING, trailingCommand.isBlank())
+            putExtra(WakePhraseService.EXTRA_TRAILING_COMMAND, trailingCommand)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            4203,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, APP_LAUNCH_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_shortcut_voice)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        return try {
+            nm.notify(WAKE_HANDOFF_NOTIFICATION_ID, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
         }
     }
 

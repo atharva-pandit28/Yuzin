@@ -6,12 +6,14 @@ enum class AiDiagnosticCode {
     LIVE_SUCCESS,
     FIREBASE_NOT_INITIALIZED,
     APP_CHECK_FAILURE,
+    CONFIG_OR_AUTH_FAILURE,
     NETWORK_FAILURE,
     MODEL_UNAVAILABLE,
     QUOTA_EXCEEDED,
     REQUEST_TIMEOUT,
     EMPTY_RESPONSE,
-    OFFLINE_LOCAL_MODE
+    OFFLINE_LOCAL_MODE,
+    BUDGET_EXCEEDED
 }
 
 data class AiDiagnostic(
@@ -24,6 +26,19 @@ data class AiDiagnostic(
     val httpStatusCode: Int? = null,
     val timestampMs: Long = System.currentTimeMillis()
 ) {
+    fun userFriendlyReason(): String = when (code) {
+        AiDiagnosticCode.LIVE_SUCCESS -> "Live Gemini AI is connected."
+        AiDiagnosticCode.FIREBASE_NOT_INITIALIZED -> "Firebase AI setup is incomplete on this build."
+        AiDiagnosticCode.APP_CHECK_FAILURE -> "App Check verification is required for live Gemini on this build (HTTP 403)."
+        AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE -> "Firebase AI Logic API configuration or authorization failed${httpStatusCode?.let { " (HTTP $it)" } ?: ""}."
+        AiDiagnosticCode.NETWORK_FAILURE -> "No active internet connection to reach Gemini."
+        AiDiagnosticCode.MODEL_UNAVAILABLE -> "The live Gemini model is currently unavailable${httpStatusCode?.let { " (HTTP $it)" } ?: ""}."
+        AiDiagnosticCode.QUOTA_EXCEEDED -> "Live Gemini rate limit or quota was reached (HTTP 429)."
+        AiDiagnosticCode.REQUEST_TIMEOUT -> "Live Gemini request timed out before finishing."
+        AiDiagnosticCode.EMPTY_RESPONSE -> "Live Gemini returned an empty response."
+        AiDiagnosticCode.OFFLINE_LOCAL_MODE -> "Using Yuzin's offline local engine."
+        AiDiagnosticCode.BUDGET_EXCEEDED -> "Configured AI token budget limit reached."
+    }
     fun toJson(): String {
         val obj = JSONObject()
         obj.put("code", code.name)
@@ -89,9 +104,20 @@ data class AiDiagnostic(
                 code = AiDiagnosticCode.APP_CHECK_FAILURE,
                 summary = "App Check Verification Required",
                 technicalDetails = details,
-                actionableGuidance = "In Debug builds on physical devices, register the device debug token in Firebase Console > App Check > Apps. In Release builds, provision Play Integrity or reCAPTCHA.",
+                actionableGuidance = "In Debug builds on physical devices, register the device debug token in Firebase Console > App Check > Apps. In Release builds, ensure reCAPTCHA / Play Integrity is configured.",
                 isLiveGemini = false,
                 httpStatusCode = 403
+            )
+        }
+
+        fun configOrAuthFailure(details: String, statusCode: Int? = null): AiDiagnostic {
+            return AiDiagnostic(
+                code = AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE,
+                summary = "AI Logic Configuration / Auth Error${statusCode?.let { " (HTTP $it)" } ?: ""}",
+                technicalDetails = details,
+                actionableGuidance = "Verify Firebase AI Logic API enablement, SHA certificate fingerprint, and project billing/API restrictions in Firebase Console.",
+                isLiveGemini = false,
+                httpStatusCode = statusCode
             )
         }
 
@@ -155,6 +181,16 @@ data class AiDiagnostic(
                 summary = "Local Offline Knowledge Mode",
                 technicalDetails = "User configured offline mode or internal knowledge engine resolved response.",
                 actionableGuidance = "Answers are provided by Yuzin's on-device universal knowledge engine.",
+                isLiveGemini = false
+            )
+        }
+
+        fun budgetExceeded(details: String = "Daily or monthly AI token budget reached"): AiDiagnostic {
+            return AiDiagnostic(
+                code = AiDiagnosticCode.BUDGET_EXCEEDED,
+                summary = "AI Usage Budget Limit Reached",
+                technicalDetails = details,
+                actionableGuidance = "Adjust your AI Usage Budget in Settings & Privacy, or wait for the daily window to reset.",
                 isLiveGemini = false
             )
         }

@@ -6,10 +6,14 @@ object PedagogicalReasoningEngine {
      * Builds structured prompt guidelines for the Gemini model to ensure
      * pedagogical clarity, accurate depth adaptation, and cross-subject reasoning.
      */
-    fun buildReasoningDirectives(query: String): String {
-        val field = KnowledgeField.detectField(query)
-        val depth = KnowledgeDepth.resolveDepth(query)
-        val links = CrossSubjectConnector.findRelevantLinks(query, field)
+    fun buildReasoningDirectives(
+        query: String,
+        precomputedAnalysis: KnowledgeQueryAnalysis? = null
+    ): String {
+        val analysis = precomputedAnalysis ?: UniversalKnowledgeEngine.analyzeQuery(query)
+        val field = analysis.legacyField
+        val depth = analysis.targetDepth
+        val links = analysis.crossSubjectLinks
 
         val thematicPrompt = if (links.isNotEmpty()) {
             val link = links.first()
@@ -67,6 +71,8 @@ MATHEMATICAL & PROBLEM SOLVING DIRECTIVES:
             else -> ""
         }
 
+        val universalDirectives = analysis.buildPromptDirective(includeFullPedagogy = true)
+
         return """
 UNIVERSAL KNOWLEDGE REASONING DIRECTIVE:
 PRIMARY DOMAIN: ${field.title} (${field.description})
@@ -77,6 +83,7 @@ PEDAGOGICAL STRUCTURING MANDATE:
 2. Structured Mechanism / Chronology: Explain how it functions, key milestones, or underlying logic.
 3. Real-World Relevance & Causes/Consequences: Ground the explanation in observable reality.
 $thematicPrompt
+$universalDirectives
 $fieldSpecificRule
         """.trimIndent()
     }

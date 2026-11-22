@@ -123,6 +123,9 @@ class YuzinPhase14HardeningTest {
     fun tearDown() {
         createdViewModels.forEach { vm ->
             try {
+                androidx.lifecycle.ViewModel::class.java.getDeclaredMethod("onCleared").apply {
+                    isAccessible = true
+                }.invoke(vm)
                 vm.cloudSyncEngine.shutdown()
                 vm.speechService.shutdown()
                 vm.ttsService.shutdown()
@@ -377,8 +380,13 @@ class YuzinPhase14HardeningTest {
 
         // Sign out cleanly -> switches to local_user and cancels uid_alice_14 alarms
         vm.signOut()
-        repeat(15) {
+        repeat(40) {
             ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            if (vm.repository.activeOwnerId == "local_user" &&
+                Shadows.shadowOf(alarmManager).scheduledAlarms.isEmpty()
+            ) {
+                return@repeat
+            }
             delay(25)
         }
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks()

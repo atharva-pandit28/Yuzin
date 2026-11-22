@@ -646,52 +646,9 @@ object ActionExecutor {
 
     private fun executeOpenApp(context: Context, request: ActionRequest): ExecutionResult {
         val appName = request.parameters["appName"].orEmpty().trim()
-        val lower = appName.lowercase()
-        val pm = context.packageManager
-
-        if (lower == "camera") {
-            val cameraIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (cameraIntent.resolveActivity(pm) != null) {
-                context.startActivity(cameraIntent)
-                return ExecutionResult(isSuccess = true, message = "Opened Camera.")
-            }
-        } else if (lower == "settings") {
-            val settingsIntent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return if (settingsIntent.resolveActivity(pm) != null) {
-                context.startActivity(settingsIntent)
-                ExecutionResult(isSuccess = true, message = "Opened Settings.")
-            } else {
-                ExecutionResult(isSuccess = false, message = "Device Settings activity is unavailable.")
-            }
-        }
-
-        val targetPackage = COMMON_PACKAGES[lower]
-        if (targetPackage != null) {
-            val launchIntent = pm.getLaunchIntentForPackage(targetPackage)
-            if (launchIntent != null) {
-                context.startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                return ExecutionResult(isSuccess = true, message = "Opened $appName.")
-            }
-        }
-
-        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-        val apps = pm.queryIntentActivities(mainIntent, 0)
-        for (info in apps) {
-            val label = info.loadLabel(pm).toString().lowercase()
-            if (label.contains(lower) || lower.contains(label)) {
-                val launchIntent = pm.getLaunchIntentForPackage(info.activityInfo.packageName)
-                if (launchIntent != null) {
-                    context.startActivity(launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    return ExecutionResult(isSuccess = true, message = "Opened ${info.loadLabel(pm)}.")
-                }
-            }
-        }
-
-        return ExecutionResult(
-            isSuccess = false,
-            message = "\"$appName\" is not installed or cannot be opened on this device."
+        return AppLauncherHelper.executeAppLaunch(
+            context = context,
+            rawAppName = appName
         )
     }
 

@@ -60,6 +60,7 @@ fun PrivacyScreen(
     val accountStatusMessage by viewModel.accountStatusMessage.collectAsState()
     val accountDeletionState by viewModel.accountDeletionState.collectAsState()
     val safeDiagnostics by viewModel.safeDiagnostics.collectAsState()
+    val aiUsage by viewModel.aiUsageSnapshot.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.refreshSafeDiagnostics()
@@ -262,6 +263,23 @@ fun PrivacyScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
+            // AI Intelligence & Usage Budget Controls (Phase 18)
+            AiBudgetAndTelemetrySection(
+                usage = aiUsage,
+                onSelectBudgetMode = { mode ->
+                    viewModel.setAiBudgetPolicy(mode, aiUsage.allowDeepBlazeModel)
+                },
+                onToggleDeepBlazeModel = { enabled ->
+                    viewModel.setAiBudgetPolicy(aiUsage.budgetMode, enabled)
+                },
+                onResetCounters = {
+                    viewModel.resetAiUsageStats()
+                    Toast.makeText(context, "AI usage counters reset", Toast.LENGTH_SHORT).show()
+                }
+            )
+
+            Spacer(modifier = Modifier.height(20.dp))
+
             // Privacy-Safe Device Diagnostics (Phase 16)
             SafeDiagnosticsSection(
                 diagnostics = safeDiagnostics,
@@ -438,8 +456,20 @@ private fun SafeDiagnosticsSection(
                 value = "Init=${if (diagnostics.firebaseInitialized) "Ready" else "Deferred"} • Provider=${diagnostics.appCheckProvider} • Auth=${diagnostics.authMode}"
             )
             DiagnosticStatusLine(
+                label = "AI Engine",
+                value = "${diagnostics.aiConnectionStatus} • Online=${diagnostics.isNetworkOnline} • Model=${diagnostics.aiLastModelUsed} (${diagnostics.aiLastTaskCategory})"
+            )
+            DiagnosticStatusLine(
+                label = "AI Budget & Tokens",
+                value = "${diagnostics.aiBudgetMode} • Today=${diagnostics.aiTodayTokens} • Month=${diagnostics.aiMonthlyTokens} • CacheHits=${diagnostics.aiCacheHitsToday}"
+            )
+            DiagnosticStatusLine(
+                label = "Research Grounding",
+                value = "Calls=${diagnostics.aiResearchCallsToday} • Verified=${diagnostics.aiGroundedTurnsToday} • Fallbacks=${diagnostics.aiSearchFallbacksToday}"
+            )
+            DiagnosticStatusLine(
                 label = "Cloud Sync Queue",
-                value = "${diagnostics.syncState} • Pending=${diagnostics.pendingSyncChangesCount} • Conflicts=${diagnostics.syncConflictCount} • Online=${diagnostics.isNetworkOnline}"
+                value = "${diagnostics.syncState} • Pending=${diagnostics.pendingSyncChangesCount} • Conflicts=${diagnostics.syncConflictCount}"
             )
             DiagnosticStatusLine(
                 label = "Last Error",
@@ -461,6 +491,135 @@ private fun SafeDiagnosticsSection(
                 Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Copy Privacy-Safe Diagnostics Report", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiBudgetAndTelemetrySection(
+    usage: com.example.domain.ai.AiUsageSnapshot,
+    onSelectBudgetMode: (com.example.domain.ai.AiBudgetMode) -> Unit,
+    onToggleDeepBlazeModel: (Boolean) -> Unit,
+    onResetCounters: () -> Unit
+) {
+    val colors = LocalYuzinColors.current
+    Text("AI Intelligence & Usage Budget", color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(
+        "Controls model routing efficiency, token caps, and smart caching locally per account.",
+        color = colors.textSecondary,
+        fontSize = 12.sp
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ai_budget_card"),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outline)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                com.example.domain.ai.AiBudgetMode.entries.forEach { mode ->
+                    val isSelected = usage.budgetMode == mode
+                    val shortLabel = when (mode) {
+                        com.example.domain.ai.AiBudgetMode.ECONOMY -> "Economy"
+                        com.example.domain.ai.AiBudgetMode.BALANCED -> "Balanced"
+                        com.example.domain.ai.AiBudgetMode.HIGH -> "High"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) colors.primary else colors.surfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectBudgetMode(mode) }
+                            .testTag("ai_budget_btn_${mode.name}"),
+                        border = BorderStroke(
+                            0.5.dp,
+                            if (isSelected) colors.primary else colors.outline
+                        )
+                    ) {
+                        Text(
+                            text = shortLabel,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.textSecondary,
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            LinearProgressIndicator(
+                progress = { usage.dailyUsageRatio.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = if (usage.isHardBudgetExceeded) StateError else colors.primary,
+                trackColor = colors.surfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            DiagnosticStatusLine(
+                label = "Daily & Monthly Usage",
+                value = "Today: ${usage.todayTokens}/${usage.budgetMode.dailyTokenLimit} tokens (${usage.todayRequests} calls, ${usage.cacheHitsToday} cache hits) • Month: ${usage.monthlyTokens} tokens"
+            )
+            DiagnosticStatusLine(
+                label = "Last Model & Route",
+                value = "${usage.lastModelUsed} • ${usage.lastTaskCategory} (${usage.lastLatencyMs} ms)"
+            )
+            DiagnosticStatusLine(
+                label = "Live Research Metrics",
+                value = "Searches=${usage.researchCallsToday} • Verified=${usage.groundedTurnsToday} • Ungrounded Fallbacks=${usage.searchFallbacksToday}"
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        "Deep STEM Tier (gemini-4-argon)",
+                        color = colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Requires Firebase Blaze billing. Leave OFF for free Spark tier (uses gemini-3.8-flash).",
+                        color = colors.textMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                }
+                Switch(
+                    checked = usage.allowDeepBlazeModel,
+                    onCheckedChange = onToggleDeepBlazeModel,
+                    modifier = Modifier.testTag("toggle_deep_blaze_model")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            TextButton(
+                onClick = onResetCounters,
+                modifier = Modifier.align(Alignment.End).testTag("reset_ai_usage_btn")
+            ) {
+                Text("Reset Token Counters", fontSize = 12.sp, color = colors.primary)
             }
         }
     }

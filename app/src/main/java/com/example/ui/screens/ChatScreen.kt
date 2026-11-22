@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -47,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ConversationMessage
 import com.example.data.model.ScheduledReminder
+import com.example.domain.ai.AiDiagnostic
+import com.example.domain.ai.AiDiagnosticCode
 import com.example.domain.contacts.ContactLookupService
 import com.example.domain.speech.SpeechRecognitionState
 import com.example.domain.wake.WakePhraseManager
@@ -249,10 +252,11 @@ fun ChatScreen(
                     }
                 }
 
-                // Compact Status Strip Row: Wake, Voice Mode, Account/Sync
+                // Compact Status Strip Row: Wake, Voice Mode, Account/Sync, AI Status
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -333,6 +337,41 @@ fun ChatScreen(
                                 maxLines = 1
                             )
                         }
+                    }
+
+                    val (aiPillLabel, aiPillColor) = when {
+                        isThinking -> "AI: Live…" to colors.primary
+                        !isNetworkOnline -> "AI: Offline" to YuzinWarning
+                        latestDiagnostic == null -> "AI: Ready" to colors.textMuted
+                        latestDiagnostic!!.isLiveGemini -> "AI: Live" to YuzinSuccess
+                        latestDiagnostic!!.code == AiDiagnosticCode.APP_CHECK_FAILURE -> "AI: App Check" to StateError
+                        latestDiagnostic!!.code == AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE -> "AI: Config" to StateError
+                        latestDiagnostic!!.code == AiDiagnosticCode.QUOTA_EXCEEDED -> "AI: Rate Limit" to YuzinWarning
+                        latestDiagnostic!!.code == AiDiagnosticCode.NETWORK_FAILURE -> "AI: Network" to YuzinWarning
+                        latestDiagnostic!!.code == AiDiagnosticCode.REQUEST_TIMEOUT -> "AI: Timeout" to YuzinWarning
+                        latestDiagnostic!!.code == AiDiagnosticCode.MODEL_UNAVAILABLE -> "AI: Model Err" to StateError
+                        else -> "AI: Local" to YuzinWarning
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = aiPillColor.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.5.dp,
+                            aiPillColor.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onNavigateToPrivacy() }
+                            .testTag("chat_ai_status_pill")
+                    ) {
+                        Text(
+                            text = aiPillLabel,
+                            color = aiPillColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
                     }
 
                     val syncPillLabel = when {
@@ -629,17 +668,26 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp)
                     ) {
-                        items(messages, key = { it.id }) { message ->
+                        itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
                             val isLatestAssistant = message.id == lastAssistantId
-                            val fallbackReason = if (!message.isLiveGemini && isLatestAssistant) {
-                                latestDiagnostic?.takeIf { !it.isLiveGemini }?.summary
+                            val isDeviceAction = message.researchStatus == "DEVICE_ACTION"
+                            val persistedDiag = remember(message.aiDiagnosticJson) {
+                                AiDiagnostic.fromJson(message.aiDiagnosticJson)
+                            }
+                            val fallbackReason = if (!message.isLiveGemini && !isDeviceAction) {
+                                persistedDiag?.takeIf { !it.isLiveGemini }?.summary
+                                    ?: if (isLatestAssistant) latestDiagnostic?.takeIf { !it.isLiveGemini }?.summary else null
                             } else null
+                            val precedingUserPrompt = remember(messages, index) {
+                                (index - 1 downTo 0).firstOrNull { messages[it].sender == "user" }
+                                    ?.let { messages[it].text.trim() }
+                            }
                             MessageBubble(
                                 message = message,
                                 isLatestAssistantMessage = isLatestAssistant,
                                 diagnosticHint = fallbackReason,
-                                onRetry = if (isLatestAssistant && !message.isLiveGemini && !isThinking) {
-                                    { viewModel.retryLastPrompt() }
+                                onRetry = if (isLatestAssistant && !message.isLiveGemini && !isDeviceAction && !isThinking) {
+                                    { viewModel.retryLastPrompt(promptOverride = precedingUserPrompt) }
                                 } else null,
                                 onReplay = { viewModel.replaySpeech(message.text) },
                                 onCopy = {
@@ -1266,7 +1314,7 @@ private fun MessageBubble(
         ) {
             Column {
                 // Knowledge / Engine Source Badges
-                if (!isUser && message.isResearched) {
+                if (!isUser && message.isResearched && message.researchStatus == "VERIFIED") {
                     Row(
                         modifier = Modifier
                             .padding(bottom = 6.dp)
@@ -1280,6 +1328,7 @@ private fun MessageBubble(
                         Text("LIVE GROUNDED", color = colors.primary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     }
                 } else if (!isUser && message.isLiveGemini) {
+                    val isUnverifiedSearch = message.researchStatus == "NO_RESULTS" || message.researchStatus == "UNAVAILABLE"
                     Row(
                         modifier = Modifier
                             .padding(bottom = 6.dp)
@@ -1290,7 +1339,25 @@ private fun MessageBubble(
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = colors.primary, modifier = Modifier.size(11.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("LIVE GEMINI", color = colors.primary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isUnverifiedSearch) "LIVE GEMINI • UNVERIFIED" else "LIVE GEMINI",
+                            color = colors.primary,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else if (!isUser && message.researchStatus == "DEVICE_ACTION") {
+                    Row(
+                        modifier = Modifier
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.primary.copy(alpha = 0.12f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Bolt, contentDescription = null, tint = colors.primary, modifier = Modifier.size(11.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("ACTION", color = colors.primary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     }
                 } else if (!isUser && !message.isLiveGemini) {
                     Row(
@@ -1340,11 +1407,19 @@ private fun MessageBubble(
                 if (!isUser && message.researchSourcesJson.isNotBlank()) {
                     val sources = remember(message.researchSourcesJson) {
                         com.example.domain.research.ResearchSource.fromJsonArray(message.researchSourcesJson)
+                            .filter { com.example.domain.research.SourceEvaluationEngine.isSafeOpenableUrl(it.url) }
                     }
                     if (sources.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            sources.take(3).forEach { src ->
+                            sources.take(4).forEach { src ->
+                                val metaTag = buildString {
+                                    if (src.domain.isNotBlank()) append(src.domain)
+                                    if (!src.publicationDate.isNullOrBlank()) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append(src.publicationDate)
+                                    }
+                                }
                                 Surface(
                                     color = colors.surfaceVariant,
                                     shape = RoundedCornerShape(6.dp),
@@ -1353,26 +1428,39 @@ private fun MessageBubble(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
-                                            try {
-                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(src.url))
-                                                bubbleContext.startActivity(intent)
-                                            } catch (_: Exception) {}
+                                            if (com.example.domain.research.SourceEvaluationEngine.isSafeOpenableUrl(src.url)) {
+                                                try {
+                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(src.url))
+                                                    bubbleContext.startActivity(intent)
+                                                } catch (_: Exception) {}
+                                            }
                                         }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(Icons.Default.Link, contentDescription = null, tint = colors.primary, modifier = Modifier.size(12.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = src.title.ifBlank { src.domain },
-                                            color = colors.textPrimary,
-                                            fontSize = 10.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontWeight = FontWeight.Medium
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = src.title.ifBlank { src.domain },
+                                                color = colors.textPrimary,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            if (metaTag.isNotBlank()) {
+                                                Text(
+                                                    text = "$metaTag • ${src.authorityTier.label}",
+                                                    color = colors.textMuted,
+                                                    fontSize = 9.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

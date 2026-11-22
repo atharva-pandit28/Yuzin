@@ -48,6 +48,26 @@ object CrossSubjectConnector {
             primaryField = KnowledgeField.MEDICINE_AND_HEALTH,
             connectedField = KnowledgeField.SCIENCE_AND_NATURE,
             narrativeLink = "Germ theory & microbiology: The transition from the miasma theory of disease to Pasteur and Koch's germ theory of microorganisms revolutionized global public sanitation, safe water, and doubled human life expectancy in the 20th century."
+        ),
+        ThematicLink(
+            primaryField = KnowledgeField.MATHEMATICS_AND_EDUCATION,
+            connectedField = KnowledgeField.TECHNOLOGY_AND_ENGINEERING,
+            narrativeLink = "Probability, linear algebra & modern AI: Matrix calculus, gradient optimization, and statistical cross-entropy form the mathematical engine behind deep neural networks and large language models."
+        ),
+        ThematicLink(
+            primaryField = KnowledgeField.TECHNOLOGY_AND_ENGINEERING,
+            connectedField = KnowledgeField.POLITICS_ECONOMICS_SOCIETY,
+            narrativeLink = "AI governance & legal accountability: Advances in generative AI intersect directly with intellectual property law, data privacy rights, algorithmic bias regulation, and constitutional due-process protections."
+        ),
+        ThematicLink(
+            primaryField = KnowledgeField.GEOGRAPHY_AND_EARTH,
+            connectedField = KnowledgeField.POLITICS_ECONOMICS_SOCIETY,
+            narrativeLink = "Climate science & economic policy: Carbon externalities, energy transition costs, and grid storage investments link atmospheric physics directly to fiscal incentives and international trade policy."
+        ),
+        ThematicLink(
+            primaryField = KnowledgeField.CULTURE_RELIGION_HUMANITY,
+            connectedField = KnowledgeField.POLITICS_ECONOMICS_SOCIETY,
+            narrativeLink = "Behavioral psychology & economics: Cognitive heuristics such as loss aversion, present bias, and social proof reshape classical rational-actor assumptions across finance and public policy."
         )
     )
 
@@ -55,11 +75,11 @@ object CrossSubjectConnector {
         val lower = query.lowercase()
         return Links.filter { link ->
             link.primaryField == primaryField ||
-            link.connectedField == primaryField ||
-            lower.contains("geography") && link.connectedField == KnowledgeField.GEOGRAPHY_AND_EARTH ||
-            lower.contains("history") && link.connectedField == KnowledgeField.HISTORY_AND_CIVILISATIONS ||
-            lower.contains("technology") && link.connectedField == KnowledgeField.TECHNOLOGY_AND_ENGINEERING ||
-            lower.contains("economy") && link.connectedField == KnowledgeField.POLITICS_ECONOMICS_SOCIETY
+                link.connectedField == primaryField ||
+                (lower.contains("geography") || lower.contains("climate")) && link.connectedField == KnowledgeField.GEOGRAPHY_AND_EARTH ||
+                lower.contains("history") && link.connectedField == KnowledgeField.HISTORY_AND_CIVILISATIONS ||
+                (lower.contains("technology") || lower.contains("ai") || lower.contains("neural")) && link.connectedField == KnowledgeField.TECHNOLOGY_AND_ENGINEERING ||
+                (lower.contains("economy") || lower.contains("inflation") || lower.contains("law") || lower.contains("policy")) && link.connectedField == KnowledgeField.POLITICS_ECONOMICS_SOCIETY
         }
     }
 }
