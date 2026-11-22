@@ -589,8 +589,12 @@ class TextToSpeechService(
     fun cleanTextForSpeech(raw: String): String {
         var text = raw
         text = text.replace(Regex("""\[MEMORY:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""\[Research Notice:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""\[Verification Caveat:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""\[Note:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
         text = text.replace(Regex("""```[\s\S]*?```"""), "")
         text = text.replace(Regex("""`([^`]+)`"""), "$1")
+        text = text.replace(Regex("""\[([^\]]+)\]\((https?://[^\)]+)\)"""), "$1")
         text = text.replace(Regex("""\*{1,3}([^*]+)\*{1,3}"""), "$1")
         text = text.replace(Regex("""_{1,3}([^_]+)_{1,3}"""), "$1")
         text = text.replace(Regex("""(?m)^#{1,6}\s*"""), "")

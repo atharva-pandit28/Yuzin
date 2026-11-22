@@ -87,7 +87,7 @@ open class GeminiApiService(private val context: Context? = null) {
             userMessage: String
         ): List<Pair<String, String>> {
             val cleaned = mutableListOf<Pair<String, String>>()
-            for ((sender, rawText) in conversationHistory.takeLast(10)) {
+            for ((sender, rawText) in conversationHistory.takeLast(12)) {
                 val text = rawText.trim()
                 if (text.isBlank()) continue
                 val role = if (sender.equals("user", ignoreCase = true)) "user" else "model"

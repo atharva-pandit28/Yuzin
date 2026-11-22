@@ -21,20 +21,23 @@ object ReasoningStrategyEngine {
         classification: TaskClassification,
         researchPlan: ResearchPlan? = null,
         priorResearchSources: List<ResearchSource> = emptyList(),
-        knowledgeAnalysis: KnowledgeQueryAnalysis? = null
+        knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
+        dialogueContext: DialogueContext? = null
     ): String {
         val lower = userMessage.lowercase(Locale.ROOT)
         val sections = mutableListOf<String>()
 
-        // Compact zero-bloat exit for casual banter unless ambiguous or continuing prior research
+        val dialogueDirective = dialogueContext?.buildPromptDirective().orEmpty()
+
+        // Compact zero-bloat exit for casual banter unless ambiguous, emotionally nuanced, context-linked, or continuing research
         if (classification.category == AiTaskCategory.CASUAL_CHAT &&
             researchPlan?.isFollowUpOnPriorResearch != true
         ) {
-            return if (classification.isAmbiguous && !classification.clarificationHint.isNullOrBlank()) {
-                "AMBIGUITY CHECK: ${classification.clarificationHint}"
-            } else {
-                ""
+            if (dialogueDirective.isNotBlank()) sections.add(dialogueDirective)
+            if (classification.isAmbiguous && !classification.clarificationHint.isNullOrBlank()) {
+                sections.add("AMBIGUITY CHECK: ${classification.clarificationHint}")
             }
+            return sections.joinToString("\n\n").trim()
         }
 
         val resolvedKnowledge = knowledgeAnalysis ?: if (classification.category in setOf(
@@ -52,6 +55,10 @@ object ReasoningStrategyEngine {
                 researchPlan = researchPlan
             )
         } else null
+
+        if (dialogueDirective.isNotBlank()) {
+            sections.add(dialogueDirective)
+        }
 
         // 1. Universal epistemic honesty & non-leakage directive
         sections.add(

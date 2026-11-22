@@ -29,7 +29,7 @@ object MemoryFormationEngine {
 
     private val SEMANTIC_FACT_PATTERNS = listOf(
         Pattern.compile("""(?i)\b(?:i am a|i'm a|i work as a)\s+([^.,\n!]+)"""),
-        Pattern.compile("""(?i)\b(?:i live in|i'm from|based in)\s+([^.,\n!]+)"""),
+        Pattern.compile("""(?i)\b(?:i live in|i'm from|based in|i moved to|now i live in|actually i live in)\s+([^.,\n!]+)"""),
         Pattern.compile("""(?i)\b(?:i love|i really like|my favorite\s+\w+\s+is)\s+([^.,\n!]+)"""),
         Pattern.compile("""(?i)\b(?:i am vegetarian|i'm vegan|i don't eat meat)\b"""),
         Pattern.compile("""(?i)\b(?:i have\s+(?:a|an|\d+)\s+(?:dog|cat|pet|kid|child|car))\s*([^.,\n!]*)""")
@@ -59,6 +59,11 @@ object MemoryFormationEngine {
 
         // Privacy check - NEVER save passwords, tokens, API keys, or financial PII
         if (MemoryPrivacyFilter.containsSensitiveData(trimmed)) {
+            return MemoryFormationResult.Ignored
+        }
+
+        // Do not store fleeting mood / casual chatter / momentary stress as permanent long-term facts
+        if (isTransientCasualOrMoodRemark(trimmed)) {
             return MemoryFormationResult.Ignored
         }
 
@@ -157,8 +162,9 @@ object MemoryFormationEngine {
         // Look for existing memory in the same layer & category with similar or conflicting topic
         val existing = existingMemories.find { ex ->
             ex.layer == candidate.layer && (
-                ex.category.equals(candidate.category, ignoreCase = true) ||
-                isTopicConflict(ex.content, candidate.content)
+                ex.category.equals(candidate.category, ignoreCase = true) && (
+                    candidate.layer != MemoryLayer.SEMANTIC.name || isTopicConflict(ex.content, candidate.content)
+                ) || isTopicConflict(ex.content, candidate.content)
             )
         }
 
@@ -182,6 +188,16 @@ object MemoryFormationEngine {
         return MemoryFormationResult.NewMemory(candidate)
     }
 
+    private fun isTransientCasualOrMoodRemark(text: String): Boolean {
+        val lower = text.lowercase()
+        val transientMarkers = listOf(
+            "exhausted today", "feeling tired", "so tired", "failed my exam",
+            "nothing just", "just normally", "kam kar raha", "kaam kar raha",
+            "just chilling", "so frustrated", "rough day"
+        )
+        return transientMarkers.any { lower.contains(it) }
+    }
+
     private fun isTopicConflict(oldText: String, newText: String): Boolean {
         val oldLower = oldText.lowercase()
         val newLower = newText.lowercase()
@@ -198,6 +214,12 @@ object MemoryFormationEngine {
         val isOldDetailed = oldLower.contains("detail")
         val isNewDetailed = newLower.contains("detail")
         if ((isOldShort && isNewDetailed) || (isOldDetailed && isNewShort)) return true
+
+        // Location / residence updates
+        val locationMarkers = listOf("live in", "moved to", "based in", "from ")
+        if (locationMarkers.any { oldLower.contains(it) } && locationMarkers.any { newLower.contains(it) }) {
+            return true
+        }
 
         // Tech stack switch conflicts (e.g., Flutter vs Kotlin, React vs Vue)
         val stacks = listOf("flutter", "kotlin", "compose", "react", "vue", "swift")

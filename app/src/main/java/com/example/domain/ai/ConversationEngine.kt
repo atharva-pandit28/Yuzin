@@ -42,7 +42,9 @@ data class AiResponse(
     val classification: TaskClassification? = null,
     val researchPlan: ResearchPlan? = null,
     val verificationReport: ResearchVerificationReport? = null,
-    val knowledgeAnalysis: KnowledgeQueryAnalysis? = null
+    val knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
+    val effectiveLanguage: String = "English",
+    val dialogueContext: DialogueContext? = null
 )
 
 class ConversationEngine(
@@ -60,7 +62,8 @@ class ConversationEngine(
         classification: TaskClassification? = null,
         researchPlan: ResearchPlan? = null,
         priorResearchSources: List<ResearchSource> = emptyList(),
-        knowledgeAnalysis: KnowledgeQueryAnalysis? = null
+        knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
+        dialogueContext: DialogueContext? = null
     ): String {
         return PersonalityPromptBuilder.buildSystemPrompt(
             profile = profile,
@@ -71,7 +74,8 @@ class ConversationEngine(
             classification = classification,
             researchPlan = researchPlan,
             priorResearchSources = priorResearchSources,
-            knowledgeAnalysis = knowledgeAnalysis
+            knowledgeAnalysis = knowledgeAnalysis,
+            dialogueContext = dialogueContext
         )
     }
 
@@ -86,6 +90,12 @@ class ConversationEngine(
         val startedMs = System.currentTimeMillis()
         val ownerId = profile.ownerId.ifBlank { "local_user" }
         val isDistress = PersonalityPromptBuilder.isDistressContext(userMessage)
+        val dialogueContext = DialogueContextTracker.analyze(
+            userMessage = userMessage,
+            recentMessages = recentMessages,
+            profileLanguage = profile.primaryLanguage,
+            isDistress = isDistress
+        )
         val classification = AiTaskClassifier.classify(
             userMessage = userMessage,
             recentMessages = recentMessages,
@@ -93,7 +103,7 @@ class ConversationEngine(
             nowMillis = startedMs
         )
         val effectiveGear = PersonalityPromptBuilder.resolveGear(profile.conversationGear, userMessage)
-        val effectiveLang = resolveEffectiveLanguage(userMessage, profile.primaryLanguage)
+        val effectiveLang = dialogueContext.effectiveLanguage
 
         // Exact local clock/date doesn't benefit from remote LLM round-trips
         val exactTimeOrDate = OfflineKnowledgeBase.resolveTimeOrDateQuery(
@@ -110,7 +120,9 @@ class ConversationEngine(
                 taskCategory = classification.category,
                 modelUsed = "LOCAL_CLOCK",
                 usageMetrics = AiUsageMetrics(latencyMs = latency, modelUsed = "LOCAL_CLOCK", isEstimated = true),
-                classification = classification
+                classification = classification,
+                effectiveLanguage = effectiveLang,
+                dialogueContext = dialogueContext
             )
         }
 
@@ -139,6 +151,11 @@ class ConversationEngine(
             )
         } else null
         val resolvedLang = knowledgeAnalysis?.suggestedLanguageOverride ?: effectiveLang
+        val resolvedDialogueContext = if (resolvedLang != dialogueContext.effectiveLanguage) {
+            dialogueContext.copy(effectiveLanguage = resolvedLang)
+        } else {
+            dialogueContext
+        }
         val priorResearchSources = researchPlan?.priorSourcesAvailable.orEmpty()
 
         // Contextually retrieve only relevant memories when helpful for the task
@@ -163,17 +180,18 @@ class ConversationEngine(
             classification = classification,
             researchPlan = researchPlan,
             priorResearchSources = priorResearchSources,
-            knowledgeAnalysis = knowledgeAnalysis
+            knowledgeAnalysis = knowledgeAnalysis,
+            dialogueContext = resolvedDialogueContext
         )
 
-        val rawHistoryPairs = recentMessages.takeLast(10).map {
+        val rawHistoryPairs = recentMessages.takeLast(12).map {
             (if (it.sender == "user") "user" else "model") to it.text
         }
-        val historyBudgetTokens = if (classification.category == AiTaskCategory.CASUAL_CHAT && researchPlan?.isFollowUpOnPriorResearch != true) 900 else 2600
+        val historyBudgetTokens = if (classification.category == AiTaskCategory.CASUAL_CHAT && researchPlan?.isFollowUpOnPriorResearch != true) 1100 else 3000
         val trimmedHistory = costAndCacheEngine.trimConversationHistory(
             historyPairs = rawHistoryPairs,
             maxHistoryTokens = historyBudgetTokens,
-            maxMessages = if (classification.category == AiTaskCategory.CASUAL_CHAT && researchPlan?.isFollowUpOnPriorResearch != true) 6 else 10
+            maxMessages = if (classification.category == AiTaskCategory.CASUAL_CHAT && researchPlan?.isFollowUpOnPriorResearch != true) 8 else 12
         )
 
         val shouldSearch = !isDistress && (researchPlan?.shouldTriggerSearch ?: classification.requiresLiveSearch)
@@ -204,7 +222,9 @@ class ConversationEngine(
                 usageMetrics = cacheMetrics,
                 classification = classification,
                 researchPlan = researchPlan,
-                knowledgeAnalysis = knowledgeAnalysis
+                knowledgeAnalysis = knowledgeAnalysis,
+                effectiveLanguage = resolvedLang,
+                dialogueContext = resolvedDialogueContext
             )
         }
 
@@ -225,7 +245,8 @@ class ConversationEngine(
                 diagnostic = budgetDiag,
                 classification = classification,
                 researchPlan = researchPlan,
-                knowledgeAnalysis = knowledgeAnalysis
+                knowledgeAnalysis = knowledgeAnalysis,
+                dialogueContext = resolvedDialogueContext
             )
         }
 
@@ -389,7 +410,9 @@ class ConversationEngine(
                     fromCache = false,
                     wasDeduplicated = wasDeduplicated,
                     classification = classification,
-                    knowledgeAnalysis = knowledgeAnalysis
+                    knowledgeAnalysis = knowledgeAnalysis,
+                    effectiveLanguage = resolvedLang,
+                    dialogueContext = resolvedDialogueContext
                 )
 
                 if (cacheEligible && parsed.extractedMemory == null && !shouldSearch && finalStatus == ResearchStatus.NOT_ATTEMPTED) {
@@ -411,18 +434,9 @@ class ConversationEngine(
                 diagnostic = diagResult.diagnostic,
                 classification = classification,
                 researchPlan = researchPlan,
-                knowledgeAnalysis = knowledgeAnalysis
+                knowledgeAnalysis = knowledgeAnalysis,
+                dialogueContext = resolvedDialogueContext
             )
-        }
-    }
-
-    private fun resolveEffectiveLanguage(userMessage: String, primaryLanguage: String): String {
-        val isHindi = primaryLanguage.equals("Hindi", true) || userMessage.any { it in '\u0900'..'\u097F' }
-        val isHinglish = !isHindi && (primaryLanguage.equals("Hinglish", true) || looksLikeHinglish(userMessage))
-        return when {
-            isHindi -> "Hindi"
-            isHinglish -> "Hinglish"
-            else -> "English"
         }
     }
 
@@ -480,14 +494,7 @@ class ConversationEngine(
     }
 
     private fun looksLikeHinglish(text: String): Boolean {
-        val lower = text.lowercase(Locale.ROOT)
-        val markers = listOf(
-            "kar raha", "kar rahi", "kam kar", "kaam kar", "raha tha", "rahi thi",
-            "kya scene", "kya haal", "kaise ho", "kaisa", "kuch nahi", "bas ", "thoda ",
-            "thak gaya", "thak gayi", "yaar", "bhai", "dost", "mast", "badhiya",
-            "nahi", "haan", "theek hai", "samjhao", "batao", "chalu", "kholo", "acha"
-        )
-        return markers.any { lower.contains(it) }
+        return DialogueContextTracker.looksLikeHinglish(text)
     }
 
     private fun generateLocalFallbackResponse(
@@ -501,23 +508,26 @@ class ConversationEngine(
         diagnostic: AiDiagnostic = AiDiagnostic(code = AiDiagnosticCode.OFFLINE_LOCAL_MODE, summary = "Local offline fallback"),
         classification: TaskClassification? = null,
         researchPlan: ResearchPlan? = null,
-        knowledgeAnalysis: KnowledgeQueryAnalysis? = null
+        knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
+        dialogueContext: DialogueContext? = null
     ): AiResponse {
         val name = profile.userName.ifBlank { "Friend" }
         val yuzin = profile.aiNickname.ifBlank { "Yuzin" }
         val lower = userMessage.lowercase(Locale.ROOT).trim()
-        val isHindi = profile.primaryLanguage.equals("Hindi", true) || userMessage.any { it in '\u0900'..'\u097F' }
-        val isHinglish = !isHindi && (profile.primaryLanguage.equals("Hinglish", true) || looksLikeHinglish(userMessage))
-        val effectiveLanguage = knowledgeAnalysis?.suggestedLanguageOverride ?: when {
-            isHindi -> "Hindi"
-            isHinglish -> "Hinglish"
-            else -> "English"
-        }
+        val resolvedDialogue = dialogueContext ?: DialogueContextTracker.analyze(
+            userMessage = userMessage,
+            recentMessages = recentMessages,
+            profileLanguage = profile.primaryLanguage,
+            isDistress = isDistress
+        )
+        val effectiveLanguage = knowledgeAnalysis?.suggestedLanguageOverride ?: resolvedDialogue.effectiveLanguage
+        val isHindi = effectiveLanguage.equals("Hindi", true)
+        val isHinglish = effectiveLanguage.equals("Hinglish", true)
         val gear = PersonalityPromptBuilder.resolveGear(profile.conversationGear, userMessage)
         val conciseMode = personality.verbosity < 0.35f || profile.adaptivePacing.equals("Concise", true)
         val highHumor = !isDistress && personality.humor >= 0.6f && personality.sarcasm >= 0.4f
 
-        val isTiredOrStressed = listOf(
+        val isTiredOrStressed = resolvedDialogue.affect == DialogueAffect.TIRED_STRESSED || listOf(
             "feeling tired", "so tired", "really tired", "exhausted", "drained", "burnout",
             "rough day", "hard day", "long day", "burnt out", "sleepy", "thak gaya", "thak gayi",
             "thaka hua", "thakan", "नहीं हो रहा", "थक गया", "थकान"
@@ -534,11 +544,20 @@ class ConversationEngine(
             )
         }
         val curated = OfflineKnowledgeBase.findAnswer(userMessage, effectiveLanguage)
+        val dialogueFallback = DialogueContextTracker.buildOfflineDialogueFallback(
+            userMessage = userMessage,
+            context = resolvedDialogue.copy(effectiveLanguage = effectiveLanguage),
+            recentMessages = recentMessages,
+            gear = gear,
+            userName = name
+        )
 
         val priorTurns = recentMessages.filter {
             it.text.isNotBlank() && !(it.sender == "user" && it.text.trim().equals(userMessage.trim(), ignoreCase = true))
         }
-        val lastContextTopic = priorTurns.lastOrNull()?.text?.trim().orEmpty()
+        val lastContextTopic = resolvedDialogue.resolvedReferent
+            ?: resolvedDialogue.activeTopic
+            ?: priorTurns.lastOrNull()?.text?.trim().orEmpty()
 
         val isShortFollowUp = lower in setOf(
             "why?", "why", "why do you say that?", "what do you think?", "what do you think about this?",
@@ -554,15 +573,15 @@ class ConversationEngine(
             }
 
             isTiredOrStressed -> when {
-                isHindi -> "लगता है आज का दिन काफी थकाने वाला रहा। थोड़ा पानी पियो, स्क्रीन से आँखें हटाकर 5 मिनट आराम करो। अगर चाहो तो अभी काम हल्का करने या बस शांत बातचीत करने में मैं साथ हूँ।"
+                isHindi -> "लगता है आज का दिन काफी थकाने वाला रहा। अभी ज़्यादा ज़ोर मत डालो—थोड़ा पानी पियो, आँखों को आराम दो, और जब मन करे तब बात करना।"
                 isHinglish -> when (gear) {
-                    ConversationGear.ASSISTANT -> "Lagta hai kaafi heavy din raha. Thoda break le lo, paani piyo, aur agar koi pending kaam chhota karna hai toh batao — main handle karne mein madad kar dunga."
-                    else -> "Lagta hai aaj energy kaafi drain ho gayi hai. Thoda break le lo, paani piyo aur khud par zyada load mat daalo. Main yahin hoon jab bhi baat karni ho."
+                    ConversationGear.ASSISTANT -> "Lagta hai aaj kaafi heavy din raha. Abhi thoda break le lo, paani piyo—baad mein jab ready ho, koi pending kaam chhota karna ho toh bata dena."
+                    else -> "Lagta hai aaj energy kaafi drain ho gayi hai. Abhi khud par zyada load mat daalo—paani piyo aur proper rest lo. Main yahin hoon."
                 }
                 else -> when (gear) {
-                    ConversationGear.ASSISTANT -> "Sounds like your energy is running low. Step away from the screen for a few minutes, grab some water, and let me know if you want to offload or simplify whatever's left on your plate."
-                    ConversationGear.DEBATE -> "Sounds like a draining day. Honestly, pushing through exhaustion rarely produces your best work anyway—take a short breather, hydrate, and come back fresh."
-                    else -> "Sounds like today took a real toll on your energy. Don't push yourself too hard right now—grab some water, stretch for a minute, and take a proper breather."
+                    ConversationGear.ASSISTANT -> "Sounds like your energy is running low. Step away from the screen and take a real breather—when you're ready, let me know if you want to offload anything later."
+                    ConversationGear.DEBATE -> "Sounds like a draining day. Honestly, pushing through exhaustion rarely produces your best work anyway—take a breather and recharge first."
+                    else -> "Sounds like today took a lot out of you. Give yourself a proper break, grab some water, and don't worry about forcing productivity right now."
                 }
             }
 
@@ -570,6 +589,7 @@ class ConversationEngine(
             timeResult != null -> timeResult
             knowledgeAdapted != null -> knowledgeAdapted
             curated != null -> curated
+            dialogueFallback != null -> dialogueFallback
 
             isShortFollowUp -> buildContextualFollowUpReply(
                 lastContextTopic = lastContextTopic,
@@ -594,7 +614,7 @@ class ConversationEngine(
             )
         }
 
-        // Memory extraction check (never trigger on universal knowledge / adaptive follow-ups)
+        // Memory extraction check (never trigger on universal knowledge, adaptive follow-ups, or transient mood)
         var extracted: Pair<String, String>? = null
         if (lower.startsWith("i want to ") || lower.startsWith("my goal is ") || lower.startsWith("मेरा लक्ष्य है ")) {
             extracted = "Goal" to userMessage.take(80)
@@ -623,7 +643,9 @@ class ConversationEngine(
             usageMetrics = AiUsageMetrics(modelUsed = "LOCAL_FALLBACK", isEstimated = true),
             classification = classification,
             researchPlan = researchPlan,
-            knowledgeAnalysis = knowledgeAnalysis
+            knowledgeAnalysis = knowledgeAnalysis,
+            effectiveLanguage = effectiveLanguage,
+            dialogueContext = resolvedDialogue.copy(effectiveLanguage = effectiveLanguage)
         )
     }
 

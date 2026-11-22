@@ -930,7 +930,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     pitch = latestProfile.speakingPitch,
                     voiceName = latestProfile.voiceName,
                     voiceGender = latestProfile.voiceGender,
-                    languageCode = latestProfile.primaryLanguage
+                    languageCode = aiResponse.effectiveLanguage.ifBlank { latestProfile.primaryLanguage }
                 )
             }
         }
@@ -989,7 +989,12 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         if (isSpeaking.value) {
             ttsService.stop()
         }
-        val localeCode = resolveLanguageLocaleCode(userProfile.value.primaryLanguage)
+        val activeLang = com.example.domain.ai.DialogueContextTracker.resolveDialogueLanguage(
+            userMessage = "",
+            recentMessages = messages.value,
+            profileLanguage = userProfile.value.primaryLanguage
+        )
+        val localeCode = resolveLanguageLocaleCode(activeLang)
         speechService.startListening(languageLocale = localeCode)
     }
 
@@ -1026,13 +1031,18 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     fun replaySpeech(text: String) {
         val profile = userProfile.value
+        val activeLang = com.example.domain.ai.DialogueContextTracker.resolveDialogueLanguage(
+            userMessage = text,
+            recentMessages = messages.value,
+            profileLanguage = profile.primaryLanguage
+        )
         ttsService.speak(
             text = text,
             speed = profile.speakingSpeed,
             pitch = profile.speakingPitch,
             voiceName = profile.voiceName,
             voiceGender = profile.voiceGender,
-            languageCode = profile.primaryLanguage,
+            languageCode = activeLang,
             onError = { err ->
                 _errorMessage.value = err
             }

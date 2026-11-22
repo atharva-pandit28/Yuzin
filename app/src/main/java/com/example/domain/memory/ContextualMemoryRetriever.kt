@@ -72,12 +72,20 @@ object ContextualMemoryRetriever {
         }
 
         val basePromptTokens = tokenize(userPrompt)
-        val isReferentialFollowUp = recentMessages.isNotEmpty() && (
+        val isGreetingOrCasualStatus = lowerPrompt.trimEnd('!', '.', '?', ' ') in setOf(
+            "hi", "hey", "hello", "yo", "sup", "ok", "okay", "thanks", "thank you",
+            "nothing much", "not much", "just chilling", "good morning", "good evening"
+        ) || lowerPrompt.contains("nothing just") || lowerPrompt.contains("kam kar raha") ||
+            lowerPrompt.contains("kaam kar raha") || lowerPrompt.contains("exhausted today")
+
+        val isReferentialFollowUp = !isGreetingOrCasualStatus && recentMessages.isNotEmpty() && (
             basePromptTokens.size <= 3 ||
                 lowerPrompt.contains("about this") ||
                 lowerPrompt.contains("about that") ||
                 lowerPrompt.contains("do you think") ||
                 lowerPrompt.contains("why") ||
+                lowerPrompt.contains("second one") ||
+                lowerPrompt.contains("first one") ||
                 lowerPrompt.contains("iska ") ||
                 lowerPrompt.contains("ye ")
             )

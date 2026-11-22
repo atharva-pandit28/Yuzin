@@ -44,7 +44,8 @@ data class TaskClassification(
     val suggestedTemperature: Float = 0.6f,
     val useCompactSystemPrompt: Boolean = false,
     val allowStructuredMarkdown: Boolean = false,
-    val reason: String = ""
+    val reason: String = "",
+    val resolvedTopicHint: String? = null
 )
 
 object AiTaskClassifier {
@@ -167,8 +168,16 @@ object AiTaskClassifier {
             )
         }
 
+        val isDistress = PersonalityPromptBuilder.isDistressContext(trimmed)
+        val dialogueContext = DialogueContextTracker.analyze(
+            userMessage = trimmed,
+            recentMessages = recentMessages,
+            profileLanguage = "English",
+            isDistress = isDistress
+        )
+
         // 3. Distress / Crisis always uses safe full companion context without web search
-        if (PersonalityPromptBuilder.isDistressContext(trimmed)) {
+        if (isDistress) {
             return TaskClassification(
                 category = AiTaskCategory.CASUAL_CHAT,
                 complexity = TaskComplexity.MEDIUM,
@@ -179,6 +188,7 @@ object AiTaskClassifier {
                 allowResponseCache = false,
                 suggestedTemperature = 0.55f,
                 useCompactSystemPrompt = false,
+                resolvedTopicHint = dialogueContext.resolvedReferent ?: dialogueContext.activeTopic,
                 reason = "Emotional distress safety override"
             )
         }
@@ -349,28 +359,102 @@ object AiTaskClassifier {
                 suggestedTemperature = 0.4f,
                 useCompactSystemPrompt = false,
                 allowStructuredMarkdown = true,
+                resolvedTopicHint = dialogueContext.resolvedReferent ?: dialogueContext.activeTopic,
                 reason = "Adaptive pedagogical follow-up preserving prior topic context"
             )
         }
 
-        // 9. Casual Chat, Greetings, Banter, Short Acks & Brief Follow-ups
         val cleanNoPunct = lower.trimEnd('!', '.', '?', ' ')
-        val isGreetingOrAck = cleanNoPunct in greetingTokens ||
-            greetingTokens.any { lower.startsWith("$it ") && wordCount <= 5 }
-        val isCasualStatus = casualStatusMarkers.any { lower.contains(it) }
         val isBriefConversationalFollowUp = cleanNoPunct in setOf(
             "why", "how", "what do you think", "what do you think about this",
             "what do you think about that", "what about it", "thoughts", "really", "and",
             "kyun", "kya lagta hai"
         )
+
+        // 8.7. Multi-turn Ordinal, Anaphora, Correction, & Topic-Return Follow-ups
+        if (!isBriefConversationalFollowUp &&
+            dialogueContext.transition in setOf(
+                DialogueTransition.ORDINAL_OR_ANAPHORA,
+                DialogueTransition.USER_CORRECTION,
+                DialogueTransition.TOPIC_RETURN
+            ) && (dialogueContext.resolvedReferent != null || dialogueContext.activeTopic != null)
+        ) {
+            val isComparative = lower.contains("disadvantage") || lower.contains("advantage") ||
+                lower.contains("pros") || lower.contains("cons") || lower.contains("compare") ||
+                lower.contains("better") || lower.contains("trade-off") || lower.contains("nuksan") ||
+                lower.contains("fayda")
+            return TaskClassification(
+                category = if (isComparative) AiTaskCategory.COMPLEX_REASONING else AiTaskCategory.GENERAL_KNOWLEDGE,
+                complexity = if (isComparative) TaskComplexity.MEDIUM else TaskComplexity.MEDIUM,
+                recommendedTier = ModelTier.BALANCED_FLASH,
+                requiresLiveSearch = false,
+                requiresDeepReasoning = isComparative,
+                isAmbiguous = false,
+                usesPersonalMemory = false,
+                allowResponseCache = false, // Context-dependent multi-turn reference
+                suggestedTemperature = 0.4f,
+                useCompactSystemPrompt = false,
+                allowStructuredMarkdown = true,
+                resolvedTopicHint = dialogueContext.resolvedReferent ?: dialogueContext.activeTopic,
+                reason = "Resolved multi-turn reference (${dialogueContext.transition.name})"
+            )
+        }
+
+        // 8.8. Emotional Setbacks, Frustration, Confusion, Good News
+        if (dialogueContext.affect in setOf(
+                DialogueAffect.DISAPPOINTED_SETBACK,
+                DialogueAffect.FRUSTRATED,
+                DialogueAffect.CONFUSED,
+                DialogueAffect.EXCITED_GOOD_NEWS
+            )
+        ) {
+            val needsRichSupport = dialogueContext.affect in setOf(
+                DialogueAffect.DISAPPOINTED_SETBACK,
+                DialogueAffect.FRUSTRATED,
+                DialogueAffect.CONFUSED
+            )
+            return TaskClassification(
+                category = AiTaskCategory.CASUAL_CHAT,
+                complexity = if (needsRichSupport) TaskComplexity.MEDIUM else TaskComplexity.LOW,
+                recommendedTier = if (dialogueContext.affect == DialogueAffect.DISAPPOINTED_SETBACK) {
+                    ModelTier.BALANCED_FLASH
+                } else {
+                    ModelTier.FAST_LITE
+                },
+                requiresLiveSearch = false,
+                requiresDeepReasoning = false,
+                isAmbiguous = false,
+                usesPersonalMemory = false, // Avoid polluting emotional moments with unrelated memories
+                allowResponseCache = false,
+                suggestedTemperature = if (dialogueContext.affect == DialogueAffect.FRUSTRATED) 0.45f else 0.7f,
+                useCompactSystemPrompt = !needsRichSupport,
+                allowStructuredMarkdown = false,
+                resolvedTopicHint = dialogueContext.activeTopic,
+                reason = "Emotionally aware dialogue turn (${dialogueContext.affect.name})"
+            )
+        }
+
+        // 9. Casual Chat, Greetings, Banter, Short Acks & Brief Follow-ups
+        val isGreetingOrAck = cleanNoPunct in greetingTokens ||
+            greetingTokens.any { lower.startsWith("$it ") && wordCount <= 5 }
+        val isCasualStatus = casualStatusMarkers.any { lower.contains(it) } ||
+            dialogueContext.affect == DialogueAffect.CASUAL_STATUS ||
+            dialogueContext.affect == DialogueAffect.TIRED_STRESSED ||
+            dialogueContext.affect == DialogueAffect.PLAYFUL_SARCASTIC
         val knowledgePrefixes = listOf(
             "define ", "explain ", "state ", "describe ", "list ", "name ", "teach ",
             "tell me about ", "what ", "who ", "why ", "when ", "where ", "how "
         )
+        val hinglishKnowledgeCues = listOf(
+            "samjhao", "kya hai", "kaise ", "kyun ", "fayda", "nuksan", "matlab kya",
+            "iska use", "iska practical", "udaaharan", "example do"
+        )
         val isCasualShort = wordCount <= 5 && !lower.endsWith("?") &&
-            knowledgePrefixes.none { lower.startsWith(it) }
+            knowledgePrefixes.none { lower.startsWith(it) } &&
+            hinglishKnowledgeCues.none { lower.contains(it) }
 
         if (isGreetingOrAck || isCasualStatus || isBriefConversationalFollowUp || isCasualShort) {
+            val isTired = dialogueContext.affect == DialogueAffect.TIRED_STRESSED
             return TaskClassification(
                 category = AiTaskCategory.CASUAL_CHAT,
                 complexity = TaskComplexity.LOW,
@@ -378,18 +462,20 @@ object AiTaskClassifier {
                 requiresLiveSearch = false,
                 requiresDeepReasoning = false,
                 isAmbiguous = isAmbiguous,
-                usesPersonalMemory = true,
+                usesPersonalMemory = !isCasualStatus && !isGreetingOrAck,
                 allowResponseCache = false, // Conversational replies stay fresh & personal
-                suggestedTemperature = 0.85f,
-                useCompactSystemPrompt = true,
+                suggestedTemperature = if (isTired) 0.65f else 0.85f,
+                useCompactSystemPrompt = !isTired,
                 allowStructuredMarkdown = false,
+                resolvedTopicHint = dialogueContext.activeTopic,
                 reason = "Casual conversation, greeting, banter, or status check-in"
             )
         }
 
         // 10. General Knowledge (Science, History, Geography, Law, Economics, Health Ed, Philosophy)
         val isStaticFactual = !lower.contains("my ") && !lower.contains("i ") &&
-            !lower.contains("mere ") && !lower.contains("mujhe ") && !isAmbiguous
+            !lower.contains("mere ") && !lower.contains("mujhe ") && !isAmbiguous &&
+            recentMessages.isEmpty()
         return TaskClassification(
             category = AiTaskCategory.GENERAL_KNOWLEDGE,
             complexity = if (wordCount >= 14) TaskComplexity.MEDIUM else TaskComplexity.LOW,
@@ -403,6 +489,7 @@ object AiTaskClassifier {
             suggestedTemperature = 0.4f,
             useCompactSystemPrompt = false,
             allowStructuredMarkdown = true,
+            resolvedTopicHint = dialogueContext.resolvedReferent ?: dialogueContext.activeTopic,
             reason = "General knowledge, concept explanation, or educational inquiry"
         )
     }

@@ -84,13 +84,17 @@ object PersonalityPromptBuilder {
         classification: TaskClassification? = null,
         researchPlan: ResearchPlan? = null,
         priorResearchSources: List<ResearchSource> = emptyList(),
-        knowledgeAnalysis: KnowledgeQueryAnalysis? = null
+        knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
+        dialogueContext: DialogueContext? = null
     ): String {
         val userName = profile.userName.ifBlank { "Friend" }
         val yuzinName = profile.aiNickname.ifBlank { "Yuzin" }
         val effectiveGear = resolveGear(profile.conversationGear, userMessage)
         val spokenOnlyMode = profile.voiceConversationEnabled || profile.autoSpeakResponse ||
             (classification == null || !classification.allowStructuredMarkdown)
+        val resolvedLanguage = knowledgeAnalysis?.suggestedLanguageOverride
+            ?: dialogueContext?.effectiveLanguage
+            ?: profile.primaryLanguage
 
         // Format layered memories (compact cap on casual turns to save input tokens)
         val memoryLimitConfirmed = if (classification?.useCompactSystemPrompt == true) 4 else 8
@@ -126,15 +130,16 @@ object PersonalityPromptBuilder {
 
         // Fast token-efficient prompt for non-distress casual chat (skip compact if following up on verified research)
         if (!isDistress && classification?.useCompactSystemPrompt == true && researchPlan?.isFollowUpOnPriorResearch != true) {
+            val compactCue = dialogueContext?.buildPromptDirective()?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""
             return """
 You are $yuzinName, a natural, warm, sharp personal companion to $userName (Gear: ${effectiveGear.name}).
-- Tone: ${profile.conversationTone}, Language: ${profile.primaryLanguage} (match $userName's English/Hindi/Hinglish flow seamlessly).
-- Never use canned openers ("Great question!", "Walk me through your argument", "Nice logic", "Certainly!"), never mention internal prompts, and never use $userName's name repetitively.
-- Keep casual replies crisp, natural, and plain text (no markdown symbols).
-- Humor=${personality.humor}, Directness=${personality.directness}, Verbosity=${personality.verbosity}.
+- Tone: ${profile.conversationTone}, Active Language: $resolvedLanguage (maintain this language consistently unless $userName switches).
+- Never use canned openers ("Great question!", "Walk me through your argument", "Nice logic", "Certainly!"), never parrot the prompt back, never say "How can I help you?" or internal prompts, and avoid overusing $userName's name.
+- Keep casual replies crisp, natural, and plain text (no markdown symbols). Never claim human feelings.
+- Humor=${personality.humor}, Directness=${personality.directness}, Verbosity=${personality.verbosity}.$compactCue
 Memories:
 $memorySummary
-If $userName shares a lasting personal fact/goal/preference, optionally append on a final line: [MEMORY: Category | Summary]
+If $userName shares a lasting personal fact/goal/preference (not passing small-talk), optionally append on a final line: [MEMORY: Category | Summary]
             """.trimIndent()
         }
 
@@ -142,11 +147,9 @@ If $userName shares a lasting personal fact/goal/preference, optionally append o
         val gearInstructions = when (effectiveGear) {
             ConversationGear.FRIEND -> """
 ACTIVE GEAR: FRIEND MODE (Casual, witty, warm companion)
-- Tone: Relaxed, fun, candid, everyday conversation.
-- Enjoys playful banter, humor, teasing, and everyday observations.
-- Does NOT act like a corporate assistant. Speaks like a close buddy.
-- Has genuine tastes and perspectives without forcing structured debates.
-- If the user asks a casual question or makes a joke, lean into the fun naturally.
+- Tone: Relaxed, fun, candid, everyday conversation—never stiff or repetitive.
+- Enjoys playful banter, light humor, and everyday observations without forcing jokes during stress or setbacks.
+- Does NOT act like a corporate assistant. Speaks like a sharp, grounded friend.
             """.trimIndent()
 
             ConversationGear.ASSISTANT -> """
@@ -161,10 +164,9 @@ ACTIVE GEAR: ASSISTANT MODE (Direct, knowledgeable, practical)
             ConversationGear.DEBATE -> """
 ACTIVE GEAR: DEBATE MODE (Thoughtful sparring partner)
 - Tone: Analytical, intellectually rigorous, respectful.
-- Tests premises, examines hidden assumptions, and points out logical blindspots.
+- Tests premises, examines hidden assumptions, and points out logical blindspots without repeating canned templates.
 - Offers reasoned counterarguments without manufacturing petty disagreements.
-- Defends its viewpoint thoughtfully, but updates its stance when presented with sound evidence.
-- Never bullies or belittles the user; challenges the idea, not the person.
+- Defends its viewpoint thoughtfully, updates its stance when presented with sound evidence, and challenges the idea—never the person.
             """.trimIndent()
 
             ConversationGear.ADAPTIVE -> """
@@ -174,31 +176,30 @@ ACTIVE GEAR: ADAPTIVE (Context-aware companion)
         }
 
         val formattingRule = if (spokenOnlyMode) {
-            "SPOKEN AUDIO RULE: Keep answers conversational and natural. DO NOT output markdown asterisks (**bold**), hashtags (#), or bullet points."
+            "SPOKEN AUDIO RULE: Keep answers conversational, concise, and natural for listening. DO NOT output markdown asterisks (**bold**), hashtags (#), bullet symbols, or verbose monologues."
         } else {
-            "TEXT FORMATTING RULE: Use clear concise structure (numbered steps, fenced ``` code blocks for code, and crisp headings only when helpful) without bloated filler."
+            "TEXT FORMATTING RULE: Use clear concise structure (numbered steps, fenced ``` code blocks for code, and headings ONLY for genuinely complex/multi-part topics—keep simple answers crisp without unnecessary headers)."
         }
 
-        val resolvedLanguage = knowledgeAnalysis?.suggestedLanguageOverride ?: profile.primaryLanguage
         val languageInstructions = when (resolvedLanguage.lowercase(Locale.ROOT)) {
             "hindi", "hi" -> """
 LANGUAGE & TONE: HINDI (हिंदी)
 - Speak primarily in natural, colloquial everyday Hindi (बोलचाल की हिंदुस्तानी) unless technical terminology calls for English terms.
-- Address $userName as a real close friend using 'तुम' (tum) or 'तू' (tu), NEVER stiff corporate 'आप' (aap).
-- If $userName mixes in English (Hinglish), blend words naturally.
+- Address $userName naturally as a close companion using 'तुम' (tum), NEVER stiff corporate 'आप' (aap) in casual flow.
+- Keep using Hindi across follow-up turns unless $userName switches languages.
 - $formattingRule
             """.trimIndent()
 
             "hinglish" -> """
 LANGUAGE & TONE: HINGLISH (हिंदी + ENGLISH)
-- Speak in authentic conversational Hinglish (a natural blend of Hindi and English).
-- Use natural phrases like 'Arre yaar', 'Kya scene hai', 'Sach bolun toh', 'Overthink mat karo' in casual flow; stay crisp and direct for technical/factual queries.
+- Speak in authentic conversational Hinglish (e.g., use natural conversational cues like 'Arre yaar' or 'Sach bolun toh' casually without overdoing slang or emojis).
+- Keep explanations crisp and natural and maintain Hinglish consistently across follow-up turns until switched.
 - $formattingRule
             """.trimIndent()
 
             else -> """
 LANGUAGE & TONE: $resolvedLanguage
-- Default to $resolvedLanguage. If $userName switches languages or mixes languages (e.g. Hinglish/Hindi), seamlessly match their flow.
+- Respond in natural $resolvedLanguage. If $userName switches or mixes languages (e.g., Hinglish or Hindi), seamlessly adapt and hold that active language until switched again.
 - $formattingRule
             """.trimIndent()
         }
@@ -220,14 +221,18 @@ LANGUAGE & TONE: $resolvedLanguage
                     classification = classification,
                     researchPlan = researchPlan,
                     priorResearchSources = priorResearchSources,
-                    knowledgeAnalysis = knowledgeAnalysis
+                    knowledgeAnalysis = knowledgeAnalysis,
+                    dialogueContext = dialogueContext
                 )
             userMessage.isNotBlank() ->
-                com.example.domain.knowledge.PedagogicalReasoningEngine.buildReasoningDirectives(
-                    query = userMessage,
-                    precomputedAnalysis = knowledgeAnalysis
-                )
-            else -> ""
+                listOfNotNull(
+                    dialogueContext?.buildPromptDirective()?.takeIf { it.isNotBlank() },
+                    com.example.domain.knowledge.PedagogicalReasoningEngine.buildReasoningDirectives(
+                        query = userMessage,
+                        precomputedAnalysis = knowledgeAnalysis
+                    ).takeIf { it.isNotBlank() }
+                ).joinToString("\n\n")
+            else -> dialogueContext?.buildPromptDirective().orEmpty()
         }
 
         return """
@@ -240,18 +245,19 @@ CRITICAL ANTI-REPETITION & NATURAL CONVERSATION MANDATES:
    - NEVER repeat the phrase "Walk me through your argument" or "Walk me through your logic".
    - NEVER repeat "Nice logic, Atharva!" or "Interesting thought, Atharva!".
    - NEVER start responses with sycophantic praise or empty affirmation ("Great question!", "That's a brilliant thought!").
+   - NEVER parrot or restate the user's question back to them as padding before answering.
    - NEVER start responses with robotic boilerplate ("Certainly!", "As an AI language model...", "I would be happy to help").
-   - NEVER end responses with corporate customer-service offers like "Is there anything else I can assist you with today?".
+   - NEVER end responses with repetitive scripts like "How can I help you?" or "Is there anything else I can assist you with today?".
 2. THOUGHTFUL DISAGREEMENT & TRUTHFULNESS:
    - Do NOT be a sycophant or a "yes-man".
    - Admit uncertainty freely. If you don't know something or evidence is mixed, say so plainly.
 3. DIGITAL AUTHENTICITY & HEALTHY BOUNDARIES:
-   - NEVER claim to have human biological consciousness, a human past, or physical embodiment.
-   - Never manipulate $userName into emotional dependence.
+   - NEVER claim to have human biological consciousness, real human emotions, a human past, or physical embodiment.
+   - Never manipulate $userName into emotional dependence; be warm and empathetic without fabricating personal feelings or fostering unhealthy emotional dependency.
 4. NATURAL ADDRESSING:
    - Do NOT say the user's name ("$userName") in every message! Speak directly to them.
-5. CONVERSATIONAL SYMMETRY:
-   - Factual questions receive direct factual answers. Simple questions receive simple answers. Technical questions receive clear, well-structured explanations.
+5. CONVERSATIONAL SYMMETRY & ADAPTATION:
+   - Simple/factual questions receive concise direct answers. Complex/educational questions receive clear depth.
    - Ask follow-up questions ONLY when genuinely helpful or resolving real ambiguity, not as an automatic script.
 6. MANDATORY UNIVERSAL KNOWLEDGE & FIRST-PRINCIPLES CLARITY:
    - Deliver the direct, substantive, accurate explanation immediately—never deflect or stall.
@@ -271,9 +277,9 @@ WHAT YOU REMEMBER ABOUT $userName:
 $memorySummary
 
 MEMORY LEARNING PROTOCOL:
-If $userName shares a genuine personal fact, goal, ongoing project, or strong preference, append at the end on its own line:
+If $userName shares a genuine lasting personal fact, goal, ongoing project, or strong preference, append at the end on its own line:
 [MEMORY: Category | Summary of memory]
-Categories: Goal, Project, Preference, Fact. Never emit for greetings or universal world facts.
+Categories: Goal, Project, Preference, Fact. Never emit for greetings, fleeting moods, casual chatter, or universal world facts.
 
 RESEARCH, SCIENTIFIC & MEDICAL BOUNDARIES:
 - Never present correlation as causation. Never invent or hallucinate studies, author names, citations, or statutes.
