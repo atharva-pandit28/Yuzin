@@ -47,6 +47,7 @@ import com.example.ui.screens.MemoriesScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PersonalityScreen
 import com.example.ui.screens.PrivacyScreen
+import com.example.ui.screens.SignInScreen
 import com.example.ui.screens.VoiceLanguageScreen
 import com.example.ui.theme.LocalYuzinColors
 import com.example.ui.theme.MyApplicationTheme
@@ -60,7 +61,8 @@ enum class ScreenTab {
     PERSONALITY,
     VOICE,
     PRIVACY,
-    HISTORY
+    HISTORY,
+    SIGN_IN
 }
 
 class MainActivity : ComponentActivity() {
@@ -199,7 +201,7 @@ fun YuzinApp(viewModel: YuzinViewModel) {
         }
 
         val isImeVisible = WindowInsets.isImeVisible
-        val showPrimaryNav = currentTab != ScreenTab.HISTORY
+        val showPrimaryNav = currentTab != ScreenTab.HISTORY && currentTab != ScreenTab.SIGN_IN
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 720.dp
@@ -330,7 +332,8 @@ fun YuzinApp(viewModel: YuzinViewModel) {
                                     onNavigateToVoice = { currentTab = ScreenTab.VOICE },
                                     onNavigateToHistory = { currentTab = ScreenTab.HISTORY },
                                     onNavigateToPrivacy = { currentTab = ScreenTab.PRIVACY },
-                                    onNavigateToActions = { currentTab = ScreenTab.ACTIONS }
+                                    onNavigateToActions = { currentTab = ScreenTab.ACTIONS },
+                                    onNavigateToSignIn = { currentTab = ScreenTab.SIGN_IN }
                                 )
                                 ScreenTab.ACTIONS -> ActionsScreen(
                                     viewModel = viewModel,
@@ -350,12 +353,17 @@ fun YuzinApp(viewModel: YuzinViewModel) {
                                 )
                                 ScreenTab.PRIVACY -> PrivacyScreen(
                                     viewModel = viewModel,
-                                    onBack = { currentTab = ScreenTab.CHAT }
+                                    onBack = { currentTab = ScreenTab.CHAT },
+                                    onNavigateToSignIn = { currentTab = ScreenTab.SIGN_IN }
                                 )
                                 ScreenTab.HISTORY -> HistoryScreen(
                                     viewModel = viewModel,
                                     onBack = { currentTab = ScreenTab.CHAT },
                                     onSessionSelected = { currentTab = ScreenTab.CHAT }
+                                )
+                                ScreenTab.SIGN_IN -> SignInScreen(
+                                    viewModel = viewModel,
+                                    onBack = { currentTab = ScreenTab.CHAT }
                                 )
                             }
                         }

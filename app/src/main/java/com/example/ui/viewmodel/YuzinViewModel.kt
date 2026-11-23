@@ -132,6 +132,11 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         _ttsService.value = tts
     }
 
+    internal fun cancelForTest() {
+        activeAiChatJob?.cancel()
+        viewModelScope.coroutineContext[Job]?.cancel()
+    }
+
     private val _localProfileOverride = MutableStateFlow<UserProfile?>(null)
 
     // User Profile (instantaneous override reflection backed by Room)
@@ -243,6 +248,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val _isThinking = MutableStateFlow(false)
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
 
+    private val _streamingAssistantText = MutableStateFlow<String?>(null)
+    val streamingAssistantText: StateFlow<String?> = _streamingAssistantText.asStateFlow()
+
+    private val _liveProbeStatus = MutableStateFlow(ButtonTestStatus())
+    val liveProbeStatus: StateFlow<ButtonTestStatus> = _liveProbeStatus.asStateFlow()
+
+    private val reminderAnnouncementCooldowns = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
@@ -285,6 +298,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val activeOwnerGeneration = AtomicLong(0L)
     private val accountTransitionMutex = Mutex()
     private val profileSaveMutex = Mutex()
+    private val sessionInitMutex = Mutex()
     private var activeAiChatJob: Job? = null
 
     private val _lastRetryablePrompt = MutableStateFlow<String?>(null)
@@ -370,13 +384,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _localProfileOverride.value = switched
             }
-            val sessions = repository.allSessions.first()
-            if (sessions.isNotEmpty()) {
-                _currentSessionId.value = sessions.first().sessionId
-            } else {
-                val newId = repository.createNewSession("First Conversation")
-                _currentSessionId.value = newId
-            }
+            ensureActiveSessionId()
             if (initialAuth is com.example.data.model.AuthState.SignedIn) {
                 cloudSyncEngine.startRealtimeObserver(initialAuth.uid)
                 cloudSyncEngine.syncForAccount(initialAuth, notificationsActive = !loadedProfile.globalNotificationsPaused)
@@ -384,6 +392,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 cloudSyncEngine.setGuestSyncStatus()
             }
         }
+
+        // Helper is defined below for sendMessageInternal and triggerDueReminderPrompt
 
         // Auto-queue & push local edits cleanly when online and signed in
         viewModelScope.launch {
@@ -555,6 +565,19 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun ensureActiveSessionId(): String = sessionInitMutex.withLock {
+        val current = _currentSessionId.value
+        if (current.isNotBlank()) return@withLock current
+        val sessions = repository.allSessions.first()
+        val resolved = if (sessions.isNotEmpty()) {
+            sessions.first().sessionId
+        } else {
+            repository.createNewSession("First Conversation")
+        }
+        _currentSessionId.value = resolved
+        resolved
+    }
+
     fun shouldAutoSpeakResponse(profile: UserProfile = userProfile.value): Boolean {
         return profile.spokenResponseEnabled && (profile.autoSpeakResponse || profile.voiceConversationEnabled)
     }
@@ -567,6 +590,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         val currentJob = activeAiChatJob
         activeAiChatJob = null
         currentJob?.cancel()
+        _streamingAssistantText.value = null
         _isThinking.value = false
         ttsService.stop()
     }
@@ -592,7 +616,6 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
 
-        val sessionId = _currentSessionId.value.ifBlank { return }
         val requestGeneration = activeOwnerGeneration.get()
         val requestOwnerId = repository.activeOwnerId
 
@@ -601,6 +624,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
         lateinit var jobHandle: Job
         jobHandle = viewModelScope.launch {
+            val sessionId = ensureActiveSessionId().ifBlank { return@launch }
             _errorMessage.value = null
             // Interrupt if currently speaking
             ttsService.stop()
@@ -819,7 +843,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            // 3. Query Conversation Engine with Contextual Memory Retrieval
+            // 3. Query Conversation Engine with Contextual Memory Retrieval & Live Streaming
+            _streamingAssistantText.value = null
             _isThinking.value = true
             val currentPersonality = personality.value
             val currentMemories = memories.value
@@ -832,7 +857,30 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val aiResponse = try {
-                conversationEngine.getResponse(
+                var completedResponse: com.example.domain.ai.AiResponse? = null
+                conversationEngine.streamResponse(
+                    userMessage = trimmed,
+                    profile = profile,
+                    personality = currentPersonality,
+                    memories = currentMemories,
+                    recentMessages = recent,
+                    researchMode = mode
+                ).collect { event ->
+                    if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+                        return@collect
+                    }
+                    when (event) {
+                        is com.example.domain.ai.ConversationStreamEvent.Partial -> {
+                            if (event.text.isNotBlank()) {
+                                _streamingAssistantText.value = event.text
+                            }
+                        }
+                        is com.example.domain.ai.ConversationStreamEvent.Completed -> {
+                            completedResponse = event.response
+                        }
+                    }
+                }
+                completedResponse ?: conversationEngine.getResponse(
                     userMessage = trimmed,
                     profile = profile,
                     personality = currentPersonality,
@@ -842,6 +890,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } finally {
                 if (activeOwnerGeneration.get() == requestGeneration) {
+                    _streamingAssistantText.value = null
                     _isThinking.value = false
                 }
             }
@@ -1461,8 +1510,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     fun selectVoicePresentation(gender: String) {
         val current = userProfile.value
         val recommendedPitch = when (gender) {
-            "Masculine" -> 0.85f
-            "Feminine" -> 1.25f
+            "Masculine" -> 0.96f
+            "Feminine" -> 1.04f
             else -> 1.0f
         }
         val updated = current.copy(
@@ -1470,9 +1519,10 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             speakingPitch = recommendedPitch
         )
         updateProfile(updated)
+        val yuzin = updated.aiNickname.ifBlank { "Yuzin" }
         testAuditionButton(
             buttonId = "onboarding_preview",
-            text = "Voice updated to $gender presentation.",
+            text = "Hi, I'm $yuzin. Testing the $gender voice now.",
             forceEngineMode = TtsEngineMode.DEVICE_SYSTEM
         )
     }
@@ -1484,7 +1534,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             voiceGender = presentation
         )
         updateProfile(updated)
-        testVoice("Testing voice $presentation.")
+        testVoice("Hi, I'm ${updated.aiNickname.ifBlank { "Yuzin" }}. Testing this $presentation voice.")
+    }
+
+    fun clearSpecificVoice() {
+        val current = userProfile.value
+        updateProfile(current.copy(voiceName = ""))
+        val yuzin = current.aiNickname.ifBlank { "Yuzin" }
+        testVoice("Hi, I'm $yuzin. Switched back to automatic natural voice selection.")
     }
 
     fun selectLanguage(languageName: String) {
@@ -2180,13 +2237,75 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         val requestOwnerId = repository.activeOwnerId
         val rem = repository.getReminderById(reminderId) ?: return
         if (rem.ownerId != requestOwnerId || rem.isDeleted || rem.isCompleted || rem.status == "CANCELLED") return
-        val sessionId = _currentSessionId.value
-        val profile = userProfile.value
 
-        val verification = com.example.domain.contacts.ContactLookupService.verifyContactStillAvailable(getApplication(), rem)
+        val now = clockMillisProvider()
+        val lastAnnounced = reminderAnnouncementCooldowns[reminderId] ?: 0L
+        val isDuplicateAnnouncement = (now - lastAnnounced < 60_000L)
+
+        val isContactLinked = !rem.contactPhoneNumber.isNullOrBlank() ||
+            !rem.contactLookupUri.isNullOrBlank() ||
+            !rem.contactDisplayName.isNullOrBlank()
+
+        if (!isContactLinked && isDuplicateAnnouncement) {
+            return
+        }
+        if (!isDuplicateAnnouncement) {
+            reminderAnnouncementCooldowns[reminderId] = now
+        }
+
+        val sessionId = ensureActiveSessionId()
+        val profile = userProfile.value
+        val appCtx = getApplication<Application>()
+        val formatted = com.example.domain.proactive.ProactiveManager.ConversationalReminderFormatter.format(
+            title = rem.title,
+            userName = profile.userName,
+            languageCode = profile.primaryLanguage,
+            contactDisplayName = rem.contactDisplayName,
+            contactPhoneNumber = rem.contactPhoneNumber
+        )
+
+        if (!isContactLinked) {
+            if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+                return
+            }
+            if (sessionId.isNotBlank()) {
+                repository.insertMessage(
+                    sessionId = sessionId,
+                    sender = "yuzin",
+                    text = formatted.spokenAnnouncement,
+                    researchStatus = "NONE",
+                    ownerId = requestOwnerId
+                )
+            }
+            val allowSpeak = com.example.domain.proactive.ProactiveManager.canSpeakReminderAnnouncement(
+                appCtx,
+                profile,
+                now
+            ) && profile.spokenResponseEnabled
+            if (allowSpeak) {
+                ttsService.speak(
+                    text = formatted.spokenAnnouncement,
+                    speed = profile.speakingSpeed,
+                    pitch = profile.speakingPitch,
+                    voiceName = profile.voiceName,
+                    voiceGender = profile.voiceGender,
+                    languageCode = profile.primaryLanguage
+                )
+            }
+            return
+        }
+
+        val verification = com.example.domain.contacts.ContactLookupService.verifyContactStillAvailable(appCtx, rem)
         if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
             return
         }
+        val canSpeakAnnouncement = !isDuplicateAnnouncement &&
+            com.example.domain.proactive.ProactiveManager.canSpeakReminderAnnouncement(
+                appCtx,
+                profile,
+                now
+            ) && profile.spokenResponseEnabled
+
         when (verification) {
             is com.example.domain.contacts.ContactVerificationResult.Verified -> {
                 _dueCallReminderPrompt.value = DueCallReminderPrompt(
@@ -2195,8 +2314,32 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     phoneNumber = verification.phoneNumber,
                     isContactAvailable = true
                 )
-                val msg = "Time to call ${verification.displayName}. Would you like me to call ${verification.displayName} on ${verification.phoneNumber}?"
-                replyAndSpeak(sessionId, profile, msg, expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+                val verifiedCopy = com.example.domain.proactive.ProactiveManager.ConversationalReminderFormatter.format(
+                    title = rem.title,
+                    userName = profile.userName,
+                    languageCode = profile.primaryLanguage,
+                    contactDisplayName = verification.displayName,
+                    contactPhoneNumber = verification.phoneNumber
+                )
+                if (!isDuplicateAnnouncement && sessionId.isNotBlank()) {
+                    repository.insertMessage(
+                        sessionId = sessionId,
+                        sender = "yuzin",
+                        text = verifiedCopy.spokenAnnouncement,
+                        researchStatus = "NONE",
+                        ownerId = requestOwnerId
+                    )
+                }
+                if (canSpeakAnnouncement) {
+                    ttsService.speak(
+                        text = verifiedCopy.spokenAnnouncement,
+                        speed = profile.speakingSpeed,
+                        pitch = profile.speakingPitch,
+                        voiceName = profile.voiceName,
+                        voiceGender = profile.voiceGender,
+                        languageCode = profile.primaryLanguage
+                    )
+                }
             }
             is com.example.domain.contacts.ContactVerificationResult.PermissionRevoked -> {
                 val name = rem.contactDisplayName?.ifBlank { null } ?: rem.title
@@ -2208,7 +2351,26 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     isContactAvailable = false,
                     unavailableReason = reason
                 )
-                replyAndSpeak(sessionId, profile, "Time to call $name. $reason Please grant Contacts permission or update the reminder.", expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+                val msg = "${formatted.notificationBody} $reason Please grant Contacts permission or update the reminder."
+                if (!isDuplicateAnnouncement && sessionId.isNotBlank()) {
+                    repository.insertMessage(
+                        sessionId = sessionId,
+                        sender = "yuzin",
+                        text = msg,
+                        researchStatus = "NONE",
+                        ownerId = requestOwnerId
+                    )
+                }
+                if (canSpeakAnnouncement) {
+                    ttsService.speak(
+                        text = msg,
+                        speed = profile.speakingSpeed,
+                        pitch = profile.speakingPitch,
+                        voiceName = profile.voiceName,
+                        voiceGender = profile.voiceGender,
+                        languageCode = profile.primaryLanguage
+                    )
+                }
             }
             is com.example.domain.contacts.ContactVerificationResult.ContactMissingOrChanged -> {
                 val name = rem.contactDisplayName?.ifBlank { null } ?: rem.title
@@ -2219,7 +2381,26 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     isContactAvailable = false,
                     unavailableReason = verification.reason
                 )
-                replyAndSpeak(sessionId, profile, "Time to call $name. ${verification.reason}", expectedOwnerId = requestOwnerId, expectedGeneration = requestGeneration)
+                val msg = "${formatted.notificationBody} ${verification.reason}"
+                if (!isDuplicateAnnouncement && sessionId.isNotBlank()) {
+                    repository.insertMessage(
+                        sessionId = sessionId,
+                        sender = "yuzin",
+                        text = msg,
+                        researchStatus = "NONE",
+                        ownerId = requestOwnerId
+                    )
+                }
+                if (canSpeakAnnouncement) {
+                    ttsService.speak(
+                        text = msg,
+                        speed = profile.speakingSpeed,
+                        pitch = profile.speakingPitch,
+                        voiceName = profile.voiceName,
+                        voiceGender = profile.voiceGender,
+                        languageCode = profile.primaryLanguage
+                    )
+                }
             }
         }
     }
@@ -2759,6 +2940,11 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun setSpokenRemindersEnabled(enabled: Boolean) {
+        val curr = userProfile.value
+        updateProfile(curr.copy(spokenRemindersEnabled = enabled))
+    }
+
     fun setCalendarAccessForBriefingEnabled(enabled: Boolean) {
         val curr = userProfile.value
         updateProfile(curr.copy(calendarAccessForBriefingEnabled = enabled))
@@ -3100,6 +3286,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         activeAiChatJob = null
         conversationEngine.costAndCacheEngine.clearAllCaches()
         _aiUsageSnapshot.value = conversationEngine.costAndCacheEngine.getUsageSnapshot(repository.activeOwnerId)
+        _streamingAssistantText.value = null
         _isThinking.value = false
         cancelVoiceInput()
         stopSpeech()
@@ -3505,6 +3692,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             lastErrorTimestampMillis = _lastDiagnosticErrorTimestamp.value,
             latestAiDiagnostic = _latestDiagnostic.value,
             aiUsageSnapshot = latestUsage,
+            ttsQualityLabel = ttsService.activeVoiceQualityLabel.value,
             nowMillis = clockMillisProvider()
         )
         _safeDiagnostics.value = snapshot
@@ -3524,6 +3712,26 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         return snapshot
+    }
+
+    fun testLiveGeminiConnectivity() {
+        viewModelScope.launch {
+            _liveProbeStatus.value = ButtonTestStatus(TestButtonPhase.REQUESTING, "Probing live Gemini...")
+            val result = geminiService.runLiveConnectivityProbe(getApplication())
+            _latestDiagnostic.value = result.diagnostic
+            _liveProbeStatus.value = if (result.isSuccess) {
+                ButtonTestStatus(
+                    phase = TestButtonPhase.DONE,
+                    message = "Connected (${result.modelUsed}, ${result.latencyMs} ms)"
+                )
+            } else {
+                ButtonTestStatus(
+                    phase = TestButtonPhase.ERROR,
+                    message = result.diagnostic.userFriendlyReason()
+                )
+            }
+            refreshSafeDiagnostics()
+        }
     }
 
     fun buildSafeDiagnosticsReport(): String = refreshSafeDiagnostics().formatHumanReadableReport()

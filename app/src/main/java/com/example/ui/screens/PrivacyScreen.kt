@@ -43,7 +43,8 @@ private tailrec fun Context.findActivityForAuth(): Activity? = when (this) {
 @Composable
 fun PrivacyScreen(
     viewModel: YuzinViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onNavigateToSignIn: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activityContext = remember(context) { context.findActivityForAuth() ?: context }
@@ -61,6 +62,8 @@ fun PrivacyScreen(
     val accountDeletionState by viewModel.accountDeletionState.collectAsState()
     val safeDiagnostics by viewModel.safeDiagnostics.collectAsState()
     val aiUsage by viewModel.aiUsageSnapshot.collectAsState()
+    val liveProbeStatus by viewModel.liveProbeStatus.collectAsState()
+    val buttonTestStatuses by viewModel.buttonTestStatuses.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.refreshSafeDiagnostics()
@@ -123,7 +126,8 @@ fun PrivacyScreen(
                     viewModel.resetAccountDeletionState()
                     showDeleteAccountDialog = true
                 },
-                onDismissStatusMessage = { viewModel.clearAccountStatusMessage() }
+                onDismissStatusMessage = { viewModel.clearAccountStatusMessage() },
+                onOpenSignInScreen = onNavigateToSignIn
             )
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -280,13 +284,17 @@ fun PrivacyScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Privacy-Safe Device Diagnostics (Phase 16)
+            // Privacy-Safe Device Diagnostics (Phase 16 & 22)
             SafeDiagnosticsSection(
                 diagnostics = safeDiagnostics,
+                liveProbeStatus = liveProbeStatus,
+                voiceProbeStatus = buttonTestStatuses["onboarding_preview"],
                 onRefresh = {
                     viewModel.refreshSafeDiagnostics()
                     Toast.makeText(context, "Diagnostics refreshed", Toast.LENGTH_SHORT).show()
                 },
+                onTestLiveGemini = { viewModel.testLiveGeminiConnectivity() },
+                onTestVoice = { viewModel.testVoice() },
                 onCopyReport = {
                     val report = viewModel.buildSafeDiagnosticsReport()
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -384,7 +392,11 @@ fun PrivacyScreen(
 @Composable
 private fun SafeDiagnosticsSection(
     diagnostics: com.example.util.SafeDiagnosticsSnapshot,
+    liveProbeStatus: com.example.ui.viewmodel.ButtonTestStatus,
+    voiceProbeStatus: com.example.ui.viewmodel.ButtonTestStatus?,
     onRefresh: () -> Unit,
+    onTestLiveGemini: () -> Unit,
+    onTestVoice: () -> Unit,
     onCopyReport: () -> Unit
 ) {
     val colors = LocalYuzinColors.current
@@ -435,6 +447,112 @@ private fun SafeDiagnosticsSection(
 
             HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 6.dp))
 
+            if (diagnostics.checks.isNotEmpty()) {
+                Text("8-Check Readiness Matrix", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    diagnostics.checks.forEach { check ->
+                        val badgeColor = when (check.status) {
+                            com.example.util.DiagnosticCheckStatus.HEALTHY -> YuzinSuccess
+                            com.example.util.DiagnosticCheckStatus.WARNING -> YuzinWarning
+                            com.example.util.DiagnosticCheckStatus.ACTION_REQUIRED -> StateError
+                            com.example.util.DiagnosticCheckStatus.INFO -> colors.primary
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.surfaceVariant,
+                            border = BorderStroke(0.5.dp, badgeColor.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("diagnostic_check_${check.id}")
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = check.title,
+                                        color = colors.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = check.status.name.replace('_', ' '),
+                                        color = badgeColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(text = check.summary, color = colors.textSecondary, fontSize = 11.sp)
+                                if (check.guidance.isNotBlank()) {
+                                    Text(text = check.guidance, color = colors.textMuted, fontSize = 10.sp, lineHeight = 14.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 8.dp))
+            }
+
+            // Interactive Live Gemini & Voice Probes
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onTestLiveGemini,
+                    enabled = liveProbeStatus.phase != com.example.ui.viewmodel.TestButtonPhase.REQUESTING,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("diagnostics_test_gemini_btn"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = if (liveProbeStatus.phase == com.example.ui.viewmodel.TestButtonPhase.REQUESTING) {
+                            "Probing…"
+                        } else {
+                            "Test Live Gemini"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onTestVoice,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("diagnostics_test_voice_btn"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Test Voice", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (liveProbeStatus.message.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Live Probe: ${liveProbeStatus.message}",
+                    color = if (liveProbeStatus.phase == com.example.ui.viewmodel.TestButtonPhase.ERROR) StateError else colors.primary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.testTag("diagnostics_live_probe_result")
+                )
+            }
+            if (voiceProbeStatus != null && voiceProbeStatus.message.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Voice Test: ${voiceProbeStatus.message}",
+                    color = if (voiceProbeStatus.phase == com.example.ui.viewmodel.TestButtonPhase.ERROR) StateError else colors.textSecondary,
+                    fontSize = 11.sp
+                )
+            }
+
+            HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 8.dp))
+
             DiagnosticStatusLine(
                 label = "App & OS",
                 value = "v${diagnostics.appVersionName} (${diagnostics.appVersionCode}, ${diagnostics.buildType}) • Android ${diagnostics.androidRelease} (API ${diagnostics.androidSdkInt})"
@@ -445,15 +563,15 @@ private fun SafeDiagnosticsSection(
             )
             DiagnosticStatusLine(
                 label = "Voice & Wake",
-                value = "Speech=${diagnostics.voiceSpeechState} • Wake=${diagnostics.wakeServiceStatus} • TTS=${diagnostics.ttsEngineMode}"
+                value = "Speech=${diagnostics.voiceSpeechState} • Wake=${diagnostics.wakeServiceStatus} • TTS=${diagnostics.ttsEngineMode} (${diagnostics.ttsQualityLabel})"
             )
             DiagnosticStatusLine(
                 label = "Reminders",
-                value = "Pending=${diagnostics.pendingRemindersCount} • Timers=${diagnostics.activeTimersCount} • Notifications=${if (diagnostics.globalNotificationsPaused) "Paused" else if (diagnostics.reminderNotificationsEnabled) "Active" else "Off"}"
+                value = "Pending=${diagnostics.pendingRemindersCount} • Timers=${diagnostics.activeTimersCount} • Spoken=${if (diagnostics.spokenRemindersEnabled) "On" else "Off"} • Notifications=${if (diagnostics.globalNotificationsPaused) "Paused" else if (diagnostics.reminderNotificationsEnabled) "Active" else "Off"}"
             )
             DiagnosticStatusLine(
                 label = "Firebase & App Check",
-                value = "Init=${if (diagnostics.firebaseInitialized) "Ready" else "Deferred"} • Provider=${diagnostics.appCheckProvider} • Auth=${diagnostics.authMode}"
+                value = "Init=${if (diagnostics.firebaseInitialized) "Ready" else "Deferred"} • Provider=${diagnostics.appCheckProvider} (${diagnostics.appCheckTokenSource}) • Auth=${diagnostics.authMode}"
             )
             DiagnosticStatusLine(
                 label = "AI Engine",

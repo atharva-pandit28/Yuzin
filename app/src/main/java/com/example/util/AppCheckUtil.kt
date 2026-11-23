@@ -22,8 +22,19 @@ data class AppCheckRuntimeStatus(
     val firebaseInitialized: Boolean = false,
     val providerName: String = "UNINITIALIZED",
     val debugTokenProvided: Boolean = false,
+    val tokenSource: String = "UNINITIALIZED",
     val configuredAtMillis: Long = 0L
-)
+) {
+    fun safeGuidance(): String = when (tokenSource) {
+        "INTENT_EXTRA" -> "Debug token passed via launch intent. Ensure that UUID is registered in Firebase Console > App Check."
+        "PERSISTED_SECRET" -> "Using saved debug token. If HTTP 403 persists, register this device's Logcat debug UUID in Firebase Console."
+        "AUTO_GENERATED_LOGCAT_UUID" -> "Physical device debug builds auto-generate a local UUID in Logcat (tag DebugAppCheckProvider). Register it in Firebase Console > App Check to pass 403."
+        "RECAPTCHA_ENTERPRISE" -> "Release attestation active via reCAPTCHA Enterprise."
+        "MISSING_SITE_KEY" -> "Release recaptcha_site_key resource missing or blank."
+        "NO_FIREBASE_APP" -> "FirebaseApp not initialized on device."
+        else -> "App Check not initialized."
+    }
+}
 
 object AppCheckStatusTracker {
     @Volatile
@@ -31,13 +42,17 @@ object AppCheckStatusTracker {
         internal set
 }
 
-fun configureAppCheck(context: Context, intent: Intent?) {
+fun configureAppCheck(
+    context: Context,
+    intent: Intent?,
+    allowAutoInitFirebase: Boolean = true
+) {
     val now = System.currentTimeMillis()
     try {
         // 1. Ensure FirebaseApp is initialized safely
         val app = try {
             if (FirebaseApp.getApps(context).isEmpty()) {
-                FirebaseApp.initializeApp(context)
+                if (allowAutoInitFirebase) FirebaseApp.initializeApp(context) else null
             } else {
                 FirebaseApp.getInstance()
             }
@@ -52,6 +67,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 firebaseInitialized = false,
                 providerName = "DEFERRED_NO_FIREBASE_APP",
                 debugTokenProvided = false,
+                tokenSource = "NO_FIREBASE_APP",
                 configuredAtMillis = now
             )
             return
@@ -67,17 +83,20 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
             val persistedSecret = prefs.getString(DEBUG_SECRET_KEY, null)
 
-            if (!debugToken.isNullOrEmpty()) {
+            val tokenSource = if (!debugToken.isNullOrEmpty()) {
                 // CRITICAL: MUST use commit() instead of apply() so the secret is written
                 // synchronously before DebugAppCheckProviderFactory reads it.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
                 Log.d(TAG, "App Check debug secret configured from launch intent.")
+                "INTENT_EXTRA"
             } else if (!persistedSecret.isNullOrEmpty()) {
                 Log.d(TAG, "App Check using previously persisted debug secret.")
+                "PERSISTED_SECRET"
             } else {
                 Log.w(TAG, "No debug token in Intent extra; DebugAppCheckProviderFactory will generate/require a registered Logcat debug UUID on device.")
+                "AUTO_GENERATED_LOGCAT_UUID"
             }
 
             FirebaseAppCheck.getInstance(app).installAppCheckProviderFactory(
@@ -87,9 +106,10 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 firebaseInitialized = true,
                 providerName = "DEBUG_PROVIDER",
                 debugTokenProvided = !debugToken.isNullOrEmpty() || !persistedSecret.isNullOrEmpty(),
+                tokenSource = tokenSource,
                 configuredAtMillis = now
             )
-            Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+            Log.d(TAG, "DebugAppCheckProviderFactory installed ($tokenSource).")
         } else {
             // 3. Release builds: Exclusively use production attestation providers.
             // Zero debug token or debug provider fallback is permitted in production.
@@ -104,6 +124,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                         firebaseInitialized = true,
                         providerName = "RECAPTCHA_ENTERPRISE_PROVIDER",
                         debugTokenProvided = false,
+                        tokenSource = "RECAPTCHA_ENTERPRISE",
                         configuredAtMillis = now
                     )
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for release builds.")
@@ -112,6 +133,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                         firebaseInitialized = true,
                         providerName = "RELEASE_MISSING_SITE_KEY",
                         debugTokenProvided = false,
+                        tokenSource = "MISSING_SITE_KEY",
                         configuredAtMillis = now
                     )
                     Log.e(TAG, "recaptcha_site_key string resource is blank. App Check release attestation will fail.")
@@ -121,6 +143,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     firebaseInitialized = true,
                     providerName = "RELEASE_MISSING_SITE_KEY",
                     debugTokenProvided = false,
+                    tokenSource = "MISSING_SITE_KEY",
                     configuredAtMillis = now
                 )
                 Log.e(TAG, "recaptcha_site_key string resource not found. App Check release attestation will fail.")
@@ -131,6 +154,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             firebaseInitialized = FirebaseApp.getApps(context).isNotEmpty(),
             providerName = "INIT_ERROR",
             debugTokenProvided = false,
+            tokenSource = "INIT_ERROR",
             configuredAtMillis = now
         )
         Log.e(TAG, "Failed to initialize Firebase App Check", e)

@@ -680,13 +680,121 @@ object ProactiveManager {
         }
     }
 
+    data class FormattedReminderCopy(
+        val notificationTitle: String,
+        val notificationBody: String,
+        val spokenAnnouncement: String
+    )
+
+    object ConversationalReminderFormatter {
+        fun format(
+            title: String,
+            userName: String = "Friend",
+            languageCode: String = "English",
+            contactDisplayName: String? = null,
+            contactPhoneNumber: String? = null
+        ): FormattedReminderCopy {
+            val safeName = userName.trim().ifBlank { "Friend" }
+            val cleanTitle = title.trim().ifBlank { "your scheduled task" }
+            val lower = cleanTitle.lowercase(Locale.ROOT)
+            val displayTarget = contactDisplayName?.trim()?.takeIf { it.isNotBlank() }
+            val isHindi = languageCode.equals("Hindi", ignoreCase = true) || cleanTitle.any { it in '\u0900'..'\u097F' }
+            val isHinglish = languageCode.equals("Hinglish", ignoreCase = true)
+
+            if (displayTarget != null) {
+                val spoken = when {
+                    isHindi -> "$safeName, अभी $displayTarget को कॉल करने का समय हो गया है। क्या मैं डायलर खोल दूँ?"
+                    isHinglish -> "Hey $safeName, abhi $displayTarget ko call karne ka time ho gaya hai. Kya main dialer open kar doon?"
+                    else -> "Hey $safeName, quick reminder — it's time to call $displayTarget. Would you like me to open the dialer?"
+                }
+                val body = if (!contactPhoneNumber.isNullOrBlank()) {
+                    "Would you like me to call $displayTarget on $contactPhoneNumber?"
+                } else {
+                    "It's time to call $displayTarget. Open Yuzin when you're ready."
+                }
+                return FormattedReminderCopy(
+                    notificationTitle = "Time to call $displayTarget.",
+                    notificationBody = body,
+                    spokenAnnouncement = spoken
+                )
+            }
+
+            // Strip redundant leading "remind me to" if stored in title
+            val actionPhrase = cleanTitle
+                .replace(Regex("""^(remind me to|remember to|reminder to)\s+""", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .ifBlank { cleanTitle }
+
+            val needsInfinitivePrefix = !(lower.startsWith("call ") || lower.startsWith("take ") ||
+                lower.startsWith("drink ") || lower.startsWith("check ") || lower.startsWith("join ") ||
+                lower.startsWith("buy ") || lower.startsWith("send ") || lower.startsWith("pay ") ||
+                lower.startsWith("attend ") || lower.startsWith("meet ") || lower.startsWith("do "))
+
+            val englishPhrase = if (needsInfinitivePrefix) "about $actionPhrase" else "to ${actionPhrase.replaceFirstChar { it.lowercase(Locale.ROOT) }}"
+
+            val spoken = when {
+                isHindi -> "$safeName, याद दिलाना था — अभी \"$actionPhrase\" का समय हो गया है।"
+                isHinglish -> "Hey $safeName, ek friendly reminder — abhi \"$actionPhrase\" ka time ho gaya hai."
+                else -> "Hey $safeName, quick reminder $englishPhrase."
+            }
+            val notifTitle = when {
+                isHindi -> "याद दिलाना: $actionPhrase"
+                isHinglish -> "Reminder for $safeName"
+                else -> "Hey $safeName — Reminder"
+            }
+            val notifBody = when {
+                isHindi -> "अभी \"$actionPhrase\" का समय हो गया है।"
+                isHinglish -> "Abhi \"$actionPhrase\" ka time ho gaya hai."
+                else -> "Just a quick heads-up $englishPhrase."
+            }
+            return FormattedReminderCopy(
+                notificationTitle = notifTitle,
+                notificationBody = notifBody,
+                spokenAnnouncement = spoken
+            )
+        }
+    }
+
+    fun isDoNotDisturbSuppressingSpeech(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                when (nm?.currentInterruptionFilter) {
+                    NotificationManager.INTERRUPTION_FILTER_NONE,
+                    NotificationManager.INTERRUPTION_FILTER_ALARMS,
+                    NotificationManager.INTERRUPTION_FILTER_PRIORITY -> true
+                    else -> false
+                }
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun canSpeakReminderAnnouncement(
+        context: Context,
+        profile: UserProfile,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!profile.spokenRemindersEnabled) return false
+        if (!profile.reminderNotificationsEnabled) return false
+        if (profile.globalNotificationsPaused) return false
+        if (isCurrentlyInQuietHours(profile, nowMillis)) return false
+        if (isDoNotDisturbSuppressingSpeech(context)) return false
+        return true
+    }
+
     @JvmOverloads
     fun postReminderNotification(
         context: Context,
         reminderId: Long,
         title: String,
         contactDisplayName: String? = null,
-        contactPhoneNumber: String? = null
+        contactPhoneNumber: String? = null,
+        userName: String = "Friend",
+        languageCode: String = "English"
     ) {
         val now = System.currentTimeMillis()
         val lastDelivered = deliveredCache[reminderId] ?: 0L
@@ -702,9 +810,7 @@ object ProactiveManager {
 
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            if (isContactLinked) {
-                putExtra(EXTRA_DUE_REMINDER_ID, reminderId)
-            }
+            putExtra(EXTRA_DUE_REMINDER_ID, reminderId)
         }
         val contentPendingIntent = PendingIntent.getActivity(
             context,
@@ -735,16 +841,15 @@ object ProactiveManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notificationTitle = if (displayTarget != null) {
-            "Time to call $displayTarget."
-        } else {
-            "Yuzin Reminder"
-        }
-        val notificationBody = if (displayTarget != null && !contactPhoneNumber.isNullOrBlank()) {
-            "Would you like me to call $displayTarget on $contactPhoneNumber?"
-        } else {
-            title
-        }
+        val formatted = ConversationalReminderFormatter.format(
+            title = title,
+            userName = userName,
+            languageCode = languageCode,
+            contactDisplayName = displayTarget,
+            contactPhoneNumber = contactPhoneNumber
+        )
+        val notificationTitle = formatted.notificationTitle
+        val notificationBody = formatted.notificationBody
 
         val publicReminderNotification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)

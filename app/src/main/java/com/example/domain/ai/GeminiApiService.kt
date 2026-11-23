@@ -18,6 +18,9 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -25,6 +28,18 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+
+sealed class GeminiStreamUpdate {
+    data class Partial(
+        val accumulatedText: String,
+        val deltaText: String,
+        val modelUsed: String
+    ) : GeminiStreamUpdate()
+
+    data class Completed(
+        val result: GeminiDiagnosticResult
+    ) : GeminiStreamUpdate()
+}
 
 data class GeminiOutput(
     val text: String,
@@ -112,6 +127,19 @@ open class GeminiApiService(private val context: Context? = null) {
             return cleaned
         }
 
+        private fun collectCauseChainText(ex: Throwable?): String {
+            if (ex == null) return ""
+            val sb = StringBuilder()
+            var cur: Throwable? = ex
+            var depth = 0
+            while (cur != null && depth < 6) {
+                sb.append(' ').append(cur.javaClass.name).append(' ').append(cur.message.orEmpty())
+                cur = cur.cause
+                depth++
+            }
+            return sb.toString()
+        }
+
         /**
          * Safely inspects an exception or pair of exceptions from model attempts and maps to
          * a strongly-typed, user-safe diagnostic classification.
@@ -130,17 +158,18 @@ open class GeminiApiService(private val context: Context? = null) {
             val ex = fallbackEx ?: primaryEx
             val rawMsg = ex?.message.orEmpty()
             val safeMsg = com.example.domain.memory.MemoryPrivacyFilter.redactTechnicalError(rawMsg)
-            val causeMsg = ex?.cause?.message.orEmpty()
-            val combined = "$rawMsg $causeMsg ${ex?.javaClass?.name}".lowercase()
+            val combined = collectCauseChainText(ex).lowercase()
 
             return when {
-                ex is TimeoutCancellationException || combined.contains("timed out") || combined.contains("timeout") -> {
-                    AiDiagnostic.requestTimeout("AI generation exceeded the 60-second execution window: ${safeMsg.ifBlank { "Timeout" }}")
+                ex is TimeoutCancellationException || ex is SocketTimeoutException ||
+                combined.contains("sockettimeoutexception") || combined.contains("timed out") || combined.contains("timeout") -> {
+                    AiDiagnostic.requestTimeout("AI generation exceeded the execution window: ${safeMsg.ifBlank { "Timeout" }}")
                 }
-                ex is UnknownHostException || ex is ConnectException || ex is SocketTimeoutException ||
+                ex is UnknownHostException || ex is ConnectException ||
+                combined.contains("unknownhostexception") || combined.contains("connectexception") ||
                 combined.contains("unable to resolve host") || combined.contains("network error") ||
                 combined.contains("connection refused") || combined.contains("failed to connect") ||
-                combined.contains("no address associated") -> {
+                combined.contains("no address associated") || combined.contains("network is unreachable") -> {
                     AiDiagnostic.networkFailure("Device could not reach Firebase AI endpoints: ${safeMsg.ifBlank { "Network unreachable" }}")
                 }
                 combined.contains("appcheck") || combined.contains("app check") ||
@@ -178,17 +207,30 @@ open class GeminiApiService(private val context: Context? = null) {
                         statusCode = 400
                     )
                 }
+                combined.contains("503") || combined.contains("502") || combined.contains("500") ||
+                combined.contains("504") || combined.contains("service unavailable") ||
+                combined.contains("serverexception") || combined.contains("backend error") ||
+                combined.contains("internal error") -> {
+                    val code = when {
+                        combined.contains("503") -> 503
+                        combined.contains("502") -> 502
+                        combined.contains("504") -> 504
+                        combined.contains("500") -> 500
+                        else -> 503
+                    }
+                    AiDiagnostic.serviceUnavailable(
+                        model = DEFAULT_MODEL,
+                        details = "Temporary Firebase AI backend error (HTTP $code): ${safeMsg.ifBlank { "Service unavailable" }}",
+                        statusCode = code
+                    )
+                }
                 combined.contains("empty") -> {
                     AiDiagnostic.emptyResponse(DEFAULT_MODEL)
                 }
                 else -> {
-                    AiDiagnostic(
-                        code = AiDiagnosticCode.MODEL_UNAVAILABLE,
-                        summary = "AI Logic Generation Error",
-                        technicalDetails = safeMsg.ifBlank { "Unknown Firebase AI Logic exception" },
-                        actionableGuidance = "Verify Firebase project status, billing, and App Check configuration.",
-                        isLiveGemini = false,
-                        modelAttempted = DEFAULT_MODEL
+                    AiDiagnostic.unknownFailure(
+                        model = DEFAULT_MODEL,
+                        details = safeMsg.ifBlank { "Unexpected Firebase AI Logic exception" }
                     )
                 }
             }
@@ -316,6 +358,216 @@ open class GeminiApiService(private val context: Context? = null) {
             conversationHistory = conversationHistory,
             userMessage = userMessage,
             profile = profile
+        )
+    }
+
+    /**
+     * Progressive streaming wrapper around Firebase AI Logic `generateContentStream`.
+     * Preserves test subclasses and automatically falls back to unary `executeProfileRequest`
+     * on non-fatal streaming incompatibilities or when search fallback is needed.
+     */
+    open fun generateContentStreamWithProfile(
+        context: Context? = this.context,
+        systemInstruction: String,
+        conversationHistory: List<Pair<String, String>>,
+        userMessage: String,
+        profile: ModelGenerationProfile
+    ): Flow<GeminiStreamUpdate> = flow<GeminiStreamUpdate> {
+        if (this::class.java != GeminiApiService::class.java) {
+            val res = generateContentWithProfile(
+                context = context,
+                systemInstruction = systemInstruction,
+                conversationHistory = conversationHistory,
+                userMessage = userMessage,
+                profile = profile
+            )
+            emit(GeminiStreamUpdate.Completed(res))
+            return@flow
+        }
+
+        val startedMs = System.currentTimeMillis()
+        if (!isConfigured(context)) {
+            val diag = classifyException(null, null, isConfigured = false)
+            lastRuntimeDiagnostic = diag
+            emit(
+                GeminiStreamUpdate.Completed(
+                    GeminiDiagnosticResult(
+                        isSuccess = false,
+                        text = null,
+                        diagnostic = diag,
+                        modelUsed = profile.modelName
+                    )
+                )
+            )
+            return@flow
+        }
+
+        if (!isNetworkAvailable(context)) {
+            val diag = AiDiagnostic.networkFailure("No active network connection detected. Engaging local knowledge engine immediately.")
+            lastRuntimeDiagnostic = diag
+            emit(
+                GeminiStreamUpdate.Completed(
+                    GeminiDiagnosticResult(
+                        isSuccess = false,
+                        text = null,
+                        diagnostic = diag,
+                        modelUsed = profile.modelName
+                    )
+                )
+            )
+            return@flow
+        }
+
+        val normalizedTurns = normalizeConversationContents(conversationHistory, userMessage)
+        val contents = normalizedTurns.map { (role, text) ->
+            content(role) { text(text) }
+        }
+
+        val primaryModel = profile.modelName
+        val accumulated = StringBuilder()
+        var lastResponse: GenerateContentResponse? = null
+        var streamingError: Throwable? = null
+
+        try {
+            val model = Firebase.ai.generativeModel(
+                modelName = primaryModel,
+                systemInstruction = if (systemInstruction.isNotBlank()) {
+                    content { text(systemInstruction) }
+                } else null,
+                generationConfig = generationConfig {
+                    this.temperature = profile.temperature
+                    this.topP = profile.topP
+                    this.maxOutputTokens = profile.maxOutputTokens
+                    if (profile.thinkingLevel != null) {
+                        this.thinkingConfig = thinkingConfig {
+                            this.thinkingLevel = profile.thinkingLevel
+                            this.includeThoughts = false
+                        }
+                    }
+                },
+                tools = if (profile.enableSearch) listOf(Tool.googleSearch()) else null
+            )
+
+            withTimeout(profile.timeoutMs) {
+                model.generateContentStream(contents).collect { chunk ->
+                    lastResponse = chunk
+                    val delta = chunk.text.orEmpty()
+                    if (delta.isNotEmpty()) {
+                        accumulated.append(delta)
+                        val visiblePartial = accumulated.toString()
+                            .replace(Regex("""\[MEMORY:[^\]]*\]?$""", RegexOption.IGNORE_CASE), "")
+                            .trimEnd()
+                        if (visiblePartial.isNotEmpty()) {
+                            emit(
+                                GeminiStreamUpdate.Partial(
+                                    accumulatedText = visiblePartial,
+                                    deltaText = delta,
+                                    modelUsed = primaryModel
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            if (ce is TimeoutCancellationException) {
+                streamingError = ce
+            } else {
+                throw ce
+            }
+        } catch (e: Exception) {
+            streamingError = e
+        }
+
+        val fullText = accumulated.toString()
+        val lastChunk = lastResponse
+        if (streamingError == null && fullText.isNotBlank() && lastChunk != null) {
+            val parsedFinal = parseGenerateContentResponse(lastChunk, primaryModel)
+            val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+            val liveDiag = AiDiagnostic.liveSuccess(primaryModel)
+            lastRuntimeDiagnostic = liveDiag
+            val sources = parsedFinal?.sources.orEmpty()
+            val usage = parsedFinal?.usageMetrics?.copy(latencyMs = latency, modelUsed = primaryModel)
+                ?: AiUsageMetrics(modelUsed = primaryModel, latencyMs = latency, isEstimated = true)
+            emit(
+                GeminiStreamUpdate.Completed(
+                    GeminiDiagnosticResult(
+                        isSuccess = true,
+                        text = fullText,
+                        diagnostic = liveDiag,
+                        modelUsed = primaryModel,
+                        sources = sources,
+                        isGrounded = sources.isNotEmpty(),
+                        usageMetrics = usage,
+                        latencyMs = latency,
+                        searchAttempted = profile.enableSearch,
+                        searchToolSucceeded = profile.enableSearch && (parsedFinal?.isGrounded == true || parsedFinal?.searchQueries?.isNotEmpty() == true),
+                        rejectedSourceCount = parsedFinal?.rejectedSourceCount ?: 0,
+                        groundedClaimCount = parsedFinal?.groundedClaimCount ?: 0
+                    )
+                )
+            )
+            return@flow
+        }
+
+        // If streaming failed on clear App Check 403 / Quota 429 / Network error, surface immediately without redundant calls
+        val streamDiag = streamingError?.let { classifyException(it, null, isConfigured = true) }
+        if (streamDiag != null && streamDiag.code in setOf(
+                AiDiagnosticCode.APP_CHECK_FAILURE,
+                AiDiagnosticCode.QUOTA_EXCEEDED,
+                AiDiagnosticCode.NETWORK_FAILURE
+            )
+        ) {
+            lastRuntimeDiagnostic = streamDiag
+            emit(
+                GeminiStreamUpdate.Completed(
+                    GeminiDiagnosticResult(
+                        isSuccess = false,
+                        text = null,
+                        diagnostic = streamDiag,
+                        modelUsed = primaryModel,
+                        latencyMs = System.currentTimeMillis() - startedMs,
+                        searchAttempted = profile.enableSearch,
+                        searchToolSucceeded = false
+                    )
+                )
+            )
+            return@flow
+        }
+
+        // Fall back to full unary failover/unsearched/fallback-model pipeline
+        val fallbackResult = executeProfileRequest(
+            context = context,
+            systemInstruction = systemInstruction,
+            conversationHistory = conversationHistory,
+            userMessage = userMessage,
+            profile = profile
+        )
+        emit(GeminiStreamUpdate.Completed(fallbackResult))
+    }.flowOn(Dispatchers.IO)
+
+    /**
+     * Explicit lightweight connectivity probe for Safe Diagnostics UI verification.
+     * Never misreports success on failure; updates [lastRuntimeDiagnostic].
+     */
+    open suspend fun runLiveConnectivityProbe(context: Context? = this.context): GeminiDiagnosticResult {
+        val probeProfile = ModelGenerationProfile(
+            modelName = FALLBACK_MODEL,
+            fallbackModelName = DEFAULT_MODEL,
+            tierUsed = ModelTier.FAST_LITE,
+            temperature = 0.0f,
+            topP = 0.9f,
+            maxOutputTokens = 32,
+            thinkingLevel = null,
+            enableSearch = false,
+            timeoutMs = 15_000L
+        )
+        return generateContentWithProfile(
+            context = context,
+            systemInstruction = "Connectivity test only. Reply with the single word READY.",
+            conversationHistory = emptyList(),
+            userMessage = "Connectivity probe: reply READY.",
+            profile = probeProfile
         )
     }
 

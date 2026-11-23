@@ -64,6 +64,8 @@ fun VoiceLanguageScreen(
     val hindiStatus by viewModel.ttsService.hindiVoiceStatus.collectAsState()
     val ttsInitState by viewModel.ttsService.engineInitState.collectAsState()
     val audioOutputRoute by viewModel.ttsService.audioOutputRoute.collectAsState()
+    val activeVoiceQualityLabel by viewModel.ttsService.activeVoiceQualityLabel.collectAsState()
+    val availableVoices by viewModel.ttsService.availableVoices.collectAsState()
     val speechState by viewModel.speechState.collectAsState()
     val isSpeaking by viewModel.isSpeaking.collectAsState()
     val messages by viewModel.messages.collectAsState()
@@ -201,7 +203,7 @@ fun VoiceLanguageScreen(
                         HindiVoiceAvailability.CHECKING -> "Hindi Voice: Checking…"
                     }
                     Text(
-                        text = "$ttsStatusLabel • Route: $audioOutputRoute • $hindiLabel",
+                        text = "$ttsStatusLabel • Voice: $activeVoiceQualityLabel • Route: $audioOutputRoute • $hindiLabel",
                         color = colors.textSecondary,
                         fontSize = 11.sp,
                         lineHeight = 15.sp
@@ -665,6 +667,30 @@ fun VoiceLanguageScreen(
                         )
                     }
 
+                    HorizontalDivider(
+                        color = colors.outline.copy(alpha = 0.4f),
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Spoken Reminder Announcements", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Warmly announce due reminders aloud (respects Quiet Hours & DND)", color = colors.textSecondary, fontSize = 12.sp)
+                        }
+                        Switch(
+                            checked = userProfile.spokenRemindersEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.setSpokenRemindersEnabled(enabled)
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = colors.primary),
+                            modifier = Modifier.testTag("toggle_spoken_reminders")
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text("Primary Language Cadence", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -708,6 +734,44 @@ fun VoiceLanguageScreen(
                                     selectedContainerColor = colors.primary.copy(alpha = 0.2f),
                                     selectedLabelColor = colors.primary
                                 )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text("Natural Voice Selection", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(
+                        "Active: $activeVoiceQualityLabel",
+                        color = colors.textMuted,
+                        fontSize = 11.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = userProfile.voiceName.isBlank(),
+                            onClick = { viewModel.clearSpecificVoice() },
+                            label = { Text("Auto (Best Natural)", fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.primary.copy(alpha = 0.2f),
+                                selectedLabelColor = colors.primary
+                            ),
+                            modifier = Modifier.testTag("voice_picker_auto")
+                        )
+                        availableVoices.take(8).forEach { voice ->
+                            val isSelected = userProfile.voiceName == voice.id
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { viewModel.selectSpecificVoice(voice.id, voice.presentation) },
+                                label = { Text("${voice.presentation} • ${voice.quality}", fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.primary.copy(alpha = 0.2f),
+                                    selectedLabelColor = colors.primary
+                                ),
+                                modifier = Modifier.testTag("voice_picker_${voice.id}")
                             )
                         }
                     }
@@ -779,11 +843,11 @@ fun VoiceLanguageScreen(
                                 viewModel.stopSpeech()
                             } else {
                                 val sample = if (userProfile.primaryLanguage.equals("Hindi", true)) {
-                                    "नमस्ते, मैं ${userProfile.aiNickname} हूँ। सभी प्रणालियाँ और ध्वनि तरंगें सुचारू रूप से सक्रिय हैं।"
+                                    "नमस्ते, मैं ${userProfile.aiNickname} हूँ। मेरी आवाज़ अब बिल्कुल साफ़ और सहज है, बताइए मैं आपकी क्या मदद करूँ?"
                                 } else if (userProfile.primaryLanguage.equals("Hinglish", true)) {
-                                    "Hey, main hoon ${userProfile.aiNickname}. Audio channels aur voice telemetry bilkul perfectly active hain."
+                                    "Hey, main ${userProfile.aiNickname} hoon! Voice bilkul clear aur natural lag rahi hai na? Batao kya help karun."
                                 } else {
-                                    "Good day. I am ${userProfile.aiNickname}. All systems and audio channels are fully operational."
+                                    "Hi! I'm ${userProfile.aiNickname}. Everything sounds clear and natural, and I'm ready whenever you are."
                                 }
                                 viewModel.replaySpeech(sample)
                                 Toast.makeText(context, "Playing speech output...", Toast.LENGTH_SHORT).show()

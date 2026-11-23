@@ -191,6 +191,9 @@ class TextToSpeechService(
     private val _statusNotice = MutableStateFlow<String?>(null)
     val statusNotice: StateFlow<String?> = _statusNotice.asStateFlow()
 
+    private val _activeVoiceQualityLabel = MutableStateFlow("Auto (Best Available)")
+    val activeVoiceQualityLabel: StateFlow<String> = _activeVoiceQualityLabel.asStateFlow()
+
     private data class QueuedSpeech(
         val text: String,
         val speed: Float,
@@ -280,10 +283,115 @@ class TextToSpeechService(
         }
 
         /**
+         * Scores a system TTS voice by naturalness, fidelity, and local reliability.
+         * Penalizes legacy/robotic engines (eSpeak, Pico, compact) and rewards neural/high-quality voices.
+         */
+        fun scoreVoiceNaturalness(voice: Voice): Int {
+            var score = 0
+            val nameLower = voice.name.lowercase(Locale.ROOT)
+
+            score += when {
+                voice.quality >= Voice.QUALITY_VERY_HIGH -> 120
+                voice.quality >= Voice.QUALITY_HIGH -> 80
+                voice.quality >= Voice.QUALITY_NORMAL -> 30
+                else -> -40
+            }
+
+            if (nameLower.contains("neural") || nameLower.contains("wavenet") ||
+                nameLower.contains("studio") || nameLower.contains("natural") ||
+                nameLower.contains("journey")
+            ) {
+                score += 90
+            }
+
+            // Modern Google TTS parametric/neural identifiers (e.g. en-in-x-ena-local)
+            if (nameLower.contains("-x-")) {
+                score += 45
+            }
+
+            if (!voice.isNetworkConnectionRequired) {
+                score += 60
+            }
+
+            if (nameLower.contains("espeak") || nameLower.contains("pico") ||
+                nameLower.contains("compact") || nameLower.contains("robot") ||
+                nameLower.contains("flite") || nameLower.contains("legacy")
+            ) {
+                score -= 150
+            }
+
+            return score
+        }
+
+        fun formatVoiceQualityLabel(voice: Voice?): String {
+            if (voice == null) return "System Default"
+            val nameLower = voice.name.lowercase(Locale.ROOT)
+            val tier = when {
+                nameLower.contains("neural") || nameLower.contains("wavenet") ||
+                    nameLower.contains("studio") || nameLower.contains("natural") -> "Neural"
+                voice.quality >= Voice.QUALITY_VERY_HIGH -> "Studio High"
+                voice.quality >= Voice.QUALITY_HIGH -> "High Quality"
+                voice.quality >= Voice.QUALITY_NORMAL -> "Standard"
+                else -> "Basic"
+            }
+            val connectivity = if (voice.isNetworkConnectionRequired) "Network" else "Offline"
+            val localeTag = voice.locale.toLanguageTag()
+            return "$tier • $connectivity ($localeTag)"
+        }
+
+        /**
+         * Splits long explanations into natural sentence/paragraph speech chunks for responsive
+         * pacing when exceeding Android TTS input bounds.
+         */
+        fun splitIntoNaturalSpeechChunks(speechText: String, maxChunkChars: Int = 240): List<String> {
+            val trimmed = speechText.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            if (trimmed.length <= maxChunkChars) return listOf(trimmed)
+
+            val chunks = mutableListOf<String>()
+            val sentences = trimmed.split(Regex("""(?<=[.!?।])\s+"""))
+            val current = StringBuilder()
+
+            for (sentence in sentences) {
+                val s = sentence.trim()
+                if (s.isEmpty()) continue
+                if (current.isEmpty()) {
+                    if (s.length <= maxChunkChars) {
+                        current.append(s)
+                    } else {
+                        // Break long single sentence at commas/clauses cleanly
+                        val clauses = s.split(Regex("""(?<=[,;:])\s+"""))
+                        for (clause in clauses) {
+                            if (current.isEmpty()) {
+                                current.append(clause)
+                            } else if (current.length + 1 + clause.length <= maxChunkChars) {
+                                current.append(' ').append(clause)
+                            } else {
+                                chunks.add(current.toString().trim())
+                                current.setLength(0)
+                                current.append(clause)
+                            }
+                        }
+                    }
+                } else if (current.length + 1 + s.length <= maxChunkChars) {
+                    current.append(' ').append(s)
+                } else {
+                    chunks.add(current.toString().trim())
+                    current.setLength(0)
+                    current.append(s)
+                }
+            }
+            if (current.isNotEmpty()) {
+                chunks.add(current.toString().trim())
+            }
+            return chunks
+        }
+
+        /**
          * Selects the best available voice from a set of voices, preferring:
          * 1. Exact user-requested voice ID (if installed).
          * 2. Exact language + country match (e.g., en-IN over en-US).
-         * 3. Local/offline high-quality voice over network-dependent voices.
+         * 3. High-quality natural / neural / local voices ranked via [scoreVoiceNaturalness].
          * 4. Requested gender presentation (Masculine / Feminine / Neutral).
          */
         fun selectBestVoice(
@@ -302,13 +410,8 @@ class TextToSpeechService(
                 installedVoices.find { it.name == requestedVoiceName }?.let { return it }
             }
 
-            val offlineVoices = installedVoices.filter { !it.isNetworkConnectionRequired }
-                .ifEmpty { installedVoices }
-
-            val sameLanguage = offlineVoices.filter {
+            val sameLanguage = installedVoices.filter {
                 it.locale.language.equals(targetLocale.language, ignoreCase = true)
-            }.ifEmpty {
-                installedVoices.filter { it.locale.language.equals(targetLocale.language, ignoreCase = true) }
             }
             if (sameLanguage.isEmpty()) return null
 
@@ -321,7 +424,7 @@ class TextToSpeechService(
 
             fun isMasculine(v: Voice): Boolean {
                 val n = v.name.lowercase(Locale.ROOT)
-                return n.contains("male") && !n.contains("female") ||
+                return (n.contains("male") && !n.contains("female")) ||
                     n.contains("#m") || n.contains("-hid-") || n.contains("-hia-") ||
                     n.contains("en-in-x-enc") || n.contains("en-in-x-ene")
             }
@@ -340,8 +443,7 @@ class TextToSpeechService(
             }
 
             return genderFiltered.sortedWith(
-                compareByDescending<Voice> { !it.isNetworkConnectionRequired }
-                    .thenByDescending { it.quality }
+                compareByDescending<Voice> { scoreVoiceNaturalness(it) }
                     .thenBy { it.latency }
             ).firstOrNull()
         }
@@ -383,9 +485,15 @@ class TextToSpeechService(
             mainHandler.postDelayed(timeout, 6000L)
 
             try {
-                tts = ttsFactory(context) { status ->
+                var createdAdapter: TtsEngineAdapter? = null
+                var isConstructing = true
+
+                fun completeInit(status: Int) {
                     runOnMainImmediate {
                         if (gen != initGeneration.get()) return@runOnMainImmediate
+                        if (tts == null && createdAdapter != null) {
+                            tts = createdAdapter
+                        }
                         cancelInitTimeout()
 
                         if (status == TextToSpeech.SUCCESS) {
@@ -433,6 +541,18 @@ class TextToSpeechService(
                             pending?.onError?.invoke("TTS initialization failed ($status)")
                         }
                     }
+                }
+
+                createdAdapter = ttsFactory(context) { status ->
+                    if (isConstructing) {
+                        mainHandler.post { completeInit(status) }
+                    } else {
+                        completeInit(status)
+                    }
+                }
+                isConstructing = false
+                if (tts == null) {
+                    tts = createdAdapter
                 }
             } catch (e: Exception) {
                 cancelInitTimeout()
@@ -545,64 +665,94 @@ class TextToSpeechService(
     fun loadVoices() {
         try {
             val voices = tts?.getVoices() ?: emptySet()
-            val list = voices.map { v ->
+            val list = voices.filter { v ->
+                !(v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) ?: false)
+            }.map { v ->
                 val nameLower = v.name.lowercase(Locale.ROOT)
                 val presentation = when {
-                    nameLower.contains("female") || nameLower.contains("fem") || nameLower.contains("#f") || nameLower.contains("-hie-") || nameLower.contains("-hic-") -> "Feminine"
-                    nameLower.contains("male") || nameLower.contains("#m") || nameLower.contains("-hid-") || nameLower.contains("-hia-") -> "Masculine"
+                    nameLower.contains("female") || nameLower.contains("fem") || nameLower.contains("#f") || nameLower.contains("-hie-") || nameLower.contains("-hic-") || nameLower.contains("en-in-x-ena") || nameLower.contains("en-in-x-end") -> "Feminine"
+                    (nameLower.contains("male") && !nameLower.contains("female")) || nameLower.contains("#m") || nameLower.contains("-hid-") || nameLower.contains("-hia-") || nameLower.contains("en-in-x-enc") || nameLower.contains("en-in-x-ene") -> "Masculine"
                     else -> "Neutral"
                 }
                 val quality = when {
-                    nameLower.contains("network") || nameLower.contains("neural") -> "Neural"
-                    v.quality >= Voice.QUALITY_HIGH || nameLower.contains("local") || nameLower.contains("high") -> "High"
+                    nameLower.contains("neural") || nameLower.contains("wavenet") || nameLower.contains("natural") -> "Neural"
+                    v.quality >= Voice.QUALITY_VERY_HIGH -> "Studio"
+                    v.quality >= Voice.QUALITY_HIGH || nameLower.contains("-x-") || nameLower.contains("high") -> "High"
                     else -> "Standard"
                 }
                 AvailableVoice(
                     id = v.name,
-                    name = cleanVoiceDisplayName(v.name, v.locale),
+                    name = cleanVoiceDisplayName(v.name, v.locale, quality),
                     locale = v.locale,
                     presentation = presentation,
                     isNetworkRequired = v.isNetworkConnectionRequired,
                     quality = quality
                 )
-            }.sortedWith(compareBy({ it.locale.language != "en" && it.locale.language != "hi" }, { it.locale.country != "IN" }, { it.name }))
+            }.sortedWith(
+                compareBy<AvailableVoice> { it.locale.language != "en" && it.locale.language != "hi" }
+                    .thenBy { it.locale.country != "IN" }
+                    .thenByDescending { it.quality == "Neural" || it.quality == "Studio" }
+                    .thenByDescending { it.quality == "High" }
+                    .thenBy { it.name }
+            )
 
             _availableVoices.value = list
+            selectBestVoice(voices, Locale.forLanguageTag("en-IN"))?.let { best ->
+                _activeVoiceQualityLabel.value = formatVoiceQualityLabel(best)
+            }
         } catch (_: Exception) {}
     }
 
-    private fun cleanVoiceDisplayName(rawName: String, locale: Locale): String {
+    private fun cleanVoiceDisplayName(rawName: String, locale: Locale, quality: String = "Standard"): String {
         val langName = locale.displayLanguage.ifBlank { locale.language }
         val country = locale.displayCountry
         val base = if (country.isNotBlank()) "$langName ($country)" else langName
-        val shortId = rawName.substringAfterLast(":").substringAfterLast("#").take(8)
-        return "$base • $shortId"
+        val shortId = rawName.substringAfterLast(":").substringAfterLast("#").take(10)
+        return "$base • $quality ($shortId)"
     }
 
     /**
      * Sanitizes response text for natural speech cadence:
-     * - Strips memory tags [MEMORY: ...]
-     * - Strips markdown formatting (headers, bold, italics, bullets, code)
-     * - Strips emojis and URLs
-     * - Preserves punctuation for speech pacing
+     * - Strips memory/system tags and URLs cleanly
+     * - Converts headings and list lines into natural spoken pauses instead of run-on sentences
+     * - Expands common spoken abbreviations & symbols (%, &, °C, km/s, e.g., i.e.)
+     * - Preserves sentence and clause punctuation for natural TTS prosody
      */
     fun cleanTextForSpeech(raw: String): String {
-        var text = raw
+        var text = raw.replace("\r\n", "\n")
         text = text.replace(Regex("""\[MEMORY:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
         text = text.replace(Regex("""\[Research Notice:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
         text = text.replace(Regex("""\[Verification Caveat:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
         text = text.replace(Regex("""\[Note:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""```[\s\S]*?```"""), "")
+        text = text.replace(Regex("""```[\s\S]*?```"""), " Code snippet omitted. ")
         text = text.replace(Regex("""`([^`]+)`"""), "$1")
         text = text.replace(Regex("""\[([^\]]+)\]\((https?://[^\)]+)\)"""), "$1")
         text = text.replace(Regex("""\*{1,3}([^*]+)\*{1,3}"""), "$1")
         text = text.replace(Regex("""_{1,3}([^_]+)_{1,3}"""), "$1")
-        text = text.replace(Regex("""(?m)^#{1,6}\s*"""), "")
+        text = text.replace(Regex("""(?m)^#{1,6}\s*(.+)$""")) { m ->
+            val line = m.groupValues[1].trim()
+            if (line.endsWith(".") || line.endsWith(":") || line.endsWith("?") || line.endsWith("!")) line else "$line."
+        }
         text = text.replace(Regex("""(?m)^\s*[\*\-\•]\s+"""), "")
         text = text.replace(Regex("""(?m)^\s*\d+\.\s+"""), "")
         text = text.replace(Regex("""https?://\S+"""), "")
         text = text.replace(Regex("[\uD83C-\uDBFF\uDC00-\uDFFF]+"), "")
-        text = text.replace(Regex("""\s+"""), " ").trim()
+
+        // Expand common written symbols and abbreviations for spoken naturalness
+        text = text.replace(Regex("""\be\.g\.?,?\s*""", RegexOption.IGNORE_CASE), "for example, ")
+        text = text.replace(Regex("""\bi\.e\.?,?\s*""", RegexOption.IGNORE_CASE), "that is, ")
+        text = text.replace("°C", " degrees Celsius")
+        text = text.replace("°F", " degrees Fahrenheit")
+        text = text.replace(Regex("""(\d)\s*%"""), "$1 percent")
+        text = text.replace(Regex("""\s+&\s+"""), " and ")
+        text = text.replace("km/s", "kilometers per second")
+
+        // Preserve natural pauses at line breaks rather than smashing lines together
+        text = text.replace(Regex("""([.!?।:])\s*\n+"""), "$1 ")
+        text = text.replace(Regex("""\n{2,}"""), ". ")
+        text = text.replace(Regex("""\n+"""), ", ")
+        text = text.replace(Regex("""\s*,\s*\."""), ".")
+        text = text.replace(Regex("""\s{2,}"""), " ").trim()
         return text
     }
 
@@ -750,10 +900,14 @@ class TextToSpeechService(
                 try {
                     tts?.setVoice(selectedVoice)
                 } catch (_: Exception) {}
+                _activeVoiceQualityLabel.value = formatVoiceQualityLabel(selectedVoice)
+            } else {
+                _activeVoiceQualityLabel.value = "System Default (${targetLocale.toLanguageTag()})"
             }
 
-            val finalPitch = pitch.coerceIn(0.6f, 1.6f)
-            val finalSpeed = speed.coerceIn(0.6f, 1.6f)
+            // Constrain pitch tightly to natural human range (avoid robotic formant shifting)
+            val finalPitch = pitch.coerceIn(0.90f, 1.12f)
+            val finalSpeed = speed.coerceIn(0.70f, 1.50f)
             tts?.setSpeechRate(finalSpeed)
             tts?.setPitch(finalPitch)
 

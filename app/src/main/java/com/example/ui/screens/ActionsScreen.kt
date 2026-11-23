@@ -884,7 +884,7 @@ private fun ProactiveSettingsView(
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("companion_lazy_list"),
         contentPadding = PaddingValues(bottom = 28.dp)
     ) {
         // 1. Master Proactive Companion & Immediate Pause Controls
@@ -1271,6 +1271,18 @@ private fun ProactiveSettingsView(
                             checked = profile.reminderNotificationsEnabled,
                             onCheckedChange = { viewModel.setGranularNotificationControls(remindersEnabled = it) },
                             modifier = Modifier.testTag("switch_notif_reminders")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Spoken reminder announcements", color = colors.textSecondary, fontSize = 12.sp)
+                        Switch(
+                            checked = profile.spokenRemindersEnabled,
+                            onCheckedChange = { viewModel.setSpokenRemindersEnabled(it) },
+                            modifier = Modifier.testTag("reminders_spoken_toggle")
                         )
                     }
                     Row(

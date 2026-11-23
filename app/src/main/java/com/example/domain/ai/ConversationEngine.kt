@@ -22,6 +22,13 @@ import com.example.domain.knowledge.KnowledgeQueryAnalysis
 import com.example.domain.knowledge.UniversalKnowledgeEngine
 import com.example.domain.memory.ContextualMemoryRetriever
 import com.example.data.model.MemoryLayer
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+sealed class ConversationStreamEvent {
+    data class Partial(val text: String, val modelUsed: String) : ConversationStreamEvent()
+    data class Completed(val response: AiResponse) : ConversationStreamEvent()
+}
 
 data class AiResponse(
     val replyText: String,
@@ -283,161 +290,462 @@ class ConversationEngine(
                 profile = modelProfile
             )
 
-            if (diagResult.isSuccess && !diagResult.text.isNullOrBlank()) {
-                val rawText = diagResult.text
-                val baseParsed = parseRawAiReply(rawText = rawText, isLive = true, diagnostic = diagResult.diagnostic)
-
-                val isFollowUpReuse = !shouldSearch &&
-                    researchPlan?.strategy == RetrievalStrategy.FOLLOWUP_REUSE_PRIOR_SOURCES &&
-                    priorResearchSources.isNotEmpty()
-
-                val evalReport = when {
-                    shouldSearch && diagResult.searchToolSucceeded -> SourceEvaluationEngine.evaluate(
-                        rawSources = diagResult.sources,
-                        replyText = baseParsed.replyText,
-                        isTimeSensitive = researchPlan?.isTimeSensitive ?: true,
-                        requiresMultipleSources = researchPlan?.requireMultipleSources ?: false,
-                        nowMillis = System.currentTimeMillis()
-                    )
-                    isFollowUpReuse -> SourceEvaluationEngine.evaluate(
-                        rawSources = priorResearchSources,
-                        replyText = baseParsed.replyText,
-                        isTimeSensitive = false,
-                        requiresMultipleSources = false,
-                        nowMillis = System.currentTimeMillis()
-                    )
-                    else -> null
-                }
-
-                val finalStatus: ResearchStatus
-                val finalIsResearched: Boolean
-                val finalSources: List<ResearchSource>
-                val finalNote: String?
-                val transparencySuffix: String
-
-                when {
-                    shouldSearch && !diagResult.searchToolSucceeded -> {
-                        finalStatus = ResearchStatus.UNAVAILABLE
-                        finalIsResearched = false
-                        finalSources = emptyList()
-                        finalNote = "Live search grounding tool was unavailable; answered from internal model knowledge without external verification."
-                        transparencySuffix = "\n\n[Research Notice: Live web search could not be executed for this reply, so time-sensitive facts could not be externally verified.]"
-                    }
-                    shouldSearch && evalReport != null && evalReport.verified -> {
-                        finalStatus = ResearchStatus.VERIFIED
-                        finalIsResearched = true
-                        finalSources = evalReport.vettedSources
-                        finalNote = evalReport.caveats.firstOrNull()
-                            ?: "Verified via ${evalReport.uniqueDomainCount} source domain(s) (${evalReport.confidence.label})."
-                        transparencySuffix = if (evalReport.hasConflictingReports || evalReport.hasOutdatedSourceWarning) {
-                            "\n\n[Verification Caveat: ${evalReport.caveats.joinToString(" ")}]"
-                        } else ""
-                    }
-                    shouldSearch -> {
-                        finalStatus = ResearchStatus.NO_RESULTS
-                        finalIsResearched = false
-                        finalSources = emptyList()
-                        val rejectedCount = diagResult.rejectedSourceCount + (evalReport?.rejectedUrlsCount ?: 0)
-                        finalNote = if (rejectedCount > 0) {
-                            "Search returned links that failed citation validity checks ($rejectedCount filtered)."
-                        } else {
-                            "Live web search returned zero verifiable external sources."
-                        }
-                        transparencySuffix = "\n\n[Research Notice: Live web search did not return verifiable external sources for this query.]"
-                    }
-                    isFollowUpReuse && evalReport != null && evalReport.verified -> {
-                        finalStatus = ResearchStatus.VERIFIED
-                        finalIsResearched = true
-                        finalSources = evalReport.vettedSources
-                        finalNote = "Continuity: grounded in prior verified session source(s)."
-                        transparencySuffix = ""
-                    }
-                    else -> {
-                        finalStatus = ResearchStatus.NOT_ATTEMPTED
-                        finalIsResearched = false
-                        finalSources = emptyList()
-                        finalNote = null
-                        transparencySuffix = ""
-                    }
-                }
-
-                val parsed = baseParsed.copy(
-                    replyText = baseParsed.replyText + transparencySuffix,
-                    note = finalNote,
-                    isResearched = finalIsResearched,
-                    sources = finalSources,
-                    researchQuery = if (finalIsResearched || shouldSearch) userMessage else "",
-                    researchStatus = finalStatus,
-                    researchPlan = researchPlan,
-                    verificationReport = evalReport
-                )
-
-                val estimatedPrompt = costAndCacheEngine.estimateTokens(systemPrompt) +
-                    trimmedHistory.sumOf { costAndCacheEngine.estimateTokens(it.second) + 4 } +
-                    costAndCacheEngine.estimateTokens(userMessage)
-                val estimatedCandidate = costAndCacheEngine.estimateTokens(parsed.replyText)
-                val finalUsage = if (!diagResult.usageMetrics.isEstimated && diagResult.usageMetrics.totalTokens > 0) {
-                    diagResult.usageMetrics.copy(
-                        latencyMs = diagResult.latencyMs.coerceAtLeast(1L),
-                        modelUsed = diagResult.modelUsed
-                    )
-                } else {
-                    AiUsageMetrics(
-                        promptTokens = estimatedPrompt,
-                        candidateTokens = estimatedCandidate,
-                        totalTokens = estimatedPrompt + estimatedCandidate,
-                        latencyMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L),
-                        modelUsed = diagResult.modelUsed,
-                        isEstimated = true
-                    )
-                }
-
-                costAndCacheEngine.recordUsage(
-                    ownerId = ownerId,
-                    metrics = finalUsage,
-                    category = classification.category,
-                    wasCacheHit = false,
-                    wasDedupHit = false,
-                    wasResearchCall = shouldSearch,
-                    wasGroundedVerified = shouldSearch && finalStatus == ResearchStatus.VERIFIED,
-                    wasSearchFallback = shouldSearch && finalStatus != ResearchStatus.VERIFIED
-                )
-
-                val finalResponse = parsed.copy(
-                    taskCategory = classification.category,
-                    modelUsed = diagResult.modelUsed,
-                    usageMetrics = finalUsage,
-                    fromCache = false,
-                    wasDeduplicated = wasDeduplicated,
-                    classification = classification,
-                    knowledgeAnalysis = knowledgeAnalysis,
-                    effectiveLanguage = resolvedLang,
-                    dialogueContext = resolvedDialogueContext
-                )
-
-                if (cacheEligible && parsed.extractedMemory == null && !shouldSearch && finalStatus == ResearchStatus.NOT_ATTEMPTED) {
-                    costAndCacheEngine.putCachedStaticReply(ownerId, cacheKey, finalResponse, allowCache = true)
-                }
-
-                return@executeDeduplicated finalResponse
-            }
-
-            // Intelligent intent-driven local fallback when offline or live AI is unavailable
-            generateLocalFallbackResponse(
+            finalizeDiagResult(
+                diagResult = diagResult,
                 userMessage = userMessage,
                 profile = profile,
                 personality = personality,
-                memories = contextualMemories,
+                contextualMemories = contextualMemories,
                 recentMessages = recentMessages,
                 isDistress = isDistress,
                 shouldSearch = shouldSearch,
-                diagnostic = diagResult.diagnostic,
                 classification = classification,
                 researchPlan = researchPlan,
+                priorResearchSources = priorResearchSources,
                 knowledgeAnalysis = knowledgeAnalysis,
-                dialogueContext = resolvedDialogueContext
+                resolvedLang = resolvedLang,
+                resolvedDialogueContext = resolvedDialogueContext,
+                systemPrompt = systemPrompt,
+                trimmedHistory = trimmedHistory,
+                ownerId = ownerId,
+                cacheEligible = cacheEligible,
+                cacheKey = cacheKey,
+                wasDeduplicated = wasDeduplicated,
+                startedMs = startedMs
             )
         }
+    }
+
+    /**
+     * Streams progressive Gemini response chunks to the UI while preserving caching,
+     * research source vetting, usage accounting, and honest local fallback guarantees.
+     */
+    fun streamResponse(
+        userMessage: String,
+        profile: UserProfile,
+        personality: PersonalityProfile,
+        memories: List<MemoryItem>,
+        recentMessages: List<ConversationMessage>,
+        researchMode: ResearchMode = ResearchMode.AUTO
+    ): Flow<ConversationStreamEvent> = flow {
+        val startedMs = System.currentTimeMillis()
+        val ownerId = profile.ownerId.ifBlank { "local_user" }
+        val isDistress = PersonalityPromptBuilder.isDistressContext(userMessage)
+        val dialogueContext = DialogueContextTracker.analyze(
+            userMessage = userMessage,
+            recentMessages = recentMessages,
+            profileLanguage = profile.primaryLanguage,
+            isDistress = isDistress
+        )
+        val classification = AiTaskClassifier.classify(
+            userMessage = userMessage,
+            recentMessages = recentMessages,
+            researchMode = researchMode,
+            nowMillis = startedMs
+        )
+        val effectiveGear = PersonalityPromptBuilder.resolveGear(profile.conversationGear, userMessage)
+        val effectiveLang = dialogueContext.effectiveLanguage
+
+        val exactTimeOrDate = OfflineKnowledgeBase.resolveTimeOrDateQuery(
+            userMessage = userMessage,
+            userName = profile.userName.ifBlank { "Friend" }
+        )
+        if (exactTimeOrDate != null) {
+            val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+            emit(
+                ConversationStreamEvent.Completed(
+                    AiResponse(
+                        replyText = exactTimeOrDate,
+                        isLiveGemini = false,
+                        diagnostic = AiDiagnostic.offlineLocalMode(),
+                        note = "Exact device clock/date resolution",
+                        taskCategory = classification.category,
+                        modelUsed = "LOCAL_CLOCK",
+                        usageMetrics = AiUsageMetrics(latencyMs = latency, modelUsed = "LOCAL_CLOCK", isEstimated = true),
+                        classification = classification,
+                        effectiveLanguage = effectiveLang,
+                        dialogueContext = dialogueContext
+                    )
+                )
+            )
+            return@flow
+        }
+
+        val researchPlan = if (isDistress) null else ResearchPlanner.plan(
+            query = userMessage,
+            mode = researchMode,
+            recentMessages = recentMessages,
+            taskCategory = classification.category,
+            nowMillis = startedMs
+        )
+        val knowledgeAnalysis = if (!isDistress && classification.category !in setOf(
+                AiTaskCategory.ANDROID_ACTION,
+                AiTaskCategory.CASUAL_CHAT,
+                AiTaskCategory.PERSONAL_MEMORY
+            )
+        ) {
+            UniversalKnowledgeEngine.analyzeQuery(
+                query = userMessage,
+                recentMessages = recentMessages,
+                taskCategory = classification.category,
+                researchPlan = researchPlan
+            )
+        } else null
+        val resolvedLang = knowledgeAnalysis?.suggestedLanguageOverride ?: effectiveLang
+        val resolvedDialogueContext = if (resolvedLang != dialogueContext.effectiveLanguage) {
+            dialogueContext.copy(effectiveLanguage = resolvedLang)
+        } else {
+            dialogueContext
+        }
+        val priorResearchSources = researchPlan?.priorSourcesAvailable.orEmpty()
+
+        val contextualMemories = if (profile.memoryEnabled && memories.isNotEmpty() &&
+            (classification.usesPersonalMemory || isDistress)
+        ) {
+            ContextualMemoryRetriever.retrieveRelevant(
+                userPrompt = userMessage,
+                allMemories = memories,
+                recentMessages = recentMessages
+            )
+        } else {
+            emptyList()
+        }
+
+        val systemPrompt = buildSystemPrompt(
+            profile = profile,
+            personality = personality,
+            memories = contextualMemories,
+            isDistress = isDistress,
+            userMessage = userMessage,
+            classification = classification,
+            researchPlan = researchPlan,
+            priorResearchSources = priorResearchSources,
+            knowledgeAnalysis = knowledgeAnalysis,
+            dialogueContext = resolvedDialogueContext
+        )
+
+        val rawHistoryPairs = recentMessages.takeLast(12).map {
+            (if (it.sender == "user") "user" else "model") to it.text
+        }
+        val historyBudgetTokens = if (classification.category == AiTaskCategory.CASUAL_CHAT && researchPlan?.isFollowUpOnPriorResearch != true) 1100 else 3000
+        val trimmedHistory = costAndCacheEngine.trimConversationHistory(
+            historyPairs = rawHistoryPairs,
+            maxHistoryTokens = historyBudgetTokens,
+            maxMessages = if (classification.category == AiTaskCategory.CASUAL_CHAT && researchPlan?.isFollowUpOnPriorResearch != true) 8 else 12
+        )
+
+        val shouldSearch = !isDistress && (researchPlan?.shouldTriggerSearch ?: classification.requiresLiveSearch)
+
+        val cacheEligible = classification.allowResponseCache &&
+            trimmedHistory.isEmpty() &&
+            !shouldSearch &&
+            researchPlan?.isTimeSensitive != true
+        val cacheKey = costAndCacheEngine.buildCacheKey(
+            ownerId = ownerId,
+            prompt = userMessage,
+            category = classification.category,
+            language = resolvedLang,
+            gear = effectiveGear
+        )
+        costAndCacheEngine.getCachedStaticReply(ownerId, cacheKey, cacheEligible)?.let { cached ->
+            val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+            val cacheMetrics = AiUsageMetrics(latencyMs = latency, modelUsed = cached.modelUsed, isEstimated = false)
+            costAndCacheEngine.recordUsage(
+                ownerId = ownerId,
+                metrics = cacheMetrics,
+                category = classification.category,
+                wasCacheHit = true
+            )
+            emit(
+                ConversationStreamEvent.Completed(
+                    cached.copy(
+                        fromCache = true,
+                        usageMetrics = cacheMetrics,
+                        classification = classification,
+                        researchPlan = researchPlan,
+                        knowledgeAnalysis = knowledgeAnalysis,
+                        effectiveLanguage = resolvedLang,
+                        dialogueContext = resolvedDialogueContext
+                    )
+                )
+            )
+            return@flow
+        }
+
+        val usageSnapshot = costAndCacheEngine.getUsageSnapshot(ownerId)
+        if (usageSnapshot.isHardBudgetExceeded) {
+            val budgetDiag = AiDiagnostic.budgetExceeded(
+                "Daily (${usageSnapshot.todayTokens}/${usageSnapshot.budgetMode.dailyTokenLimit}) or monthly token budget reached."
+            )
+            emit(
+                ConversationStreamEvent.Completed(
+                    generateLocalFallbackResponse(
+                        userMessage = userMessage,
+                        profile = profile,
+                        personality = personality,
+                        memories = contextualMemories,
+                        recentMessages = recentMessages,
+                        isDistress = isDistress,
+                        shouldSearch = shouldSearch,
+                        diagnostic = budgetDiag,
+                        classification = classification,
+                        researchPlan = researchPlan,
+                        knowledgeAnalysis = knowledgeAnalysis,
+                        dialogueContext = resolvedDialogueContext
+                    )
+                )
+            )
+            return@flow
+        }
+
+        val concisePreferred = personality.verbosity < 0.35f || profile.adaptivePacing.equals("Concise", true)
+        val routingClassification = if (classification.requiresLiveSearch != shouldSearch) {
+            classification.copy(requiresLiveSearch = shouldSearch)
+        } else {
+            classification
+        }
+        val modelProfile = ModelConfigRegistry.resolveProfile(
+            classification = routingClassification,
+            budgetMode = usageSnapshot.budgetMode,
+            allowDeepBlazeModel = usageSnapshot.allowDeepBlazeModel,
+            isSoftBudgetPressure = usageSnapshot.isSoftBudgetPressure,
+            concisePreferred = concisePreferred
+        )
+
+        var completedResult: GeminiDiagnosticResult? = null
+        geminiApiService.generateContentStreamWithProfile(
+            context = context,
+            systemInstruction = systemPrompt,
+            conversationHistory = trimmedHistory,
+            userMessage = userMessage,
+            profile = modelProfile
+        ).collect { update ->
+            when (update) {
+                is GeminiStreamUpdate.Partial -> {
+                    val sanitized = update.accumulatedText
+                        .replace(Regex("""\[MEMORY:[^\]]*\]?""", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("""\[MEMOR?Y?$""", RegexOption.IGNORE_CASE), "")
+                        .trimEnd()
+                    if (sanitized.isNotBlank()) {
+                        emit(ConversationStreamEvent.Partial(sanitized, update.modelUsed))
+                    }
+                }
+                is GeminiStreamUpdate.Completed -> {
+                    completedResult = update.result
+                }
+            }
+        }
+
+        val diagResult = completedResult ?: GeminiDiagnosticResult(
+            isSuccess = false,
+            text = null,
+            diagnostic = AiDiagnostic.unknownFailure(modelProfile.modelName, "Stream completed without final payload"),
+            modelUsed = modelProfile.modelName
+        )
+
+        val finalAiResponse = finalizeDiagResult(
+            diagResult = diagResult,
+            userMessage = userMessage,
+            profile = profile,
+            personality = personality,
+            contextualMemories = contextualMemories,
+            recentMessages = recentMessages,
+            isDistress = isDistress,
+            shouldSearch = shouldSearch,
+            classification = classification,
+            researchPlan = researchPlan,
+            priorResearchSources = priorResearchSources,
+            knowledgeAnalysis = knowledgeAnalysis,
+            resolvedLang = resolvedLang,
+            resolvedDialogueContext = resolvedDialogueContext,
+            systemPrompt = systemPrompt,
+            trimmedHistory = trimmedHistory,
+            ownerId = ownerId,
+            cacheEligible = cacheEligible,
+            cacheKey = cacheKey,
+            wasDeduplicated = false,
+            startedMs = startedMs
+        )
+        emit(ConversationStreamEvent.Completed(finalAiResponse))
+    }
+
+    private suspend fun finalizeDiagResult(
+        diagResult: GeminiDiagnosticResult,
+        userMessage: String,
+        profile: UserProfile,
+        personality: PersonalityProfile,
+        contextualMemories: List<MemoryItem>,
+        recentMessages: List<ConversationMessage>,
+        isDistress: Boolean,
+        shouldSearch: Boolean,
+        classification: TaskClassification,
+        researchPlan: ResearchPlan?,
+        priorResearchSources: List<ResearchSource>,
+        knowledgeAnalysis: KnowledgeQueryAnalysis?,
+        resolvedLang: String,
+        resolvedDialogueContext: DialogueContext,
+        systemPrompt: String,
+        trimmedHistory: List<Pair<String, String>>,
+        ownerId: String,
+        cacheEligible: Boolean,
+        cacheKey: String,
+        wasDeduplicated: Boolean,
+        startedMs: Long
+    ): AiResponse {
+        if (diagResult.isSuccess && !diagResult.text.isNullOrBlank()) {
+            val rawText = diagResult.text
+            val baseParsed = parseRawAiReply(rawText = rawText, isLive = true, diagnostic = diagResult.diagnostic)
+
+            val isFollowUpReuse = !shouldSearch &&
+                researchPlan?.strategy == RetrievalStrategy.FOLLOWUP_REUSE_PRIOR_SOURCES &&
+                priorResearchSources.isNotEmpty()
+
+            val evalReport = when {
+                shouldSearch && diagResult.searchToolSucceeded -> SourceEvaluationEngine.evaluate(
+                    rawSources = diagResult.sources,
+                    replyText = baseParsed.replyText,
+                    isTimeSensitive = researchPlan?.isTimeSensitive ?: true,
+                    requiresMultipleSources = researchPlan?.requireMultipleSources ?: false,
+                    nowMillis = System.currentTimeMillis()
+                )
+                isFollowUpReuse -> SourceEvaluationEngine.evaluate(
+                    rawSources = priorResearchSources,
+                    replyText = baseParsed.replyText,
+                    isTimeSensitive = false,
+                    requiresMultipleSources = false,
+                    nowMillis = System.currentTimeMillis()
+                )
+                else -> null
+            }
+
+            val finalStatus: ResearchStatus
+            val finalIsResearched: Boolean
+            val finalSources: List<ResearchSource>
+            val finalNote: String?
+            val transparencySuffix: String
+
+            when {
+                shouldSearch && !diagResult.searchToolSucceeded -> {
+                    finalStatus = ResearchStatus.UNAVAILABLE
+                    finalIsResearched = false
+                    finalSources = emptyList()
+                    finalNote = "Live search grounding tool was unavailable; answered from internal model knowledge without external verification."
+                    transparencySuffix = "\n\n[Research Notice: Live web search could not be executed for this reply, so time-sensitive facts could not be externally verified.]"
+                }
+                shouldSearch && evalReport != null && evalReport.verified -> {
+                    finalStatus = ResearchStatus.VERIFIED
+                    finalIsResearched = true
+                    finalSources = evalReport.vettedSources
+                    finalNote = evalReport.caveats.firstOrNull()
+                        ?: "Verified via ${evalReport.uniqueDomainCount} source domain(s) (${evalReport.confidence.label})."
+                    transparencySuffix = if (evalReport.hasConflictingReports || evalReport.hasOutdatedSourceWarning) {
+                        "\n\n[Verification Caveat: ${evalReport.caveats.joinToString(" ")}]"
+                    } else ""
+                }
+                shouldSearch -> {
+                    finalStatus = ResearchStatus.NO_RESULTS
+                    finalIsResearched = false
+                    finalSources = emptyList()
+                    val rejectedCount = diagResult.rejectedSourceCount + (evalReport?.rejectedUrlsCount ?: 0)
+                    finalNote = if (rejectedCount > 0) {
+                        "Search returned links that failed citation validity checks ($rejectedCount filtered)."
+                    } else {
+                        "Live web search returned zero verifiable external sources."
+                    }
+                    transparencySuffix = "\n\n[Research Notice: Live web search did not return verifiable external sources for this query.]"
+                }
+                isFollowUpReuse && evalReport != null && evalReport.verified -> {
+                    finalStatus = ResearchStatus.VERIFIED
+                    finalIsResearched = true
+                    finalSources = evalReport.vettedSources
+                    finalNote = "Continuity: grounded in prior verified session source(s)."
+                    transparencySuffix = ""
+                }
+                else -> {
+                    finalStatus = ResearchStatus.NOT_ATTEMPTED
+                    finalIsResearched = false
+                    finalSources = emptyList()
+                    finalNote = null
+                    transparencySuffix = ""
+                }
+            }
+
+            val parsed = baseParsed.copy(
+                replyText = baseParsed.replyText + transparencySuffix,
+                note = finalNote,
+                isResearched = finalIsResearched,
+                sources = finalSources,
+                researchQuery = if (finalIsResearched || shouldSearch) userMessage else "",
+                researchStatus = finalStatus,
+                researchPlan = researchPlan,
+                verificationReport = evalReport
+            )
+
+            val estimatedPrompt = costAndCacheEngine.estimateTokens(systemPrompt) +
+                trimmedHistory.sumOf { costAndCacheEngine.estimateTokens(it.second) + 4 } +
+                costAndCacheEngine.estimateTokens(userMessage)
+            val estimatedCandidate = costAndCacheEngine.estimateTokens(parsed.replyText)
+            val finalUsage = if (!diagResult.usageMetrics.isEstimated && diagResult.usageMetrics.totalTokens > 0) {
+                diagResult.usageMetrics.copy(
+                    latencyMs = diagResult.latencyMs.coerceAtLeast(1L),
+                    modelUsed = diagResult.modelUsed
+                )
+            } else {
+                AiUsageMetrics(
+                    promptTokens = estimatedPrompt,
+                    candidateTokens = estimatedCandidate,
+                    totalTokens = estimatedPrompt + estimatedCandidate,
+                    latencyMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L),
+                    modelUsed = diagResult.modelUsed,
+                    isEstimated = true
+                )
+            }
+
+            costAndCacheEngine.recordUsage(
+                ownerId = ownerId,
+                metrics = finalUsage,
+                category = classification.category,
+                wasCacheHit = false,
+                wasDedupHit = false,
+                wasResearchCall = shouldSearch,
+                wasGroundedVerified = shouldSearch && finalStatus == ResearchStatus.VERIFIED,
+                wasSearchFallback = shouldSearch && finalStatus != ResearchStatus.VERIFIED
+            )
+
+            val finalResponse = parsed.copy(
+                taskCategory = classification.category,
+                modelUsed = diagResult.modelUsed,
+                usageMetrics = finalUsage,
+                fromCache = false,
+                wasDeduplicated = wasDeduplicated,
+                classification = classification,
+                knowledgeAnalysis = knowledgeAnalysis,
+                effectiveLanguage = resolvedLang,
+                dialogueContext = resolvedDialogueContext
+            )
+
+            if (cacheEligible && parsed.extractedMemory == null && !shouldSearch && finalStatus == ResearchStatus.NOT_ATTEMPTED) {
+                costAndCacheEngine.putCachedStaticReply(ownerId, cacheKey, finalResponse, allowCache = true)
+            }
+
+            return finalResponse
+        }
+
+        // Intelligent intent-driven local fallback when offline or live AI is unavailable
+        return generateLocalFallbackResponse(
+            userMessage = userMessage,
+            profile = profile,
+            personality = personality,
+            memories = contextualMemories,
+            recentMessages = recentMessages,
+            isDistress = isDistress,
+            shouldSearch = shouldSearch,
+            diagnostic = diagResult.diagnostic,
+            classification = classification,
+            researchPlan = researchPlan,
+            knowledgeAnalysis = knowledgeAnalysis,
+            dialogueContext = resolvedDialogueContext
+        )
     }
 
     private fun parseRawAiReply(

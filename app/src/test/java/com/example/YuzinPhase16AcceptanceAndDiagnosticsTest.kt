@@ -76,7 +76,8 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
                 AppDatabase.MIGRATION_8_9,
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
-                AppDatabase.MIGRATION_11_12
+                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13
             )
             .allowMainThreadQueries()
             .build()
@@ -90,6 +91,7 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
         WakePhraseManager.updateStatus(WakeServiceStatus.DISABLED)
         createdViewModels.forEach { vm ->
             try {
+                vm.cancelForTest()
                 androidx.lifecycle.ViewModel::class.java.getDeclaredMethod("onCleared").apply {
                     isAccessible = true
                 }.invoke(vm)
@@ -100,6 +102,9 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
             }
         }
         createdViewModels.clear()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(60L)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         db.close()
         clearAppDatabaseSingleton()
         FirebaseApp.getApps(app).toList().forEach {
@@ -345,13 +350,14 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
             AppDatabase.MIGRATION_8_9,
             AppDatabase.MIGRATION_9_10,
             AppDatabase.MIGRATION_10_11,
-            AppDatabase.MIGRATION_11_12
+            AppDatabase.MIGRATION_11_12,
+            AppDatabase.MIGRATION_12_13
         )
-        assertEquals(11, migrations.size)
+        assertEquals(12, migrations.size)
         for (i in migrations.indices) {
             assertEquals(i + 1, migrations[i].startVersion)
             assertEquals(i + 2, migrations[i].endVersion)
         }
-        assertEquals(12, db.openHelper.readableDatabase.version)
+        assertEquals(13, db.openHelper.readableDatabase.version)
     }
 }

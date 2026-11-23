@@ -47,7 +47,8 @@ fun AccountAndSyncSection(
     onExportAccountJson: () -> Unit,
     onRequestSignOut: () -> Unit,
     onRequestDeleteAccount: () -> Unit,
-    onDismissStatusMessage: () -> Unit
+    onDismissStatusMessage: () -> Unit,
+    onOpenSignInScreen: (() -> Unit)? = null
 ) {
     val colors = LocalYuzinColors.current
     val timeFormatter = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
@@ -188,6 +189,21 @@ fun AccountAndSyncSection(
                                 Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Sign in with Google", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+
+                        if (onOpenSignInScreen != null) {
+                            OutlinedButton(
+                                onClick = onOpenSignInScreen,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_dedicated_signin_btn"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Open Dedicated Sign-In Page", fontSize = 12.sp)
                             }
                         }
 

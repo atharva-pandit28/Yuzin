@@ -378,6 +378,96 @@ object WorldKnowledgeEngine {
                     "   • द ग्रेट फ़िल्टर (Great Filter): विकास का कोई अत्यंत कठिन चरण (जैसे जीवन की उत्पत्ति या परमाणु/कृत्रिम बुद्धिमत्ता का संकट) जो सभ्यताओं के विस्तार को रोक देता है।\n" +
                     "   • समयावधि का अंतर: सभ्यताएं लाखों वर्षों के अंतराल में जन्म लेती और समाप्त होती हैं, जिससे संपर्क संभव नहीं हो पाता।\n" +
                     "३. कार्दाशेव पैमाना: ऊर्जा उपयोग के आधार पर सभ्यताओं का वर्गीकरण—प्रकार १ (ग्रहीय ऊर्जा), प्रकार २ (तारे की ऊर्जा/डायसन क्षेत्र), और प्रकार ३ (संपूर्ण आकाशगंगा की ऊर्जा)। मानव सभ्यता वर्तमान में लगभग ०.७३ स्तर पर है।"
+        ),
+
+        KnowledgeEntry(
+            id = "internet_dns_tcp_ip",
+            field = KnowledgeField.TECHNOLOGY_AND_ENGINEERING,
+            keywords = listOf("how does the internet work", "how internet works", "dns", "tcp/ip", "http", "https", "ip address", "wi-fi", "wifi", "इंटरनेट कैसे काम करता है"),
+            english = "The Internet is a global federated network of networks transmitting data in discrete packets across standardized protocols:\n\n" +
+                    "1. DNS (Domain Name System): Acts like the Internet's directory, translating human-readable domains (e.g., example.com) into numeric IP addresses (IPv4/IPv6).\n" +
+                    "2. TCP/IP & Packet Switching: Messages are broken into small packets, routed independently across fiber-optic cables and submarine links, and reassembled reliably in exact order using TCP sequence checks.\n" +
+                    "3. HTTPS & TLS Encryption: Encrypts traffic end-to-end between client and server via public-key handshakes and session keys so intermediaries cannot tamper with or read the payload.",
+            hinglish = "Internet basically ek global packet-switched network hai jo data ko chhote packets mein tod kar across the world transfer karta hai:\n\n" +
+                    "1. DNS: Jab aap website type karte ho, DNS us naam ko computer ke IP address mein translate karta hai.\n" +
+                    "2. TCP/IP: Data packets alag-alag fiber optic routes se travel karte hain aur destination par wapas exact order mein assemble hote hain.\n" +
+                    "3. HTTPS: TLS encryption ensure karta hai ki aapka password aur data beech mein koi read na kar sake.",
+            hindi = "इंटरनेट छोटे डेटा पैकेट्स के माध्यम से संवाद करने वाले नेटवर्क का वैश्विक जाल है:\n\n" +
+                    "१. डीएनएस (DNS): वेबसाइट के नाम को आईपी एड्रेस में बदलता है।\n" +
+                    "२. टीसीपी/आईपी (TCP/IP): डेटा को पैकेट्स में विभाजित कर फाइबर ऑप्टिक केबल के माध्यम से सही क्रम में गंतव्य तक पहुँचाता है।\n" +
+                    "३. एचटीटीपीएस (HTTPS): क्लाइंट और सर्वर के बीच डेटा को एन्क्रिप्ट कर सुरक्षित रखता है।"
+        ),
+
+        KnowledgeEntry(
+            id = "dna_genetics_biology",
+            field = KnowledgeField.SCIENCE_AND_NATURE,
+            keywords = listOf("what is dna", "dna", "genetics", "genes", "chromosome", "double helix", "rna", "डीएनए", "आनुवंशिकी"),
+            english = "DNA (Deoxyribonucleic Acid) is the hereditary molecule storing the biological blueprint of almost all living organisms:\n\n" +
+                    "1. Double Helix Structure: Two complementary sugar-phosphate strands wound in a spiral, paired by four nitrogenous bases—Adenine (A) with Thymine (T) (A–T), and Cytosine (C) with Guanine (G) (C–G).\n" +
+                    "2. Central Dogma: Cells transcribe DNA segments (genes) into messenger RNA (mRNA), which ribosomes translate into amino acid chains forming functional proteins.\n" +
+                    "3. Variation & Heredity: Subtle copying mutations and sexual recombination create biological diversity across generations.",
+            hinglish = "DNA (Deoxyribonucleic Acid) har living organism ka biological instruction manual hai:\n\n" +
+                    "1. Double Helix: Ismein 4 chemical bases hote hain—A hamesha T se aur C hamesha G se pair karta hai.\n" +
+                    "2. Protein Synthesis: DNA ke codes mRNA mein copy hote hain aur phir body ke liye zaroori proteins banate hain.\n" +
+                    "3. Heredity: Parents se traits agli generation mein isi genetic code ke through pass hote hain.",
+            hindi = "डीएनए (DNA) जीवित प्राणियों की आनुवंशिक जानकारी का मुख्य वाहक है:\n\n" +
+                    "१. दोहरी कुंडली संरचना: इसमें एडेनिन (A) थाइमिन (T) से और साइटोसिन (C) ग्वानिन (G) से जुड़ता है।\n" +
+                    "२. प्रोटीन निर्माण: डीएनए की सूचना mRNA के माध्यम से प्रोटीन संश्लेषण को निर्देशित करती है।\n" +
+                    "३. आनुवंशिकता: माता-पिता के गुण इसी अनुक्रम के द्वारा संतानों में स्थानांतरित होते हैं।"
+        ),
+
+        KnowledgeEntry(
+            id = "solar_system_planets",
+            field = KnowledgeField.SPACE_FUTURE_UNSOLVED,
+            keywords = listOf("solar system", "planets", "mercury", "venus", "jupiter", "saturn", "milky way", "सौर मंडल", "ग्रह"),
+            english = "Our Solar System formed ~4.6 billion years ago from a collapsing molecular nebula centered on the Sun:\n\n" +
+                    "1. Inner Rocky Planets: Mercury, Venus, Earth, and Mars have silicate crusts and metallic cores.\n" +
+                    "2. Outer Giants: Beyond the asteroid belt lie gas giants Jupiter and Saturn (predominantly hydrogen/helium) and ice giants Uranus and Neptune (water, ammonia, methane ices).\n" +
+                    "3. Orbital Dynamics: Gravity balances tangential orbital velocity, while regions like the Kuiper Belt hold dwarf planets such as Pluto and icy comets.",
+            hinglish = "Hamara Solar System lagbhag 4.6 billion saal pehle bana tha:\n\n" +
+                    "1. Rocky Planets (Inner): Mercury, Venus, Earth aur Mars solid patthar aur metal core wale planets hain.\n" +
+                    "2. Gas & Ice Giants (Outer): Asteroid belt ke baad Jupiter aur Saturn (hydrogen/helium giants) aur Uranus-Neptune (ice giants) aate hain.\n" +
+                    "3. Gravity Balance: Suraj ki gravity aur planets ki orbital speed inhein stable orbits mein rakhti hai.",
+            hindi = "हमारा सौर मंडल लगभग ४.६ अरब वर्ष पूर्व सूर्य के चारों ओर निर्मित हुआ:\n\n" +
+                    "१. आंतरिक चट्टानी ग्रह: बुध, शुक्र, पृथ्वी और मंगल।\n" +
+                    "२. बाह्य विशाल ग्रह: बृहस्पति और शनि (गैस दानव) तथा अरुण और वरुण (बर्फ के विशाल ग्रह)।\n" +
+                    "३. कक्षीय संतुलन: सूर्य का गुरुत्वाकर्षण सभी ग्रहों, क्षुद्रग्रह पट्टी और काइपर बेल्ट को स्थिर कक्षा में रखता है।"
+        ),
+
+        KnowledgeEntry(
+            id = "newtons_laws_motion",
+            field = KnowledgeField.SCIENCE_AND_NATURE,
+            keywords = listOf("newton's laws", "newton laws", "inertia", "f=ma", "action reaction", "न्यूटन के नियम"),
+            english = "Sir Isaac Newton's Three Laws of Motion form the bedrock of classical mechanics:\n\n" +
+                    "1. First Law (Inertia): An object remains at rest or in uniform straight-line motion unless acted upon by an unbalanced external force.\n" +
+                    "2. Second Law (F = ma): Net force equals mass times acceleration—heavier objects require proportionally greater force for the same acceleration.\n" +
+                    "3. Third Law (Action–Reaction): Every force exerted by body A on body B produces an equal and opposite force from body B on body A (the principle behind rocket propulsion).",
+            hinglish = "Newton ke Three Laws classical physics ka base hain:\n\n" +
+                    "1. Inertia: Koi bhi object apni state tab tak nahi badalta jab tak bahar se net force na lage.\n" +
+                    "2. F = ma: Force jitna zyada hoga utna acceleration milega, aur jitna zyada mass hoga utna zyada force chahiye.\n" +
+                    "3. Action-Reaction: Har action ke barabar aur opposite reaction hota hai—isi se rockets space mein udte hain.",
+            hindi = "न्यूटन के गति के तीन नियम शास्त्रीय भौतिकी के आधार हैं:\n\n" +
+                    "१. जड़त्व का नियम: बिना बाहरी बल के वस्तु अपनी विराम या समान गति की अवस्था बनाए रखती है।\n" +
+                    "२. बल का नियम (F = ma): किसी वस्तु का त्वरण लगाए गए बल के समानुपाती और द्रव्यमान के व्युत्क्रमानुपाती होता है।\n" +
+                    "३. क्रिया-प्रतिक्रिया का नियम: प्रत्येक क्रिया के बराबर और विपरीत प्रतिक्रिया होती है (जैसे रॉकेट प्रणोदन)।"
+        ),
+
+        KnowledgeEntry(
+            id = "democracy_separation_of_powers",
+            field = KnowledgeField.POLITICS_ECONOMICS_SOCIETY,
+            keywords = listOf("what is democracy", "democracy", "separation of powers", "legislature", "judiciary", "executive", "लोकतंत्र"),
+            english = "Democracy is a system of governance in which political legitimacy flows from citizens through free, periodic, and accountable elections:\n\n" +
+                    "1. Separation of Powers: Modern constitutional democracies divide authority across three independent branches—Legislature (enacts laws), Executive (implements policy), and Judiciary (interprets law and protects constitutional rights).\n" +
+                    "2. Checks and Balances: Prevents concentration of unchecked power through judicial review, parliamentary oversight, a free press, and civil liberties.\n" +
+                    "3. Core Principle: Majority governance paired with explicit legal protections for minority and individual rights.",
+            hinglish = "Democracy ka matlab hai aisa system jahan shasan ki power citizens ke vote aur accountability se aati hai:\n\n" +
+                    "1. Three Pillars: Legislature (kanoon banana), Executive (implement karna), aur Judiciary (nyay aur samvidhan ki raksha).\n" +
+                    "2. Checks & Balances: Kisi ek branch ke paas unlimited power na ho isliye free press, courts aur elections zaroori hote hain.\n" +
+                    "3. Core Value: Majority decision ke saath individual aur minority rights ki constitutional protection.",
+            hindi = "लोकतंत्र ऐसी शासन प्रणाली है जिसमें सत्ता जनता द्वारा स्वतंत्र चुनावों के माध्यम से प्राप्त होती है:\n\n" +
+                    "१. शक्तियों का पृथक्करण: विधायिका (कानून निर्माण), कार्यपालिका (क्रियान्वयन) और न्यायपालिका (संवैधानिक समीक्षा व न्याय)।\n" +
+                    "२. नियंत्रण और संतुलन: स्वतंत्र न्यायपालिका, प्रेस की स्वतंत्रता और मौलिक अधिकार सत्ता के दुरुपयोग को रोकते हैं।\n" +
+                    "३. मूल सिद्धांत: बहुमत के शासन के साथ प्रत्येक नागरिक के अधिकारों की समान सुरक्षा।"
         )
     )
 

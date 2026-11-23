@@ -81,7 +81,8 @@ fun ChatScreen(
     onNavigateToVoice: () -> Unit,
     onNavigateToHistory: () -> Unit,
     onNavigateToPrivacy: () -> Unit,
-    onNavigateToActions: () -> Unit = {}
+    onNavigateToActions: () -> Unit = {},
+    onNavigateToSignIn: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -108,6 +109,8 @@ fun ChatScreen(
     val syncConflicts by viewModel.syncConflicts.collectAsState()
     val isNetworkOnline by viewModel.isNetworkOnline.collectAsState()
     val isThinking by viewModel.isThinking.collectAsState()
+    val streamingAssistantText by viewModel.streamingAssistantText.collectAsState()
+    val accountStatusMessage by viewModel.accountStatusMessage.collectAsState()
     val latestDiagnostic by viewModel.latestDiagnostic.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
@@ -242,6 +245,31 @@ fun ChatScreen(
                             modifier = Modifier.minimumInteractiveComponentSize().testTag("history_button")
                         ) {
                             Icon(Icons.Default.History, contentDescription = "History", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+                        }
+                        IconButton(
+                            onClick = onNavigateToSignIn,
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("chat_account_signin_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (authState is com.example.data.model.AuthState.SignedIn) {
+                                    Icons.Default.VerifiedUser
+                                } else {
+                                    Icons.Default.AccountCircle
+                                },
+                                contentDescription = if (authState is com.example.data.model.AuthState.SignedIn) {
+                                    "Google Account & Sync"
+                                } else {
+                                    "Sign in with Google"
+                                },
+                                tint = if (authState is com.example.data.model.AuthState.SignedIn) {
+                                    YuzinSuccess
+                                } else {
+                                    colors.primary
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                         IconButton(
                             onClick = onNavigateToPrivacy,
@@ -402,7 +430,7 @@ fun ChatScreen(
                                 if (syncConflicts.isNotEmpty()) {
                                     showChatConflictsDialog = true
                                 } else {
-                                    onNavigateToPrivacy()
+                                    onNavigateToSignIn()
                                 }
                             }
                             .testTag("chat_sync_status_pill")
@@ -535,6 +563,32 @@ fun ChatScreen(
                 }
             }
 
+            if (!accountStatusMessage.isNullOrBlank()) {
+                Surface(
+                    color = colors.primary.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_account_status_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.AccountCircle, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = accountStatusMessage.orEmpty(), color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = { viewModel.clearAccountStatusMessage() },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("dismiss_account_status_btn")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss account notice", tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
             if (statusNotice != null) {
                 Surface(
                     color = colors.primary.copy(alpha = 0.12f),
@@ -560,13 +614,13 @@ fun ChatScreen(
             // Minimal Orb Hero Bar & Status Indicator (Responsive when keyboard or transcript is active)
             val orbSize = when {
                 isImeVisible -> 48.dp
-                messages.isNotEmpty() -> 64.dp
+                messages.isNotEmpty() || isThinking -> 56.dp
                 else -> 105.dp
             }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = if (isImeVisible || messages.isNotEmpty()) 4.dp else 10.dp),
+                    .padding(vertical = if (isImeVisible || messages.isNotEmpty() || isThinking) 4.dp else 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -701,6 +755,7 @@ fun ChatScreen(
                             item(key = "thinking_placeholder") {
                                 ThinkingBubble(
                                     yuzinName = profile.aiNickname.ifBlank { "Yuzin" },
+                                    streamingText = streamingAssistantText,
                                     onStop = { viewModel.stopAiGeneration() }
                                 )
                             }
@@ -1218,6 +1273,7 @@ private fun QuickPromptChips(onChipClicked: (String) -> Unit) {
 @Composable
 private fun ThinkingBubble(
     yuzinName: String,
+    streamingText: String? = null,
     onStop: () -> Unit
 ) {
     val colors = LocalYuzinColors.current
@@ -1236,31 +1292,68 @@ private fun ThinkingBubble(
                 bottomEnd = 16.dp
             ),
             border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.4f)),
-            modifier = Modifier.widthIn(max = 300.dp)
+            modifier = Modifier.widthIn(max = 310.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = colors.primary
-                )
-                Text(
-                    text = "$yuzinName is thinking…",
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                TextButton(
-                    onClick = onStop,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    modifier = Modifier.minimumInteractiveComponentSize()
+            if (!streamingText.isNullOrBlank()) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.primary
+                        )
+                        Text(
+                            text = "LIVE GEMINI • STREAMING",
+                            color = colors.primary,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onStop,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Text("Stop", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = streamingText,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        modifier = Modifier.testTag("streaming_assistant_text")
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Stop", color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.primary
+                    )
+                    Text(
+                        text = "$yuzinName is thinking…",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    TextButton(
+                        onClick = onStop,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Text("Stop", color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

@@ -12,6 +12,8 @@ enum class AiDiagnosticCode {
     QUOTA_EXCEEDED,
     REQUEST_TIMEOUT,
     EMPTY_RESPONSE,
+    SERVICE_UNAVAILABLE,
+    UNKNOWN_AI_FAILURE,
     OFFLINE_LOCAL_MODE,
     BUDGET_EXCEEDED
 }
@@ -26,6 +28,9 @@ data class AiDiagnostic(
     val httpStatusCode: Int? = null,
     val timestampMs: Long = System.currentTimeMillis()
 ) {
+    val isLiveVerified: Boolean
+        get() = isLiveGemini && code == AiDiagnosticCode.LIVE_SUCCESS
+
     fun userFriendlyReason(): String = when (code) {
         AiDiagnosticCode.LIVE_SUCCESS -> "Live Gemini AI is connected."
         AiDiagnosticCode.FIREBASE_NOT_INITIALIZED -> "Firebase AI setup is incomplete on this build."
@@ -36,6 +41,8 @@ data class AiDiagnostic(
         AiDiagnosticCode.QUOTA_EXCEEDED -> "Live Gemini rate limit or quota was reached (HTTP 429)."
         AiDiagnosticCode.REQUEST_TIMEOUT -> "Live Gemini request timed out before finishing."
         AiDiagnosticCode.EMPTY_RESPONSE -> "Live Gemini returned an empty response."
+        AiDiagnosticCode.SERVICE_UNAVAILABLE -> "Live Gemini service returned a temporary backend error${httpStatusCode?.let { " (HTTP $it)" } ?: ""}."
+        AiDiagnosticCode.UNKNOWN_AI_FAILURE -> "Live Gemini encountered an unexpected request failure${httpStatusCode?.let { " (HTTP $it)" } ?: ""}."
         AiDiagnosticCode.OFFLINE_LOCAL_MODE -> "Using Yuzin's offline local engine."
         AiDiagnosticCode.BUDGET_EXCEEDED -> "Configured AI token budget limit reached."
     }
@@ -192,6 +199,30 @@ data class AiDiagnostic(
                 technicalDetails = details,
                 actionableGuidance = "Adjust your AI Usage Budget in Settings & Privacy, or wait for the daily window to reset.",
                 isLiveGemini = false
+            )
+        }
+
+        fun serviceUnavailable(model: String?, details: String, statusCode: Int? = 503): AiDiagnostic {
+            return AiDiagnostic(
+                code = AiDiagnosticCode.SERVICE_UNAVAILABLE,
+                summary = "Gemini Service Unavailable${statusCode?.let { " (HTTP $it)" } ?: ""}",
+                technicalDetails = details,
+                actionableGuidance = "Temporary Google AI backend error. Retry in a few seconds.",
+                isLiveGemini = false,
+                modelAttempted = model,
+                httpStatusCode = statusCode
+            )
+        }
+
+        fun unknownFailure(model: String?, details: String, statusCode: Int? = null): AiDiagnostic {
+            return AiDiagnostic(
+                code = AiDiagnosticCode.UNKNOWN_AI_FAILURE,
+                summary = "Unexpected AI Request Failure${statusCode?.let { " (HTTP $it)" } ?: ""}",
+                technicalDetails = details,
+                actionableGuidance = "Run the Live Gemini Connectivity Probe in Safe Diagnostics to inspect runtime status.",
+                isLiveGemini = false,
+                modelAttempted = model,
+                httpStatusCode = statusCode
             )
         }
     }

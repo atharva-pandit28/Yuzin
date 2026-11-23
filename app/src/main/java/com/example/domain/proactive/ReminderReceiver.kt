@@ -81,12 +81,12 @@ class ReminderReceiver : BroadcastReceiver() {
                                         reminderId = reminderId,
                                         title = reminder.title.ifBlank { title },
                                         contactDisplayName = verifiedName,
-                                        contactPhoneNumber = verifiedPhone
+                                        contactPhoneNumber = verifiedPhone,
+                                        userName = profile.userName,
+                                        languageCode = profile.primaryLanguage
                                     )
                                 }
-                                if (isContactLinked) {
-                                    ProactiveManager.emitDueReminderEvent(reminderId)
-                                }
+                                ProactiveManager.emitDueReminderEvent(reminderId)
                                 if (reminder.recurrenceRule != "NONE") {
                                     val nextDue = ProactiveManager.computeNextRecurrenceMillis(
                                         currentDueMillis = reminder.dueTimeEpochMillis,

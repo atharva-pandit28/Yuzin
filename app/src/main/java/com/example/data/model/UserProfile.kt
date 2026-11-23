@@ -69,6 +69,7 @@ data class UserProfile(
     val hasRequestedNotificationPermission: Boolean = false,
     val notificationPermissionDenied: Boolean = false,
     val reminderNotificationsEnabled: Boolean = true,
+    val spokenRemindersEnabled: Boolean = true,
     val followUpNotificationsEnabled: Boolean = true,
     val briefingNotificationsEnabled: Boolean = true,
     val calendarAccessForBriefingEnabled: Boolean = false,
