@@ -29,4 +29,8 @@
     <string name="shortcut_talk_to_yuzin_long">Talk to Yuzin</string>
     <string name="shortcut_disabled_message">Voice shortcut is currently unavailable</string>
     <string name="tile_talk_to_yuzin">Talk to Yuzin</string>
+
+    <!-- AI Training Lab Foundation -->
+    <string name="training_lab_title">AI Training Lab</string>
+    <string name="training_lab_subtitle">Cloud-first Open-Weight Foundation</string>
 </resources>

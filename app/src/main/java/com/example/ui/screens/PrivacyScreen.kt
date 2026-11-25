@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,7 +45,9 @@ private tailrec fun Context.findActivityForAuth(): Activity? = when (this) {
 fun PrivacyScreen(
     viewModel: YuzinViewModel,
     onBack: () -> Unit,
-    onNavigateToSignIn: () -> Unit = {}
+    onNavigateToSignIn: () -> Unit = {},
+    onNavigateToDiagnostics: () -> Unit = {},
+    onNavigateToTrainingLab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activityContext = remember(context) { context.findActivityForAuth() ?: context }
@@ -63,6 +66,7 @@ fun PrivacyScreen(
     val safeDiagnostics by viewModel.safeDiagnostics.collectAsState()
     val aiUsage by viewModel.aiUsageSnapshot.collectAsState()
     val liveProbeStatus by viewModel.liveProbeStatus.collectAsState()
+    val latestDiagnostic by viewModel.latestDiagnostic.collectAsState()
     val buttonTestStatuses by viewModel.buttonTestStatuses.collectAsState()
 
     LaunchedEffect(Unit) {
@@ -100,6 +104,152 @@ fun PrivacyScreen(
                 .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
+            // Prominent Top-Level Settings Entry: AI Connectivity & Diagnostics
+            val diagBadgeText = when {
+                latestDiagnostic?.isLiveVerified == true -> "Connected"
+                latestDiagnostic != null && latestDiagnostic?.code != com.example.domain.ai.AiDiagnosticCode.OFFLINE_LOCAL_MODE ->
+                    latestDiagnostic?.categoryDisplayName() ?: "Issue"
+                !isNetworkOnline -> "Offline"
+                else -> "Run Probe"
+            }
+            val diagBadgeColor = when {
+                latestDiagnostic?.isLiveVerified == true -> YuzinSuccess
+                latestDiagnostic?.code in setOf(
+                    com.example.domain.ai.AiDiagnosticCode.APP_CHECK_FAILURE,
+                    com.example.domain.ai.AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE,
+                    com.example.domain.ai.AiDiagnosticCode.FIREBASE_NOT_INITIALIZED
+                ) -> StateError
+                latestDiagnostic != null && latestDiagnostic?.code != com.example.domain.ai.AiDiagnosticCode.OFFLINE_LOCAL_MODE -> YuzinWarning
+                !isNetworkOnline -> YuzinWarning
+                else -> colors.primary
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.5f)),
+                tonalElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 64.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onNavigateToDiagnostics)
+                    .testTag("settings_ai_diagnostics_entry")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Hub,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI Connectivity & Diagnostics",
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "8 readiness checks, TEST LIVE GEMINI probe & redacted report • Works in Guest mode",
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = diagBadgeColor.copy(alpha = 0.14f),
+                        border = BorderStroke(0.5.dp, diagBadgeColor.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = diagBadgeText,
+                            color = diagBadgeColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open AI Connectivity & Diagnostics",
+                        tint = colors.primary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            val trainingState by viewModel.trainingLabState.collectAsState()
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.5f)),
+                tonalElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 64.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onNavigateToTrainingLab)
+                    .testTag("settings_training_lab_entry")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Science,
+                        contentDescription = null,
+                        tint = colors.secondary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI Training Lab",
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Datasets (${trainingState.overview.datasetCount}), Open-Weight Models (${trainingState.overview.modelCount}) & Cloud Governance",
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.secondary.copy(alpha = 0.14f),
+                        border = BorderStroke(0.5.dp, colors.secondary.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = trainingState.overview.infraHealth.displayLabel,
+                            color = colors.secondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open AI Training Lab",
+                        tint = colors.secondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
             // Account & Multi-Device Cloud Sync Section (Phase 13)
             AccountAndSyncSection(
                 authState = authState,
@@ -284,10 +434,11 @@ fun PrivacyScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Privacy-Safe Device Diagnostics (Phase 16 & 22)
-            SafeDiagnosticsSection(
+            // Privacy-Safe Device Diagnostics (Phase 16, 22 & Hotfix 22.1 shared panel)
+            SafeDiagnosticsPanel(
                 diagnostics = safeDiagnostics,
                 liveProbeStatus = liveProbeStatus,
+                latestDiagnostic = latestDiagnostic,
                 voiceProbeStatus = buttonTestStatuses["onboarding_preview"],
                 onRefresh = {
                     viewModel.refreshSafeDiagnostics()
@@ -385,231 +536,6 @@ fun PrivacyScreen(
                     }
                 }
             )
-        }
-    }
-}
-
-@Composable
-private fun SafeDiagnosticsSection(
-    diagnostics: com.example.util.SafeDiagnosticsSnapshot,
-    liveProbeStatus: com.example.ui.viewmodel.ButtonTestStatus,
-    voiceProbeStatus: com.example.ui.viewmodel.ButtonTestStatus?,
-    onRefresh: () -> Unit,
-    onTestLiveGemini: () -> Unit,
-    onTestVoice: () -> Unit,
-    onCopyReport: () -> Unit
-) {
-    val colors = LocalYuzinColors.current
-    val errorTimeFormatted = remember(diagnostics.lastErrorTimestampMillis) {
-        diagnostics.lastErrorTimestampMillis?.let { ts ->
-            java.text.SimpleDateFormat("MMM d, HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(ts))
-        } ?: "None recorded"
-    }
-
-    Text("Device Diagnostics (Privacy-Safe)", color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-    Spacer(modifier = Modifier.height(4.dp))
-    Text(
-        "Inspect runtime health on-device without exposing chat messages, contacts, phone numbers, UIDs, or API keys.",
-        color = colors.textSecondary,
-        fontSize = 12.sp
-    )
-    Spacer(modifier = Modifier.height(8.dp))
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("safe_diagnostics_card"),
-        shape = RoundedCornerShape(12.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outline)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    "System Health Snapshot",
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp
-                )
-                IconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("refresh_safe_diagnostics_btn")
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh Diagnostics", tint = colors.primary, modifier = Modifier.size(18.dp))
-                }
-            }
-
-            HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 6.dp))
-
-            if (diagnostics.checks.isNotEmpty()) {
-                Text("8-Check Readiness Matrix", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(6.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    diagnostics.checks.forEach { check ->
-                        val badgeColor = when (check.status) {
-                            com.example.util.DiagnosticCheckStatus.HEALTHY -> YuzinSuccess
-                            com.example.util.DiagnosticCheckStatus.WARNING -> YuzinWarning
-                            com.example.util.DiagnosticCheckStatus.ACTION_REQUIRED -> StateError
-                            com.example.util.DiagnosticCheckStatus.INFO -> colors.primary
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = colors.surfaceVariant,
-                            border = BorderStroke(0.5.dp, badgeColor.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("diagnostic_check_${check.id}")
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = check.title,
-                                        color = colors.textPrimary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = check.status.name.replace('_', ' '),
-                                        color = badgeColor,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Text(text = check.summary, color = colors.textSecondary, fontSize = 11.sp)
-                                if (check.guidance.isNotBlank()) {
-                                    Text(text = check.guidance, color = colors.textMuted, fontSize = 10.sp, lineHeight = 14.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-                HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 8.dp))
-            }
-
-            // Interactive Live Gemini & Voice Probes
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onTestLiveGemini,
-                    enabled = liveProbeStatus.phase != com.example.ui.viewmodel.TestButtonPhase.REQUESTING,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("diagnostics_test_gemini_btn"),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = if (liveProbeStatus.phase == com.example.ui.viewmodel.TestButtonPhase.REQUESTING) {
-                            "Probing…"
-                        } else {
-                            "Test Live Gemini"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onTestVoice,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("diagnostics_test_voice_btn"),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Test Voice", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            if (liveProbeStatus.message.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Live Probe: ${liveProbeStatus.message}",
-                    color = if (liveProbeStatus.phase == com.example.ui.viewmodel.TestButtonPhase.ERROR) StateError else colors.primary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.testTag("diagnostics_live_probe_result")
-                )
-            }
-            if (voiceProbeStatus != null && voiceProbeStatus.message.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Voice Test: ${voiceProbeStatus.message}",
-                    color = if (voiceProbeStatus.phase == com.example.ui.viewmodel.TestButtonPhase.ERROR) StateError else colors.textSecondary,
-                    fontSize = 11.sp
-                )
-            }
-
-            HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 8.dp))
-
-            DiagnosticStatusLine(
-                label = "App & OS",
-                value = "v${diagnostics.appVersionName} (${diagnostics.appVersionCode}, ${diagnostics.buildType}) • Android ${diagnostics.androidRelease} (API ${diagnostics.androidSdkInt})"
-            )
-            DiagnosticStatusLine(
-                label = "Permissions",
-                value = "Mic=${if (diagnostics.recordAudioGranted) "OK" else "No"} • Notify=${if (diagnostics.postNotificationsGranted && diagnostics.osNotificationsEnabled) "OK" else "Blocked"} • Contacts=${if (diagnostics.readContactsGranted) "OK" else "No"} • ExactAlarm=${if (diagnostics.canScheduleExactAlarms) "OK" else "No"}"
-            )
-            DiagnosticStatusLine(
-                label = "Voice & Wake",
-                value = "Speech=${diagnostics.voiceSpeechState} • Wake=${diagnostics.wakeServiceStatus} • TTS=${diagnostics.ttsEngineMode} (${diagnostics.ttsQualityLabel})"
-            )
-            DiagnosticStatusLine(
-                label = "Reminders",
-                value = "Pending=${diagnostics.pendingRemindersCount} • Timers=${diagnostics.activeTimersCount} • Spoken=${if (diagnostics.spokenRemindersEnabled) "On" else "Off"} • Notifications=${if (diagnostics.globalNotificationsPaused) "Paused" else if (diagnostics.reminderNotificationsEnabled) "Active" else "Off"}"
-            )
-            DiagnosticStatusLine(
-                label = "Firebase & App Check",
-                value = "Init=${if (diagnostics.firebaseInitialized) "Ready" else "Deferred"} • Provider=${diagnostics.appCheckProvider} (${diagnostics.appCheckTokenSource}) • Auth=${diagnostics.authMode}"
-            )
-            DiagnosticStatusLine(
-                label = "AI Engine",
-                value = "${diagnostics.aiConnectionStatus} • Online=${diagnostics.isNetworkOnline} • Model=${diagnostics.aiLastModelUsed} (${diagnostics.aiLastTaskCategory})"
-            )
-            DiagnosticStatusLine(
-                label = "AI Budget & Tokens",
-                value = "${diagnostics.aiBudgetMode} • Today=${diagnostics.aiTodayTokens} • Month=${diagnostics.aiMonthlyTokens} • CacheHits=${diagnostics.aiCacheHitsToday}"
-            )
-            DiagnosticStatusLine(
-                label = "Research Grounding",
-                value = "Calls=${diagnostics.aiResearchCallsToday} • Verified=${diagnostics.aiGroundedTurnsToday} • Fallbacks=${diagnostics.aiSearchFallbacksToday}"
-            )
-            DiagnosticStatusLine(
-                label = "Cloud Sync Queue",
-                value = "${diagnostics.syncState} • Pending=${diagnostics.pendingSyncChangesCount} • Conflicts=${diagnostics.syncConflictCount}"
-            )
-            DiagnosticStatusLine(
-                label = "Last Error",
-                value = "${diagnostics.lastErrorCategory} ($errorTimeFormatted)"
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            OutlinedButton(
-                onClick = onCopyReport,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("copy_safe_diagnostics_btn"),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary),
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f))
-            ) {
-                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Copy Privacy-Safe Diagnostics Report", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
         }
     }
 }
@@ -740,14 +666,5 @@ private fun AiBudgetAndTelemetrySection(
                 Text("Reset Token Counters", fontSize = 12.sp, color = colors.primary)
             }
         }
-    }
-}
-
-@Composable
-private fun DiagnosticStatusLine(label: String, value: String) {
-    val colors = LocalYuzinColors.current
-    Column(modifier = Modifier.padding(vertical = 3.dp)) {
-        Text(text = label, color = colors.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Text(text = value, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
     }
 }

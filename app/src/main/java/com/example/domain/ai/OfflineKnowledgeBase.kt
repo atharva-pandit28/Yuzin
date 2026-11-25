@@ -212,6 +212,8 @@ object OfflineKnowledgeBase {
         )
     )
 
+    internal fun getCuratedTopics(): Map<String, TopicAnswer> = CuratedKnowledge
+
     /**
      * Attempts to evaluate real-time mathematical arithmetic or scientific calculations.
      */
@@ -291,7 +293,8 @@ object OfflineKnowledgeBase {
             if (a != null && a != 0.0 && bVal != null && cVal != null) {
                 val signedB = if (op == "-") -bVal else bVal
                 val x = (cVal - signedB) / a
-                return "Solving ${match.value.trim()}: x equals ${formatNumber(x)}."
+                val check = a * x + signedB
+                return "Solving ${match.value.trim()}: x equals ${formatNumber(x)} [Verified: ${formatNumber(a)}(${formatNumber(x)}) + ${formatNumber(signedB)} = ${formatNumber(check)}]."
             }
         }
 
@@ -481,72 +484,20 @@ object OfflineKnowledgeBase {
     }
 
     /**
-     * Resolves an intelligent response for a given topic or query from the curated library.
+     * Resolves an intelligent response for a given topic or query through the unified semantic retriever.
      */
     fun findAnswer(userMessage: String, languageCode: String): String? {
-        val worldAnswer = com.example.domain.knowledge.WorldKnowledgeEngine.findKnowledge(userMessage, languageCode)
-        if (worldAnswer != null) {
-            return worldAnswer
-        }
-        return findCuratedAnswer(userMessage, languageCode)
+        return com.example.domain.knowledge.SemanticKnowledgeRetriever.findBestMatch(
+            query = userMessage,
+            languageCode = languageCode
+        )
     }
 
     fun findCuratedAnswer(userMessage: String, languageCode: String): String? {
-        val lower = userMessage.lowercase(Locale.ROOT).trim()
-        val isHinglish = languageCode.equals("hinglish", ignoreCase = true)
-        val isHindi = languageCode.equals("hindi", ignoreCase = true) || userMessage.any { it in '\u0900'..'\u097F' }
-
-        val topicKey = when {
-            lower.contains("jarvis") || lower.contains("iron man") || lower.contains("tony stark") || lower.contains("stark") || lower.contains("avengers") || lower.contains("जार्विस") -> "jarvis_lore"
-            lower.contains("arc reactor") || lower.contains("आर्क रिएक्टर") -> "arc_reactor"
-            lower.contains("speed of light") || lower.contains("प्रकाश की गति") || lower.contains("light speed") -> "speed_of_light"
-            lower.contains("quantum") || lower.contains("qubit") || lower.contains("क्वांटम") -> "quantum_computing"
-            lower.contains("mrna") || lower.contains("vaccine") || lower.contains("वैक्सीन") || lower.contains("टीका") -> "mrna_vaccine"
-            lower.contains("photosynthesis") || lower.contains("प्रकाश संश्लेषण") -> "photosynthesis"
-            lower.contains("black hole") || lower.contains("ब्लैक होल") -> "black_holes"
-            lower.contains("artificial intelligence") || lower.contains("machine learning") || lower.contains("deep learning") || lower.contains("neural network") || lower == "ai" || lower.startsWith("ai ") || lower.contains("what is ai") -> "artificial_intelligence"
-            lower.contains("binary search") || lower.contains("बाइनरी सर्च") -> "binary_search"
-            lower.contains("dependency injection") || lower.contains("डिपेंडेंसी") -> "dependency_injection"
-            lower.contains("relativity") || lower.contains("einstein") || lower.contains("सापेक्षता") -> "relativity"
-            lower.contains("crispr") || lower.contains("gene editing") || lower.contains("cas9") -> "crispr_technology"
-            lower.contains("thermodynamics") || lower.contains("entropy") || lower.contains("ऊष्मागतिकी") -> "thermodynamics"
-            lower.contains("nuclear fusion") || lower.contains("tokamak") || lower.contains("परमाणु संलयन") -> "nuclear_fusion"
-            lower.contains("rest api") || lower.contains("api") || lower.contains("http method") -> "rest_api"
-            lower.contains("android architecture") || lower.contains("how android works") || lower.contains("operating system") -> "android_architecture"
-            lower.contains("blockchain") || lower.contains("bitcoin") || lower.contains("cryptography") -> "blockchain"
-            lower.contains("human brain") || lower.contains("neuron") || lower.contains("neuroscience") || lower.contains("dopamine") -> "human_brain"
-            lower.contains("stoicism") || lower.contains("marcus aurelius") || lower.contains("stoic") -> "stoicism"
-            lower.contains("stress") || lower.contains("burnout") || lower.contains("तनाव") || lower.contains("anxiety") -> "stress_management"
-            lower.contains("world war 3") || lower.contains("world war iii") || lower.contains("ww3") || lower.contains("wwiii") || lower.contains("तीसरा विश्व युद्ध") -> "world_war_3"
-            lower.contains("world war 2") || lower.contains("world war ii") || lower.contains("ww2") || lower.contains("wwii") || lower.contains("दूसरा विश्व युद्ध") -> "world_war_2"
-            lower.contains("world war 1") || lower.contains("world war i") || lower.contains("ww1") || lower.contains("wwi") || lower.contains("पहला विश्व युद्ध") -> "world_war_1"
-            lower.contains("gravity") || lower.contains("गुरुत्वाकर्षण") -> "gravity_mechanics"
-            lower.contains("climate change") || lower.contains("global warming") || lower.contains("जलवायु परिवर्तन") -> "climate_change"
-            (lower.contains("sky") && (lower.contains("blue") || lower.contains("color") || lower.contains("colour") || lower.contains("appear"))) ||
-            ((lower.contains("aasman") || lower.contains("aasmaan") || lower.contains("aakash")) && (lower.contains("neela") || lower.contains("blue") || lower.contains("rang"))) ||
-            lower.contains("rayleigh") || lower.contains("scattering of light") ||
-            lower.contains("आसमान नीला") || lower.contains("आकाश नीला") -> "sky_blue_rayleigh_scattering"
-            ((lower.contains("sunset") || lower.contains("sunrise")) && (lower.contains("red") || lower.contains("orange") || lower.contains("color") || lower.contains("colour"))) ||
-            lower.contains("sunsets look red") || lower.contains("sunsets appear red") || lower.contains("sunset red") ||
-            lower.contains("सूर्यास्त लाल") -> "sunset_mechanics"
-            (lower.contains("ram") && (lower.contains("storage") || lower.contains("rom") || lower.contains("memory") || lower.contains("ssd") || lower.contains("hard drive") || lower.contains("hdd"))) ||
-            lower.contains("ram vs storage") || lower.contains("difference between ram and storage") ||
-            (lower.contains("रैम") && lower.contains("स्टोरेज")) -> "ram_vs_storage"
-            else -> null
-        }
-
-        if (topicKey != null) {
-            val answer = CuratedKnowledge[topicKey]
-            if (answer != null) {
-                return when {
-                    isHindi -> answer.hindi
-                    isHinglish -> answer.hinglish
-                    else -> answer.english
-                }
-            }
-        }
-
-        return null
+        return com.example.domain.knowledge.SemanticKnowledgeRetriever.findBestMatch(
+            query = userMessage,
+            languageCode = languageCode
+        )
     }
 
     /**

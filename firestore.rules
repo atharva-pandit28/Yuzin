@@ -237,6 +237,98 @@ service cloud.firestore {
              data.lastSeenAt is int && data.lastSeenAt >= 0;
     }
 
+    function isValidTrainingDataset(data, userId) {
+      return data.userId == userId &&
+             data.datasetId is string && data.datasetId.size() >= 1 && data.datasetId.size() <= 128 &&
+             data.name is string && data.name.size() >= 3 && data.name.size() <= 120 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
+             data.subject is string && data.subject.size() <= 120 &&
+             data.domain is string && data.domain.size() <= 120 &&
+             data.datasetType in ['CURATED_KNOWLEDGE', 'INSTRUCTION_SFT', 'CONVERSATION_OPTIN', 'REASONING_TRACE', 'EVALUATION_BENCHMARK', 'RAG_CORPUS'] &&
+             data.language is string && data.language.size() <= 40 &&
+             data.source is string && data.source.size() >= 1 && data.source.size() <= 200 &&
+             data.provenance is string && data.provenance.size() <= 200 &&
+             data.license is string && data.license.size() >= 1 && data.license.size() <= 80 &&
+             data.fileFormat in ['PDF', 'DOCX', 'TXT', 'CSV', 'JSON', 'JSONL', 'MARKDOWN'] &&
+             data.storageReference is string && data.storageReference.size() <= 500 &&
+             data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 52428800 &&
+             data.recordCount is int && data.recordCount >= 0 &&
+             data.version is string && data.version.size() >= 1 && data.version.size() <= 40 &&
+             data.checksumSha256 is string && data.checksumSha256.size() <= 64 &&
+             data.privacyClassification in ['PUBLIC_OPEN', 'INTERNAL_NON_PII', 'PRIVATE_OPT_IN_CONVERSATION'] &&
+             data.validationStatus is string && data.validationStatus.size() <= 60 &&
+             data.lifecycleStatus in ['IMPORTED', 'VALIDATING', 'VALIDATED', 'REJECTED', 'APPROVED', 'ARCHIVED'] &&
+             data.privateConversationOptInConfirmed is bool &&
+             (data.privacyClassification != 'PRIVATE_OPT_IN_CONVERSATION' || data.privateConversationOptInConfirmed == true) &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0;
+    }
+
+    function isValidTrainingModel(data, userId) {
+      return data.userId == userId &&
+             data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 120 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.provider is string && data.provider.size() <= 80 &&
+             data.architecture is string && data.architecture.size() <= 80 &&
+             data.parameterCount is string && data.parameterCount.size() <= 40 &&
+             data.modelFormat in ['SAFETENSORS', 'GGUF', 'ONNX', 'PYTORCH_BIN', 'API_MANAGED'] &&
+             data.quantization is string && data.quantization.size() <= 40 &&
+             data.contextWindow is int && data.contextWindow >= 512 && data.contextWindow <= 2000000 &&
+             data.license is string && data.license.size() >= 1 && data.license.size() <= 80 &&
+             data.sourceRepository is string && data.sourceRepository.size() <= 240 &&
+             data.version is string && data.version.size() >= 1 && data.version.size() <= 40 &&
+             data.fineTuningMethod in ['NONE_BASE', 'SFT', 'LORA', 'QLORA', 'CONTINUED_PRETRAINING', 'EVALUATION_ONLY'] &&
+             data.deploymentEndpointRef is string && data.deploymentEndpointRef.size() <= 240 &&
+             data.lifecycleStatus in ['REGISTERED', 'VALIDATING', 'READY', 'TRAINING', 'EVALUATING', 'DEPLOYED', 'ARCHIVED', 'FAILED'] &&
+             (!('parentModelId' in data) || (data.parentModelId is string && data.parentModelId.size() <= 120)) &&
+             (!('parentModelVersion' in data) || (data.parentModelVersion is string && data.parentModelVersion.size() <= 40)) &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0;
+    }
+
+    function isValidTrainingJob(data, userId) {
+      return data.userId == userId &&
+             data.jobId is string && data.jobId.size() >= 1 && data.jobId.size() <= 128 &&
+             data.jobName is string && data.jobName.size() >= 1 && data.jobName.size() <= 120 &&
+             data.baseModelId is string && data.baseModelId.size() >= 1 && data.baseModelId.size() <= 120 &&
+             data.baseModelVersion is string && data.baseModelVersion.size() >= 1 && data.baseModelVersion.size() <= 40 &&
+             data.trainingMethod in ['NONE_BASE', 'SFT', 'LORA', 'QLORA', 'CONTINUED_PRETRAINING', 'EVALUATION_ONLY'] &&
+             data.hardwareProfile in ['CPU_EVAL_ONLY', 'T4_16GB', 'L4_24GB', 'A10G_24GB', 'A100_40GB', 'H100_80GB'] &&
+             data.estimatedDurationMinutes is int && data.estimatedDurationMinutes >= 1 && data.estimatedDurationMinutes <= 1440 &&
+             (data.estimatedCostUsd is int || data.estimatedCostUsd is float) && data.estimatedCostUsd >= 0 && data.estimatedCostUsd <= 10000 &&
+             data.actualBillingSource is string && data.actualBillingSource.size() <= 40 &&
+             data.status in ['DRAFT', 'AWAITING_CONFIRMATION', 'QUEUED', 'WORKER_NOT_CONFIGURED', 'PROVISIONING_GPU', 'RUNNING', 'EVALUATING', 'COMPLETED', 'CANCELLED', 'FAILED'] &&
+             data.statusReason is string && data.statusReason.size() <= 300 &&
+             data.workerEndpointConfigured is bool &&
+             data.outputModelVersion is string && data.outputModelVersion.size() <= 40 &&
+             data.userConfirmedBillableAction is bool &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0;
+    }
+
+    function isValidTrainingPolicy(data, userId) {
+      return data.userId == userId &&
+             data.trainingExecutionEnabled is bool &&
+             (data.monthlyBudgetUsd is int || data.monthlyBudgetUsd is float) && data.monthlyBudgetUsd >= 0 && data.monthlyBudgetUsd <= 10000 &&
+             (data.monthlySpentUsd is int || data.monthlySpentUsd is float) && data.monthlySpentUsd >= 0 && data.monthlySpentUsd <= 10000 &&
+             (data.perJobSpendLimitUsd is int || data.perJobSpendLimitUsd is float) && data.perJobSpendLimitUsd >= 0 && data.perJobSpendLimitUsd <= 10000 &&
+             data.maxGpuDurationMinutes is int && data.maxGpuDurationMinutes >= 5 && data.maxGpuDurationMinutes <= 1440 &&
+             data.maxConcurrentJobs is int && data.maxConcurrentJobs >= 1 && data.maxConcurrentJobs <= 5 &&
+             data.jobTimeoutMinutes is int && data.jobTimeoutMinutes >= 10 && data.jobTimeoutMinutes <= 2880 &&
+             data.requireExplicitBillableConfirmation is bool &&
+             data.allowPrivateConversationTrainingOptIn is bool &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0;
+    }
+
+    function isValidTrainingAuditLog(data, userId) {
+      return data.userId == userId &&
+             data.eventId is string && data.eventId.size() >= 1 && data.eventId.size() <= 128 &&
+             data.actorRole in ['GUEST_READ_ONLY', 'USER_OWNER', 'LAB_ADMIN'] &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+             data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 60 &&
+             data.targetId is string && data.targetId.size() <= 128 &&
+             data.outcome in ['ALLOWED', 'DENIED', 'FAILED'] &&
+             data.reason is string && data.reason.size() <= 300 &&
+             data.timestampMillis is int && data.timestampMillis >= 0;
+    }
+
     match /users/{userId} {
       // PII protection: strictly owner get/delete; no blanket list on /users
       allow get, delete: if isOwner(userId) && isValidId(userId);
@@ -470,6 +562,164 @@ service cloud.firestore {
                          isValidServerUpdateTimestamps(incoming()) &&
                          isValidDevice(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'platform', 'appVersion', 'notificationsActive', 'lastSeenAt', 'updatedAt']);
+      }
+
+      match /training_datasets/{datasetDocId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(datasetDocId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(datasetDocId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'datasetId', 'name', 'description', 'subject', 'domain', 'datasetType',
+                           'language', 'source', 'provenance', 'license', 'fileFormat', 'storageReference',
+                           'fileSizeBytes', 'recordCount', 'version', 'checksumSha256', 'privacyClassification',
+                           'validationStatus', 'lifecycleStatus', 'privateConversationOptInConfirmed',
+                           'clientUpdatedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'datasetId', 'name', 'description', 'subject', 'domain', 'datasetType',
+                           'language', 'source', 'provenance', 'license', 'fileFormat', 'storageReference',
+                           'fileSizeBytes', 'recordCount', 'version', 'checksumSha256', 'privacyClassification',
+                           'validationStatus', 'lifecycleStatus', 'privateConversationOptInConfirmed',
+                           'clientUpdatedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidTrainingDataset(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(datasetDocId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().datasetId == existing().datasetId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidTrainingDataset(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'description', 'subject', 'domain', 'datasetType', 'language', 'source',
+                           'provenance', 'license', 'fileFormat', 'storageReference', 'fileSizeBytes', 'recordCount',
+                           'version', 'checksumSha256', 'privacyClassification', 'validationStatus', 'lifecycleStatus',
+                           'privateConversationOptInConfirmed', 'clientUpdatedAt', 'updatedAt'
+                         ]);
+      }
+
+      match /training_models/{modelDocId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(modelDocId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(modelDocId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'modelId', 'name', 'provider', 'architecture', 'parameterCount',
+                           'modelFormat', 'quantization', 'contextWindow', 'license', 'sourceRepository',
+                           'version', 'fineTuningMethod', 'deploymentEndpointRef', 'lifecycleStatus',
+                           'clientUpdatedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'modelId', 'name', 'provider', 'architecture', 'parameterCount',
+                           'modelFormat', 'quantization', 'contextWindow', 'license', 'sourceRepository',
+                           'version', 'parentModelId', 'parentModelVersion', 'fineTuningMethod',
+                           'deploymentEndpointRef', 'lifecycleStatus', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidTrainingModel(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(modelDocId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().modelId == existing().modelId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidTrainingModel(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'provider', 'architecture', 'parameterCount', 'modelFormat', 'quantization',
+                           'contextWindow', 'license', 'sourceRepository', 'version', 'parentModelId',
+                           'parentModelVersion', 'fineTuningMethod', 'deploymentEndpointRef', 'lifecycleStatus',
+                           'clientUpdatedAt', 'updatedAt'
+                         ]);
+      }
+
+      match /training_jobs/{jobId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(jobId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(jobId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'jobId', 'jobName', 'baseModelId', 'baseModelVersion',
+                           'trainingMethod', 'hardwareProfile', 'estimatedDurationMinutes', 'estimatedCostUsd',
+                           'actualBillingSource', 'status', 'statusReason', 'workerEndpointConfigured',
+                           'outputModelVersion', 'userConfirmedBillableAction', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'jobId', 'jobName', 'baseModelId', 'baseModelVersion',
+                           'trainingMethod', 'hardwareProfile', 'estimatedDurationMinutes', 'estimatedCostUsd',
+                           'actualBillingSource', 'status', 'statusReason', 'workerEndpointConfigured',
+                           'outputModelVersion', 'userConfirmedBillableAction', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidTrainingJob(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(jobId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().jobId == existing().jobId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidTrainingJob(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'statusReason', 'workerEndpointConfigured', 'actualBillingSource',
+                           'outputModelVersion', 'clientUpdatedAt', 'updatedAt'
+                         ]);
+      }
+
+      match /training_policies/{policyId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && policyId == 'default';
+
+        allow create: if isOwner(userId) &&
+                         policyId == 'default' &&
+                         incoming().keys().hasAll([
+                           'userId', 'trainingExecutionEnabled', 'monthlyBudgetUsd', 'monthlySpentUsd',
+                           'perJobSpendLimitUsd', 'maxGpuDurationMinutes', 'maxConcurrentJobs',
+                           'jobTimeoutMinutes', 'requireExplicitBillableConfirmation',
+                           'allowPrivateConversationTrainingOptIn', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'trainingExecutionEnabled', 'monthlyBudgetUsd', 'monthlySpentUsd',
+                           'perJobSpendLimitUsd', 'maxGpuDurationMinutes', 'maxConcurrentJobs',
+                           'jobTimeoutMinutes', 'requireExplicitBillableConfirmation',
+                           'allowPrivateConversationTrainingOptIn', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidTrainingPolicy(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         policyId == 'default' &&
+                         incoming().userId == existing().userId &&
+                         isValidServerUpdateTimestamps(incoming()) &&
+                         isValidTrainingPolicy(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'trainingExecutionEnabled', 'monthlyBudgetUsd', 'monthlySpentUsd',
+                           'perJobSpendLimitUsd', 'maxGpuDurationMinutes', 'maxConcurrentJobs',
+                           'jobTimeoutMinutes', 'requireExplicitBillableConfirmation',
+                           'allowPrivateConversationTrainingOptIn', 'clientUpdatedAt', 'updatedAt'
+                         ]);
+      }
+
+      match /training_audit_logs/{eventId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow update, delete: if false; // Audit logs are append-only and immutable
+
+        allow create: if isOwner(userId) &&
+                         isValidId(eventId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'eventId', 'actorRole', 'action', 'targetType', 'targetId',
+                           'outcome', 'reason', 'timestampMillis', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'eventId', 'actorRole', 'action', 'targetType', 'targetId',
+                           'outcome', 'reason', 'timestampMillis', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidServerCreateTimestamps(incoming()) &&
+                         isValidTrainingAuditLog(incoming(), userId);
       }
     }
   }

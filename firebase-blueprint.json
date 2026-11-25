@@ -270,6 +270,132 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "deviceName", "platform", "appVersion", "notificationsActive", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "TrainingDataset": {
+      "title": "TrainingDataset",
+      "description": "Versioned dataset registration metadata for Yuzin AI Training Lab (no raw PII or binary payloads).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "datasetId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "subject": { "type": "string" },
+        "domain": { "type": "string" },
+        "datasetType": { "type": "string" },
+        "language": { "type": "string" },
+        "source": { "type": "string" },
+        "provenance": { "type": "string" },
+        "license": { "type": "string" },
+        "fileFormat": { "type": "string" },
+        "storageReference": { "type": "string" },
+        "fileSizeBytes": { "type": "integer" },
+        "recordCount": { "type": "integer" },
+        "version": { "type": "string" },
+        "checksumSha256": { "type": "string" },
+        "privacyClassification": { "type": "string" },
+        "validationStatus": { "type": "string" },
+        "lifecycleStatus": { "type": "string" },
+        "privateConversationOptInConfirmed": { "type": "boolean" },
+        "clientUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "datasetId", "name", "description", "datasetType", "source", "license", "fileFormat", "fileSizeBytes", "recordCount", "version", "privacyClassification", "lifecycleStatus", "privateConversationOptInConfirmed", "clientUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "TrainingModel": {
+      "title": "TrainingModel",
+      "description": "Versioned open-weight model registry metadata and lineage references.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "modelId": { "type": "string" },
+        "name": { "type": "string" },
+        "provider": { "type": "string" },
+        "architecture": { "type": "string" },
+        "parameterCount": { "type": "string" },
+        "modelFormat": { "type": "string" },
+        "quantization": { "type": "string" },
+        "contextWindow": { "type": "integer" },
+        "license": { "type": "string" },
+        "sourceRepository": { "type": "string" },
+        "version": { "type": "string" },
+        "parentModelId": { "type": "string" },
+        "parentModelVersion": { "type": "string" },
+        "fineTuningMethod": { "type": "string" },
+        "deploymentEndpointRef": { "type": "string" },
+        "lifecycleStatus": { "type": "string" },
+        "clientUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "modelId", "name", "modelFormat", "contextWindow", "license", "version", "fineTuningMethod", "lifecycleStatus", "clientUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "TrainingJob": {
+      "title": "TrainingJob",
+      "description": "Cloud training/evaluation job specification and honest worker dispatch status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "jobId": { "type": "string" },
+        "jobName": { "type": "string" },
+        "baseModelId": { "type": "string" },
+        "baseModelVersion": { "type": "string" },
+        "trainingMethod": { "type": "string" },
+        "hardwareProfile": { "type": "string" },
+        "estimatedDurationMinutes": { "type": "integer" },
+        "estimatedCostUsd": { "type": "number" },
+        "actualBillingSource": { "type": "string" },
+        "status": { "type": "string" },
+        "statusReason": { "type": "string" },
+        "workerEndpointConfigured": { "type": "boolean" },
+        "outputModelVersion": { "type": "string" },
+        "userConfirmedBillableAction": { "type": "boolean" },
+        "clientUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "jobId", "jobName", "baseModelId", "baseModelVersion", "trainingMethod", "hardwareProfile", "estimatedDurationMinutes", "estimatedCostUsd", "status", "workerEndpointConfigured", "userConfirmedBillableAction", "clientUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "TrainingBudgetPolicy": {
+      "title": "TrainingBudgetPolicy",
+      "description": "Cost governance and opt-in safety limits for Training Lab.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "trainingExecutionEnabled": { "type": "boolean" },
+        "monthlyBudgetUsd": { "type": "number" },
+        "monthlySpentUsd": { "type": "number" },
+        "perJobSpendLimitUsd": { "type": "number" },
+        "maxGpuDurationMinutes": { "type": "integer" },
+        "maxConcurrentJobs": { "type": "integer" },
+        "jobTimeoutMinutes": { "type": "integer" },
+        "requireExplicitBillableConfirmation": { "type": "boolean" },
+        "allowPrivateConversationTrainingOptIn": { "type": "boolean" },
+        "clientUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "trainingExecutionEnabled", "monthlyBudgetUsd", "perJobSpendLimitUsd", "maxGpuDurationMinutes", "maxConcurrentJobs", "jobTimeoutMinutes", "requireExplicitBillableConfirmation", "allowPrivateConversationTrainingOptIn", "clientUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "TrainingAuditLog": {
+      "title": "TrainingAuditLog",
+      "description": "Immutable redacted audit event for Training Lab operations.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "eventId": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "outcome": { "type": "string" },
+        "reason": { "type": "string" },
+        "timestampMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "eventId", "actorRole", "action", "targetType", "outcome", "reason", "timestampMillis", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -312,6 +438,26 @@
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/UserDevice" },
       "description": "Devices connected to the user's account."
+    },
+    "/users/{userId}/training_datasets/{datasetDocId}": {
+      "schema": { "$ref": "#/entities/TrainingDataset" },
+      "description": "Owner-isolated versioned Training Lab dataset metadata."
+    },
+    "/users/{userId}/training_models/{modelDocId}": {
+      "schema": { "$ref": "#/entities/TrainingModel" },
+      "description": "Owner-isolated open-weight model registry metadata and lineage."
+    },
+    "/users/{userId}/training_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/TrainingJob" },
+      "description": "Owner-isolated cloud training job specs and dispatch status."
+    },
+    "/users/{userId}/training_policies/{policyId}": {
+      "schema": { "$ref": "#/entities/TrainingBudgetPolicy" },
+      "description": "Owner-isolated cost governance and training safety policy."
+    },
+    "/users/{userId}/training_audit_logs/{eventId}": {
+      "schema": { "$ref": "#/entities/TrainingAuditLog" },
+      "description": "Append-only redacted Training Lab audit events."
     }
   }
 }

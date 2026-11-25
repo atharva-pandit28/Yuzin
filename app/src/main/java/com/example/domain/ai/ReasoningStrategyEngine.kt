@@ -22,16 +22,20 @@ object ReasoningStrategyEngine {
         researchPlan: ResearchPlan? = null,
         priorResearchSources: List<ResearchSource> = emptyList(),
         knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
-        dialogueContext: DialogueContext? = null
+        dialogueContext: DialogueContext? = null,
+        reasoningAssessment: ReasoningAssessment? = null,
+        libraryMatches: List<com.example.domain.knowledge.SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
+        knowledgeReasoningReport: com.example.domain.knowledge.rag.KnowledgeReasoningReport? = null
     ): String {
         val lower = userMessage.lowercase(Locale.ROOT)
         val sections = mutableListOf<String>()
 
         val dialogueDirective = dialogueContext?.buildPromptDirective().orEmpty()
 
-        // Compact zero-bloat exit for casual banter unless ambiguous, emotionally nuanced, context-linked, or continuing research
+        // Compact zero-bloat exit for casual banter unless ambiguous, library-grounded, or continuing research
         if (classification.category == AiTaskCategory.CASUAL_CHAT &&
-            researchPlan?.isFollowUpOnPriorResearch != true
+            researchPlan?.isFollowUpOnPriorResearch != true &&
+            libraryMatches.isEmpty()
         ) {
             if (dialogueDirective.isNotBlank()) sections.add(dialogueDirective)
             if (classification.isAmbiguous && !classification.clarificationHint.isNullOrBlank()) {
@@ -68,6 +72,11 @@ REASONING & ACCURACY STANDARDS:
 - Honest Uncertainty: If a date, statistic, statute, or recent fact cannot be verified, explicitly state what is uncertain rather than guessing or inventing citations, URLs, quotes, or publication dates.
             """.trimIndent()
         )
+
+        val assessmentDirective = reasoningAssessment?.buildPromptDirective()
+        if (!assessmentDirective.isNullOrBlank()) {
+            sections.add(assessmentDirective)
+        }
 
         // 2. False premise correction and adaptive follow-up directive (high priority across all non-casual categories)
         if (resolvedKnowledge != null && classification.category != AiTaskCategory.GENERAL_KNOWLEDGE) {
@@ -199,7 +208,40 @@ $formattedSources
             )
         }
 
+        // 7. Approved Phase 25/26 Knowledge Library Context (hybrid RAG chunks with parent context & conflict calibration)
+        val libraryDirective = formatLibraryContextDirective(libraryMatches, knowledgeReasoningReport)
+        if (libraryDirective.isNotBlank()) {
+            sections.add(libraryDirective)
+        }
+
         return sections.joinToString("\n\n").trim()
+    }
+
+    fun formatLibraryContextDirective(
+        libraryMatches: List<com.example.domain.knowledge.SemanticKnowledgeRetriever.LibraryRetrievalMatch>,
+        knowledgeReasoningReport: com.example.domain.knowledge.rag.KnowledgeReasoningReport? = null
+    ): String {
+        if (libraryMatches.isEmpty()) return ""
+        val formatted = libraryMatches.take(5).mapIndexed { idx, match ->
+            val chunk = match.chunk
+            val authorMeta = chunk.authorOrPublisher?.let { " | Author/Publisher: $it" }.orEmpty()
+            val dateMeta = chunk.publicationDate?.let { " | Date: $it" }.orEmpty()
+            val parentLine = match.parentContext?.buildCompactSnippet()?.takeIf { it.isNotBlank() }
+                ?.let { "\n   Context: $it" }.orEmpty()
+            """
+            ${idx + 1}. [${chunk.domainTitle}] ${chunk.documentTitle} > ${chunk.sectionTitle}
+               Source: ${chunk.sourceLabel}$authorMeta$dateMeta | Lang: ${chunk.language} | Reliability: ${(chunk.reliabilityScore * 100).toInt()}%
+               Excerpt: ${chunk.content.take(520)}$parentLine
+            """.trimIndent()
+        }.joinToString("\n")
+        val reasoningDirective = knowledgeReasoningReport?.buildCompactDirective()?.let { "\n$it" }.orEmpty()
+        return """
+APPROVED KNOWLEDGE LIBRARY CONTEXT (RETRIEVED LOCAL CORPUS):
+$formatted$reasoningDirective
+- Attribute retrieved facts clearly to their exact Source label above using [Source: <Source label>].
+- Clearly separate retrieved library facts, source disagreements/caveats, and any additional general synthesis.
+- Never invent missing author names, publisher names, URLs, or publication dates that are not shown above.
+        """.trimIndent()
     }
 
     private fun buildResearchProtocol(plan: ResearchPlan?): String {

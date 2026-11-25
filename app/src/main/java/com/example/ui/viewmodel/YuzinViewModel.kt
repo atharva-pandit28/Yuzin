@@ -106,6 +106,34 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val _safeDiagnostics = MutableStateFlow(com.example.util.SafeDiagnosticsSnapshot())
     val safeDiagnostics: StateFlow<com.example.util.SafeDiagnosticsSnapshot> = _safeDiagnostics.asStateFlow()
 
+    internal val trainingLabManager = com.example.domain.training.TrainingLabManager(
+        context = application,
+        dao = database.trainingLabDao(),
+        authStateFlow = authManager.authState,
+        isOnlineFlow = cloudSyncEngine.isOnline,
+        firebaseInitProvider = {
+            try {
+                com.google.firebase.FirebaseApp.getApps(application).isNotEmpty()
+            } catch (_: Exception) {
+                false
+            }
+        },
+        cloudTransport = com.example.domain.training.FirestoreTrainingLabTransport(application),
+        parentScope = viewModelScope
+    )
+    val trainingLabState: StateFlow<com.example.domain.training.TrainingLabUiState> = trainingLabManager.uiState
+
+    internal val knowledgeStudioManager = com.example.domain.knowledge.studio.KnowledgeStudioManager(
+        context = application,
+        knowledgeDao = database.knowledgeStudioDao(),
+        trainingDao = database.trainingLabDao(),
+        authStateFlow = authManager.authState,
+        isOnlineFlow = cloudSyncEngine.isOnline,
+        parentScope = viewModelScope
+    )
+    val knowledgeStudioState: StateFlow<com.example.domain.knowledge.studio.KnowledgeStudioUiState> =
+        knowledgeStudioManager.uiState
+
     private val _speechService = MutableStateFlow(SpeechRecognitionService(application))
     var speechService: SpeechRecognitionService
         get() = _speechService.value
@@ -134,6 +162,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     internal fun cancelForTest() {
         activeAiChatJob?.cancel()
+        knowledgeStudioManager.shutdown()
+        trainingLabManager.shutdown()
         viewModelScope.coroutineContext[Job]?.cancel()
     }
 
@@ -354,6 +384,10 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, OrbState.IDLE)
 
     init {
+        conversationEngine.onKnowledgeIntelligenceTurn = { diag, reasoning, gap ->
+            knowledgeStudioManager.recordTurnIntelligence(repository.activeOwnerId, diag, reasoning, gap)
+        }
+
         cloudSyncEngine.onRemindersConverged = {
             viewModelScope.launch {
                 try {
@@ -3693,7 +3727,10 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             latestAiDiagnostic = _latestDiagnostic.value,
             aiUsageSnapshot = latestUsage,
             ttsQualityLabel = ttsService.activeVoiceQualityLabel.value,
+            trainingLabChecks = trainingLabState.value.infraMonitor.checks,
             nowMillis = clockMillisProvider()
+        ).copy(
+            ragKnowledgeGapsCount = knowledgeStudioState.value.intelligence.detectedKnowledgeGaps.size
         )
         _safeDiagnostics.value = snapshot
         viewModelScope.launch {
@@ -3755,8 +3792,335 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         refreshSafeDiagnostics()
     }
 
+    // Phase 24: AI Training Lab actions
+    fun refreshTrainingLabDiagnostics() {
+        viewModelScope.launch {
+            trainingLabManager.refreshDiagnostics()
+            refreshSafeDiagnostics()
+        }
+    }
+
+    suspend fun buildTrainingLabDiagnosticsReport(): String =
+        trainingLabManager.formatRedactedDiagnosticsReport()
+
+    fun clearTrainingLabBanner() {
+        trainingLabManager.clearBanner()
+    }
+
+    fun registerTrainingDataset(
+        name: String,
+        description: String,
+        subject: String,
+        domain: String,
+        datasetType: com.example.domain.training.DatasetType,
+        language: String,
+        source: String,
+        provenance: String,
+        license: String,
+        fileNameOrPath: String,
+        fileFormat: com.example.domain.training.DatasetFormat,
+        fileSizeBytes: Long,
+        recordCount: Int,
+        version: String,
+        privacyClassification: com.example.domain.training.PrivacyClassification,
+        privateConversationOptInConfirmed: Boolean,
+        sampleContentForScan: String
+    ) {
+        viewModelScope.launch {
+            trainingLabManager.registerDataset(
+                name = name,
+                description = description,
+                subject = subject,
+                domain = domain,
+                datasetType = datasetType,
+                language = language,
+                source = source,
+                provenance = provenance,
+                license = license,
+                fileNameOrPath = fileNameOrPath,
+                fileFormat = fileFormat,
+                fileSizeBytes = fileSizeBytes,
+                recordCount = recordCount,
+                version = version,
+                privacyClassification = privacyClassification,
+                privateConversationOptInConfirmed = privateConversationOptInConfirmed,
+                sampleContentForScan = sampleContentForScan
+            )
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun transitionTrainingDatasetLifecycle(
+        datasetId: String,
+        targetStatus: com.example.domain.training.DatasetLifecycleStatus
+    ) {
+        viewModelScope.launch {
+            trainingLabManager.transitionDatasetLifecycle(datasetId, targetStatus)
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun registerTrainingModel(
+        modelId: String,
+        name: String,
+        provider: String,
+        architecture: String,
+        parameterCount: String,
+        modelFormat: com.example.domain.training.ModelFormat,
+        quantization: String,
+        contextWindow: Int,
+        license: String,
+        sourceRepository: String,
+        version: String,
+        parentModelId: String?,
+        parentModelVersion: String?,
+        fineTuningMethod: com.example.domain.training.FineTuningMethod
+    ) {
+        viewModelScope.launch {
+            trainingLabManager.registerModel(
+                modelId = modelId,
+                name = name,
+                provider = provider,
+                architecture = architecture,
+                parameterCount = parameterCount,
+                modelFormat = modelFormat,
+                quantization = quantization,
+                contextWindow = contextWindow,
+                supportedLanguages = listOf("English", "Hindi"),
+                license = license,
+                sourceRepository = sourceRepository,
+                version = version,
+                parentModelId = parentModelId,
+                parentModelVersion = parentModelVersion,
+                fineTuningMethod = fineTuningMethod
+            )
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun loadStarterTrainingModelCatalog() {
+        viewModelScope.launch {
+            trainingLabManager.loadStarterOpenWeightCatalog()
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun transitionTrainingModelLifecycle(
+        modelId: String,
+        version: String,
+        targetStatus: com.example.domain.training.ModelLifecycleStatus
+    ) {
+        viewModelScope.launch {
+            trainingLabManager.transitionModelLifecycle(modelId, version, targetStatus)
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun rollbackTrainingModelVersion(modelId: String, targetVersion: String) {
+        viewModelScope.launch {
+            trainingLabManager.rollbackToModelVersion(modelId, targetVersion)
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun submitTrainingJob(
+        jobName: String,
+        baseModelId: String,
+        baseModelVersion: String,
+        datasetRefs: List<com.example.domain.training.DatasetVersionRef>,
+        method: com.example.domain.training.FineTuningMethod,
+        hardwareProfile: com.example.domain.training.GpuHardwareProfile,
+        hyperparameters: com.example.domain.training.TrainingHyperparameters,
+        userConfirmedBillableAction: Boolean
+    ) {
+        viewModelScope.launch {
+            trainingLabManager.submitTrainingJob(
+                jobName = jobName,
+                baseModelId = baseModelId,
+                baseModelVersion = baseModelVersion,
+                datasetRefs = datasetRefs,
+                method = method,
+                hardwareProfile = hardwareProfile,
+                hyperparameters = hyperparameters,
+                userConfirmedBillableAction = userConfirmedBillableAction
+            )
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun cancelTrainingJob(jobId: String) {
+        viewModelScope.launch {
+            trainingLabManager.cancelTrainingJob(jobId)
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun updateTrainingBudgetPolicy(policy: com.example.domain.training.TrainingBudgetPolicy) {
+        viewModelScope.launch {
+            trainingLabManager.updateBudgetPolicy(policy)
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun updateTrainingCloudEndpoints(config: com.example.domain.training.CloudInfraEndpointConfig) {
+        viewModelScope.launch {
+            trainingLabManager.updateCloudEndpointConfig(config)
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    fun runTrainingLabLocalRetrievalBenchmark() {
+        viewModelScope.launch {
+            trainingLabManager.runLocalRetrievalBenchmark()
+            refreshTrainingLabDiagnostics()
+        }
+    }
+
+    // Phase 25: Knowledge & Dataset Studio actions
+    fun clearKnowledgeStudioBanner() {
+        knowledgeStudioManager.clearBanner()
+    }
+
+    fun updateKnowledgeSearchQuery(query: String) {
+        knowledgeStudioManager.updateSearchQuery(query)
+    }
+
+    fun selectKnowledgeDomainFilter(domain: String) {
+        knowledgeStudioManager.selectDomainFilter(domain)
+    }
+
+    fun selectKnowledgeLanguageFilter(language: String) {
+        knowledgeStudioManager.selectLanguageFilter(language)
+    }
+
+    fun ingestKnowledgeDocumentUri(
+        uri: android.net.Uri,
+        metadata: com.example.domain.knowledge.studio.DocumentImportMetadataInput =
+            com.example.domain.knowledge.studio.DocumentImportMetadataInput(),
+        explicitFileName: String? = null,
+        explicitFormat: com.example.domain.training.DatasetFormat? = null
+    ) {
+        knowledgeStudioManager.launchIngestFromUri(uri, metadata, explicitFileName, explicitFormat)
+    }
+
+    fun ingestKnowledgeDocumentBytes(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String? = null,
+        metadata: com.example.domain.knowledge.studio.DocumentImportMetadataInput =
+            com.example.domain.knowledge.studio.DocumentImportMetadataInput(),
+        explicitFormat: com.example.domain.training.DatasetFormat? = null
+    ) {
+        knowledgeStudioManager.launchIngestFromBytes(bytes, fileName, mimeType, metadata, explicitFormat)
+    }
+
+    fun cancelKnowledgeIngestion(jobId: String) {
+        viewModelScope.launch {
+            knowledgeStudioManager.cancelIngestion(jobId)
+        }
+    }
+
+    fun retryKnowledgeIngestion(jobId: String) {
+        viewModelScope.launch {
+            knowledgeStudioManager.retryIngestion(jobId)
+        }
+    }
+
+    fun reprocessKnowledgeDocument(docId: String) {
+        viewModelScope.launch {
+            knowledgeStudioManager.reprocessDocument(docId)
+        }
+    }
+
+    fun approveKnowledgeDocument(docId: String) {
+        viewModelScope.launch {
+            knowledgeStudioManager.approveDocument(docId)
+        }
+    }
+
+    fun rejectKnowledgeDocument(docId: String, reason: String = "Rejected in review") {
+        viewModelScope.launch {
+            knowledgeStudioManager.rejectDocument(docId, reason)
+        }
+    }
+
+    fun deleteKnowledgeDocument(docId: String) {
+        viewModelScope.launch {
+            knowledgeStudioManager.deleteDocumentSecurely(docId)
+        }
+    }
+
+    fun exportKnowledgeCorpus(
+        format: com.example.domain.knowledge.studio.TrainingExportFormat,
+        selectedDocIds: Set<String>? = null
+    ) {
+        viewModelScope.launch {
+            knowledgeStudioManager.exportApprovedKnowledge(format, selectedDocIds)
+        }
+    }
+
+    fun registerLiveInfoSource(
+        name: String,
+        category: com.example.domain.knowledge.studio.LiveFeedCategory,
+        endpointBaseUrl: String,
+        licenseAndTerms: String,
+        refreshIntervalMinutes: Int = 60,
+        rateLimitPerHour: Int = 30,
+        freshnessSlaMinutes: Int = 120,
+        requiresApiKey: Boolean = true
+    ) {
+        viewModelScope.launch {
+            knowledgeStudioManager.registerLiveInfoSource(
+                name = name,
+                category = category,
+                endpointBaseUrl = endpointBaseUrl,
+                licenseAndTerms = licenseAndTerms,
+                refreshIntervalMinutes = refreshIntervalMinutes,
+                rateLimitPerHour = rateLimitPerHour,
+                freshnessSlaMinutes = freshnessSlaMinutes,
+                requiresApiKey = requiresApiKey
+            )
+        }
+    }
+
+    fun toggleLiveInfoSourcePause(sourceId: String) {
+        viewModelScope.launch {
+            knowledgeStudioManager.toggleLiveSourcePause(sourceId)
+        }
+    }
+
+    fun probeLiveInfoSource(sourceId: String) {
+        viewModelScope.launch {
+            knowledgeStudioManager.probeOrAttemptRefreshLiveSource(sourceId)
+        }
+    }
+
+    fun deleteLiveInfoSource(sourceId: String) {
+        viewModelScope.launch {
+            knowledgeStudioManager.deleteLiveSource(sourceId)
+        }
+    }
+
+    fun updateKnowledgeRagConfig(config: com.example.domain.knowledge.rag.RagRetrievalConfig) {
+        viewModelScope.launch {
+            knowledgeStudioManager.updateRagConfig(config)
+        }
+    }
+
+    fun runKnowledgeIntelligenceEvaluation() {
+        viewModelScope.launch {
+            knowledgeStudioManager.runKnowledgeIntelligenceEvaluation()
+        }
+    }
+
+    fun clearKnowledgeGaps() {
+        knowledgeStudioManager.clearKnowledgeGaps()
+    }
+
     override fun onCleared() {
         super.onCleared()
+        knowledgeStudioManager.shutdown()
+        trainingLabManager.shutdown()
         conversationEngine.costAndCacheEngine.clearAllCaches()
         cloudSyncEngine.shutdown()
         speechService.shutdown()

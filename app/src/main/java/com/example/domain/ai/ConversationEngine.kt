@@ -19,7 +19,17 @@ import com.example.domain.research.RetrievalStrategy
 import com.example.domain.research.SourceEvaluationEngine
 
 import com.example.domain.knowledge.KnowledgeQueryAnalysis
+import com.example.domain.knowledge.SemanticKnowledgeRetriever
 import com.example.domain.knowledge.UniversalKnowledgeEngine
+import com.example.domain.knowledge.rag.KnowledgeGapAnalyzer
+import com.example.domain.knowledge.rag.KnowledgeGapReport
+import com.example.domain.knowledge.rag.KnowledgeGapType
+import com.example.domain.knowledge.rag.KnowledgeReasoningReport
+import com.example.domain.knowledge.rag.MultiDocumentReasoningEngine
+import com.example.domain.knowledge.rag.QueryUnderstandingResult
+import com.example.domain.knowledge.rag.RagQueryUnderstander
+import com.example.domain.knowledge.rag.RetrievalDiagnosticsSummary
+import com.example.domain.knowledge.rag.StructuredKnowledgeCitation
 import com.example.domain.memory.ContextualMemoryRetriever
 import com.example.data.model.MemoryLayer
 import kotlinx.coroutines.flow.Flow
@@ -51,7 +61,13 @@ data class AiResponse(
     val verificationReport: ResearchVerificationReport? = null,
     val knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
     val effectiveLanguage: String = "English",
-    val dialogueContext: DialogueContext? = null
+    val dialogueContext: DialogueContext? = null,
+    val reasoningAssessment: ReasoningAssessment? = null,
+    val knowledgeLibraryCitations: List<String> = emptyList(),
+    val structuredKnowledgeCitations: List<StructuredKnowledgeCitation> = emptyList(),
+    val knowledgeReasoningSummary: String? = null,
+    val knowledgeGapReport: KnowledgeGapReport? = null,
+    val knowledgeRetrievalDiagnostics: RetrievalDiagnosticsSummary? = null
 )
 
 class ConversationEngine(
@@ -59,6 +75,74 @@ class ConversationEngine(
     private val context: android.content.Context? = null,
     val costAndCacheEngine: AiCostAndCacheEngine = AiCostAndCacheEngine(context)
 ) {
+
+    @Volatile
+    var onKnowledgeIntelligenceTurn: ((RetrievalDiagnosticsSummary?, KnowledgeReasoningReport?, KnowledgeGapReport?) -> Unit)? = null
+
+    private data class PreparedKnowledgeRagBundle(
+        val understanding: QueryUnderstandingResult,
+        val matches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch>,
+        val diagnostics: RetrievalDiagnosticsSummary?,
+        val reasoningReport: KnowledgeReasoningReport?,
+        val gapReport: KnowledgeGapReport?
+    )
+
+    private suspend fun prepareKnowledgeRagBundle(
+        userMessage: String,
+        ownerId: String,
+        resolvedLang: String,
+        resolvedDialogueContext: DialogueContext,
+        recentMessages: List<ConversationMessage>,
+        classification: TaskClassification,
+        knowledgeAnalysis: KnowledgeQueryAnalysis?,
+        researchPlan: ResearchPlan?,
+        isDistress: Boolean
+    ): PreparedKnowledgeRagBundle {
+        val understanding = RagQueryUnderstander.understand(
+            userMessage = userMessage,
+            dialogueContext = resolvedDialogueContext,
+            recentMessages = recentMessages,
+            taskCategory = classification.category,
+            isDistress = isDistress
+        )
+        val hasLibrary = SemanticKnowledgeRetriever.getApprovedLibraryChunksCount(ownerId) > 0
+        val (matches, diagnostics) = if (understanding.shouldRetrieveFromLibrary && hasLibrary) {
+            SemanticKnowledgeRetriever.searchLibraryHybrid(
+                query = understanding.expandedQuery,
+                ownerId = ownerId,
+                languageCode = resolvedLang,
+                subQueries = understanding.subQueries.ifEmpty { listOf(understanding.expandedQuery) },
+                preferredDomain = knowledgeAnalysis?.primaryDomain
+            )
+        } else {
+            emptyList<SemanticKnowledgeRetriever.LibraryRetrievalMatch>() to null
+        }
+        val reasoningReport = if (matches.isNotEmpty() || understanding.shouldRetrieveFromLibrary) {
+            MultiDocumentReasoningEngine.synthesize(
+                query = understanding.expandedQuery,
+                subQueries = understanding.subQueries,
+                matches = matches,
+                isTimeSensitiveQuery = understanding.isTimeSensitiveQuery
+            )
+        } else null
+        val gapReport = if (reasoningReport != null) {
+            KnowledgeGapAnalyzer.analyze(
+                originalQuery = userMessage,
+                understanding = understanding,
+                matches = matches,
+                reasoningReport = reasoningReport,
+                existingResearchPlan = researchPlan
+            )
+        } else null
+        onKnowledgeIntelligenceTurn?.invoke(diagnostics, reasoningReport, gapReport)
+        return PreparedKnowledgeRagBundle(
+            understanding = understanding,
+            matches = matches,
+            diagnostics = diagnostics,
+            reasoningReport = reasoningReport,
+            gapReport = gapReport
+        )
+    }
 
     fun buildSystemPrompt(
         profile: UserProfile,
@@ -70,7 +154,10 @@ class ConversationEngine(
         researchPlan: ResearchPlan? = null,
         priorResearchSources: List<ResearchSource> = emptyList(),
         knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
-        dialogueContext: DialogueContext? = null
+        dialogueContext: DialogueContext? = null,
+        reasoningAssessment: ReasoningAssessment? = null,
+        knowledgeLibraryMatches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
+        knowledgeReasoningReport: KnowledgeReasoningReport? = null
     ): String {
         return PersonalityPromptBuilder.buildSystemPrompt(
             profile = profile,
@@ -82,8 +169,38 @@ class ConversationEngine(
             researchPlan = researchPlan,
             priorResearchSources = priorResearchSources,
             knowledgeAnalysis = knowledgeAnalysis,
-            dialogueContext = dialogueContext
+            dialogueContext = dialogueContext,
+            reasoningAssessment = reasoningAssessment,
+            knowledgeLibraryMatches = knowledgeLibraryMatches,
+            knowledgeReasoningReport = knowledgeReasoningReport
         )
+    }
+
+    private fun buildReasoningAssessment(
+        userMessage: String,
+        recentMessages: List<ConversationMessage>,
+        classification: TaskClassification?,
+        knowledgeAnalysis: KnowledgeQueryAnalysis?,
+        researchPlan: ResearchPlan?,
+        isDistress: Boolean
+    ): ReasoningAssessment {
+        val base = AdvancedReasoningEngine.assess(
+            query = userMessage,
+            recentMessages = recentMessages,
+            classification = classification,
+            knowledgeAnalysis = knowledgeAnalysis,
+            researchPlan = researchPlan,
+            isDistress = isDistress
+        )
+        if (!isDistress && classification?.category == AiTaskCategory.MATHEMATICS) {
+            val mathCheck = OfflineKnowledgeBase.evaluateMathQuery(userMessage, "User")
+            if (!mathCheck.isNullOrBlank()) {
+                return base.copy(
+                    mathVerificationNote = mathCheck.replace("\n", " ").take(160)
+                )
+            }
+        }
+        return base
     }
 
     suspend fun getResponse(
@@ -107,7 +224,8 @@ class ConversationEngine(
             userMessage = userMessage,
             recentMessages = recentMessages,
             researchMode = researchMode,
-            nowMillis = startedMs
+            nowMillis = startedMs,
+            precomputedDialogueContext = dialogueContext
         )
         val effectiveGear = PersonalityPromptBuilder.resolveGear(profile.conversationGear, userMessage)
         val effectiveLang = dialogueContext.effectiveLanguage
@@ -164,6 +282,14 @@ class ConversationEngine(
             dialogueContext
         }
         val priorResearchSources = researchPlan?.priorSourcesAvailable.orEmpty()
+        val reasoningAssessment = buildReasoningAssessment(
+            userMessage = userMessage,
+            recentMessages = recentMessages,
+            classification = classification,
+            knowledgeAnalysis = knowledgeAnalysis,
+            researchPlan = researchPlan,
+            isDistress = isDistress
+        )
 
         // Contextually retrieve only relevant memories when helpful for the task
         val contextualMemories = if (profile.memoryEnabled && memories.isNotEmpty() &&
@@ -178,6 +304,20 @@ class ConversationEngine(
             emptyList()
         }
 
+        // Phase 26: Context-aware Query Understanding + Hybrid RRF Knowledge Retrieval + Multi-Doc Reasoning
+        val ragBundle = prepareKnowledgeRagBundle(
+            userMessage = userMessage,
+            ownerId = ownerId,
+            resolvedLang = resolvedLang,
+            resolvedDialogueContext = resolvedDialogueContext,
+            recentMessages = recentMessages,
+            classification = classification,
+            knowledgeAnalysis = knowledgeAnalysis,
+            researchPlan = researchPlan,
+            isDistress = isDistress
+        )
+        val libraryMatches = ragBundle.matches
+
         val systemPrompt = buildSystemPrompt(
             profile = profile,
             personality = personality,
@@ -188,7 +328,10 @@ class ConversationEngine(
             researchPlan = researchPlan,
             priorResearchSources = priorResearchSources,
             knowledgeAnalysis = knowledgeAnalysis,
-            dialogueContext = resolvedDialogueContext
+            dialogueContext = resolvedDialogueContext,
+            reasoningAssessment = reasoningAssessment,
+            knowledgeLibraryMatches = libraryMatches,
+            knowledgeReasoningReport = ragBundle.reasoningReport
         )
 
         val rawHistoryPairs = recentMessages.takeLast(12).map {
@@ -203,11 +346,12 @@ class ConversationEngine(
 
         val shouldSearch = !isDistress && (researchPlan?.shouldTriggerSearch ?: classification.requiresLiveSearch)
 
-        // Owner-scoped cache check (strictly non-PII, non-personal, single-turn static queries only; never cache live/time-sensitive research)
+        // Owner-scoped cache check (strictly non-PII, non-personal, single-turn static queries only; never cache live research or Knowledge Library matches)
         val cacheEligible = classification.allowResponseCache &&
             trimmedHistory.isEmpty() &&
             !shouldSearch &&
-            researchPlan?.isTimeSensitive != true
+            researchPlan?.isTimeSensitive != true &&
+            libraryMatches.isEmpty()
         val cacheKey = costAndCacheEngine.buildCacheKey(
             ownerId = ownerId,
             prompt = userMessage,
@@ -217,7 +361,12 @@ class ConversationEngine(
         )
         costAndCacheEngine.getCachedStaticReply(ownerId, cacheKey, cacheEligible)?.let { cached ->
             val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-            val cacheMetrics = AiUsageMetrics(latencyMs = latency, modelUsed = cached.modelUsed, isEstimated = false)
+            val cacheMetrics = AiUsageMetrics(
+                latencyMs = latency,
+                timeToFirstTokenMs = latency,
+                modelUsed = cached.modelUsed,
+                isEstimated = false
+            )
             costAndCacheEngine.recordUsage(
                 ownerId = ownerId,
                 metrics = cacheMetrics,
@@ -231,7 +380,8 @@ class ConversationEngine(
                 researchPlan = researchPlan,
                 knowledgeAnalysis = knowledgeAnalysis,
                 effectiveLanguage = resolvedLang,
-                dialogueContext = resolvedDialogueContext
+                dialogueContext = resolvedDialogueContext,
+                reasoningAssessment = reasoningAssessment
             )
         }
 
@@ -253,7 +403,11 @@ class ConversationEngine(
                 classification = classification,
                 researchPlan = researchPlan,
                 knowledgeAnalysis = knowledgeAnalysis,
-                dialogueContext = resolvedDialogueContext
+                dialogueContext = resolvedDialogueContext,
+                reasoningAssessment = reasoningAssessment,
+                startedMs = startedMs,
+                libraryMatches = libraryMatches,
+                ragBundle = ragBundle
             )
         }
 
@@ -311,7 +465,10 @@ class ConversationEngine(
                 cacheEligible = cacheEligible,
                 cacheKey = cacheKey,
                 wasDeduplicated = wasDeduplicated,
-                startedMs = startedMs
+                startedMs = startedMs,
+                reasoningAssessment = reasoningAssessment,
+                libraryMatches = libraryMatches,
+                ragBundle = ragBundle
             )
         }
     }
@@ -341,7 +498,8 @@ class ConversationEngine(
             userMessage = userMessage,
             recentMessages = recentMessages,
             researchMode = researchMode,
-            nowMillis = startedMs
+            nowMillis = startedMs,
+            precomputedDialogueContext = dialogueContext
         )
         val effectiveGear = PersonalityPromptBuilder.resolveGear(profile.conversationGear, userMessage)
         val effectiveLang = dialogueContext.effectiveLanguage
@@ -398,6 +556,14 @@ class ConversationEngine(
             dialogueContext
         }
         val priorResearchSources = researchPlan?.priorSourcesAvailable.orEmpty()
+        val reasoningAssessment = buildReasoningAssessment(
+            userMessage = userMessage,
+            recentMessages = recentMessages,
+            classification = classification,
+            knowledgeAnalysis = knowledgeAnalysis,
+            researchPlan = researchPlan,
+            isDistress = isDistress
+        )
 
         val contextualMemories = if (profile.memoryEnabled && memories.isNotEmpty() &&
             (classification.usesPersonalMemory || isDistress)
@@ -411,6 +577,19 @@ class ConversationEngine(
             emptyList()
         }
 
+        val ragBundle = prepareKnowledgeRagBundle(
+            userMessage = userMessage,
+            ownerId = ownerId,
+            resolvedLang = resolvedLang,
+            resolvedDialogueContext = resolvedDialogueContext,
+            recentMessages = recentMessages,
+            classification = classification,
+            knowledgeAnalysis = knowledgeAnalysis,
+            researchPlan = researchPlan,
+            isDistress = isDistress
+        )
+        val libraryMatches = ragBundle.matches
+
         val systemPrompt = buildSystemPrompt(
             profile = profile,
             personality = personality,
@@ -421,7 +600,10 @@ class ConversationEngine(
             researchPlan = researchPlan,
             priorResearchSources = priorResearchSources,
             knowledgeAnalysis = knowledgeAnalysis,
-            dialogueContext = resolvedDialogueContext
+            dialogueContext = resolvedDialogueContext,
+            reasoningAssessment = reasoningAssessment,
+            knowledgeLibraryMatches = libraryMatches,
+            knowledgeReasoningReport = ragBundle.reasoningReport
         )
 
         val rawHistoryPairs = recentMessages.takeLast(12).map {
@@ -439,7 +621,8 @@ class ConversationEngine(
         val cacheEligible = classification.allowResponseCache &&
             trimmedHistory.isEmpty() &&
             !shouldSearch &&
-            researchPlan?.isTimeSensitive != true
+            researchPlan?.isTimeSensitive != true &&
+            libraryMatches.isEmpty()
         val cacheKey = costAndCacheEngine.buildCacheKey(
             ownerId = ownerId,
             prompt = userMessage,
@@ -449,7 +632,12 @@ class ConversationEngine(
         )
         costAndCacheEngine.getCachedStaticReply(ownerId, cacheKey, cacheEligible)?.let { cached ->
             val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
-            val cacheMetrics = AiUsageMetrics(latencyMs = latency, modelUsed = cached.modelUsed, isEstimated = false)
+            val cacheMetrics = AiUsageMetrics(
+                latencyMs = latency,
+                timeToFirstTokenMs = latency,
+                modelUsed = cached.modelUsed,
+                isEstimated = false
+            )
             costAndCacheEngine.recordUsage(
                 ownerId = ownerId,
                 metrics = cacheMetrics,
@@ -465,7 +653,8 @@ class ConversationEngine(
                         researchPlan = researchPlan,
                         knowledgeAnalysis = knowledgeAnalysis,
                         effectiveLanguage = resolvedLang,
-                        dialogueContext = resolvedDialogueContext
+                        dialogueContext = resolvedDialogueContext,
+                        reasoningAssessment = reasoningAssessment
                     )
                 )
             )
@@ -491,7 +680,11 @@ class ConversationEngine(
                         classification = classification,
                         researchPlan = researchPlan,
                         knowledgeAnalysis = knowledgeAnalysis,
-                        dialogueContext = resolvedDialogueContext
+                        dialogueContext = resolvedDialogueContext,
+                        reasoningAssessment = reasoningAssessment,
+                        startedMs = startedMs,
+                        libraryMatches = libraryMatches,
+                        ragBundle = ragBundle
                     )
                 )
             )
@@ -513,6 +706,7 @@ class ConversationEngine(
         )
 
         var completedResult: GeminiDiagnosticResult? = null
+        var firstPartialAtMs = 0L
         geminiApiService.generateContentStreamWithProfile(
             context = context,
             systemInstruction = systemPrompt,
@@ -527,6 +721,9 @@ class ConversationEngine(
                         .replace(Regex("""\[MEMOR?Y?$""", RegexOption.IGNORE_CASE), "")
                         .trimEnd()
                     if (sanitized.isNotBlank()) {
+                        if (firstPartialAtMs == 0L) {
+                            firstPartialAtMs = System.currentTimeMillis()
+                        }
                         emit(ConversationStreamEvent.Partial(sanitized, update.modelUsed))
                     }
                 }
@@ -564,7 +761,11 @@ class ConversationEngine(
             cacheEligible = cacheEligible,
             cacheKey = cacheKey,
             wasDeduplicated = false,
-            startedMs = startedMs
+            startedMs = startedMs,
+            reasoningAssessment = reasoningAssessment,
+            firstPartialAtMs = firstPartialAtMs,
+            libraryMatches = libraryMatches,
+            ragBundle = ragBundle
         )
         emit(ConversationStreamEvent.Completed(finalAiResponse))
     }
@@ -590,7 +791,11 @@ class ConversationEngine(
         cacheEligible: Boolean,
         cacheKey: String,
         wasDeduplicated: Boolean,
-        startedMs: Long
+        startedMs: Long,
+        reasoningAssessment: ReasoningAssessment? = null,
+        firstPartialAtMs: Long = 0L,
+        libraryMatches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
+        ragBundle: PreparedKnowledgeRagBundle? = null
     ): AiResponse {
         if (diagResult.isSuccess && !diagResult.text.isNullOrBlank()) {
             val rawText = diagResult.text
@@ -685,9 +890,17 @@ class ConversationEngine(
                 trimmedHistory.sumOf { costAndCacheEngine.estimateTokens(it.second) + 4 } +
                 costAndCacheEngine.estimateTokens(userMessage)
             val estimatedCandidate = costAndCacheEngine.estimateTokens(parsed.replyText)
+            val totalLatency = diagResult.latencyMs.takeIf { it > 0L }
+                ?: (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+            val ttftMs = when {
+                diagResult.timeToFirstTokenMs > 0L -> diagResult.timeToFirstTokenMs
+                firstPartialAtMs > 0L -> (firstPartialAtMs - startedMs).coerceAtLeast(1L)
+                else -> totalLatency
+            }
             val finalUsage = if (!diagResult.usageMetrics.isEstimated && diagResult.usageMetrics.totalTokens > 0) {
                 diagResult.usageMetrics.copy(
-                    latencyMs = diagResult.latencyMs.coerceAtLeast(1L),
+                    latencyMs = totalLatency,
+                    timeToFirstTokenMs = ttftMs,
                     modelUsed = diagResult.modelUsed
                 )
             } else {
@@ -695,9 +908,10 @@ class ConversationEngine(
                     promptTokens = estimatedPrompt,
                     candidateTokens = estimatedCandidate,
                     totalTokens = estimatedPrompt + estimatedCandidate,
-                    latencyMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L),
+                    latencyMs = totalLatency,
                     modelUsed = diagResult.modelUsed,
-                    isEstimated = true
+                    isEstimated = true,
+                    timeToFirstTokenMs = ttftMs
                 )
             }
 
@@ -712,7 +926,20 @@ class ConversationEngine(
                 wasSearchFallback = shouldSearch && finalStatus != ResearchStatus.VERIFIED
             )
 
+            val citationValidation = MultiDocumentReasoningEngine.validateCitationsInReply(
+                replyText = parsed.replyText,
+                retrievedCitations = ragBundle?.reasoningReport?.structuredCitations.orEmpty()
+            )
+            val validatedCitations = citationValidation.validatedCitations
+            val citationAttrs = validatedCitations.map { it.attributionLine }
+                .ifEmpty { libraryMatches.map { it.attributionLine } }
+            val diagWithKnowledge = parsed.diagnostic.copy(
+                knowledgeCitations = citationAttrs,
+                knowledgeGapSummary = ragBundle?.gapReport?.takeIf { it.shouldSuggestIngestOrResearch }?.summary
+            )
+
             val finalResponse = parsed.copy(
+                diagnostic = diagWithKnowledge,
                 taskCategory = classification.category,
                 modelUsed = diagResult.modelUsed,
                 usageMetrics = finalUsage,
@@ -721,7 +948,13 @@ class ConversationEngine(
                 classification = classification,
                 knowledgeAnalysis = knowledgeAnalysis,
                 effectiveLanguage = resolvedLang,
-                dialogueContext = resolvedDialogueContext
+                dialogueContext = resolvedDialogueContext,
+                reasoningAssessment = reasoningAssessment,
+                knowledgeLibraryCitations = citationAttrs,
+                structuredKnowledgeCitations = validatedCitations,
+                knowledgeReasoningSummary = ragBundle?.reasoningReport?.synthesisSummary,
+                knowledgeGapReport = ragBundle?.gapReport,
+                knowledgeRetrievalDiagnostics = ragBundle?.diagnostics
             )
 
             if (cacheEligible && parsed.extractedMemory == null && !shouldSearch && finalStatus == ResearchStatus.NOT_ATTEMPTED) {
@@ -744,7 +977,11 @@ class ConversationEngine(
             classification = classification,
             researchPlan = researchPlan,
             knowledgeAnalysis = knowledgeAnalysis,
-            dialogueContext = resolvedDialogueContext
+            dialogueContext = resolvedDialogueContext,
+            reasoningAssessment = reasoningAssessment,
+            startedMs = startedMs,
+            libraryMatches = libraryMatches,
+            ragBundle = ragBundle
         )
     }
 
@@ -817,7 +1054,11 @@ class ConversationEngine(
         classification: TaskClassification? = null,
         researchPlan: ResearchPlan? = null,
         knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
-        dialogueContext: DialogueContext? = null
+        dialogueContext: DialogueContext? = null,
+        reasoningAssessment: ReasoningAssessment? = null,
+        startedMs: Long = System.currentTimeMillis(),
+        libraryMatches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
+        ragBundle: PreparedKnowledgeRagBundle? = null
     ): AiResponse {
         val name = profile.userName.ifBlank { "Friend" }
         val yuzin = profile.aiNickname.ifBlank { "Yuzin" }
@@ -873,6 +1114,15 @@ class ConversationEngine(
             "tell me more", "go on", "continue", "aur batao", "kyun?", "kyun", "kya lagta hai"
         ) || (lower.startsWith("what do you think about ") && lower.removePrefix("what do you think about ").trim().trimEnd('?') in setOf("this", "that", "it"))
 
+        val resolvedAssessment = reasoningAssessment ?: buildReasoningAssessment(
+            userMessage = userMessage,
+            recentMessages = recentMessages,
+            classification = classification,
+            knowledgeAnalysis = knowledgeAnalysis,
+            researchPlan = researchPlan,
+            isDistress = isDistress
+        )
+
         val response = when {
             isDistress -> when {
                 isHindi -> "मैं समझ सकता हूँ दोस्त। जब सब कुछ बहुत भारी लगने लगे, तो खुद पर ज़्यादा दबाव मत डालो। मैं यहीं हूँ, जो भी मन में चल रहा है बिना झिझक कह सकते हो। अगर बहुत ज़्यादा तकलीफ हो रही हो, तो किसी करीबी या हेल्पलाइन (जैसे KIRAN 1800-599-0019) से बात ज़रूर करना — तुम अकेले नहीं हो।"
@@ -895,6 +1145,27 @@ class ConversationEngine(
 
             mathResult != null -> mathResult
             timeResult != null -> timeResult
+            resolvedAssessment.detectedContradictions.isNotEmpty() -> {
+                val issues = resolvedAssessment.detectedContradictions.joinToString(" ")
+                val header = when {
+                    isHindi -> "तार्किक/वैज्ञानिक जाँच: $issues"
+                    isHinglish -> "Logic check: $issues"
+                    else -> "Premise & constraint check: $issues"
+                }
+                val supplement = knowledgeAdapted ?: curated
+                if (!supplement.isNullOrBlank()) "$header\n\n$supplement" else header
+            }
+            libraryMatches.isNotEmpty() -> buildLibraryGroundedOfflineReply(
+                matches = libraryMatches,
+                language = effectiveLanguage,
+                reasoningReport = ragBundle?.reasoningReport,
+                gapReport = ragBundle?.gapReport
+            )
+            ragBundle?.understanding?.isAmbiguousNeedsClarification == true &&
+                ragBundle.understanding.clarificationPromptHint != null &&
+                knowledgeAdapted == null && curated == null -> {
+                ragBundle.understanding.clarificationPromptHint
+            }
             knowledgeAdapted != null -> knowledgeAdapted
             curated != null -> curated
             dialogueFallback != null -> dialogueFallback
@@ -934,27 +1205,91 @@ class ConversationEngine(
         val researchDisclaimer = if (shouldSearch) {
             "\n\n[Note: Live web search is unconfigured or unavailable (${diagnostic.userFriendlyReason()}).]"
         } else ""
+        val fallbackLatency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+        val validatedCitations = ragBundle?.reasoningReport?.structuredCitations.orEmpty()
+        val citationAttrs = validatedCitations.map { it.attributionLine }
+            .ifEmpty { libraryMatches.map { it.attributionLine } }
+        val diagWithKnowledge = diagnostic.copy(
+            knowledgeCitations = citationAttrs,
+            knowledgeGapSummary = ragBundle?.gapReport?.takeIf { it.shouldSuggestIngestOrResearch }?.summary
+        )
 
         return AiResponse(
             replyText = response + researchDisclaimer,
             extractedMemory = extracted,
             extractedLayer = MemoryLayer.SEMANTIC.name,
             isLiveGemini = false,
-            diagnostic = diagnostic,
-            note = if (shouldSearch) "Offline fallback - live search unavailable" else "Local response engine",
+            diagnostic = diagWithKnowledge,
+            note = when {
+                libraryMatches.isNotEmpty() -> "Grounded in approved Knowledge Library (${ragBundle?.reasoningReport?.uniqueDocumentCount ?: 1} doc(s))"
+                shouldSearch -> "Offline fallback - live search unavailable"
+                else -> "Local response engine"
+            },
             isResearched = false,
             sources = emptyList(),
             researchQuery = if (shouldSearch) userMessage else "",
             researchStatus = researchStatus,
             taskCategory = classification?.category ?: AiTaskCategory.GENERAL_KNOWLEDGE,
             modelUsed = "LOCAL_FALLBACK",
-            usageMetrics = AiUsageMetrics(modelUsed = "LOCAL_FALLBACK", isEstimated = true),
+            usageMetrics = AiUsageMetrics(
+                latencyMs = fallbackLatency,
+                timeToFirstTokenMs = fallbackLatency,
+                modelUsed = "LOCAL_FALLBACK",
+                isEstimated = true
+            ),
             classification = classification,
             researchPlan = researchPlan,
             knowledgeAnalysis = knowledgeAnalysis,
             effectiveLanguage = effectiveLanguage,
-            dialogueContext = resolvedDialogue.copy(effectiveLanguage = effectiveLanguage)
+            dialogueContext = resolvedDialogue.copy(effectiveLanguage = effectiveLanguage),
+            reasoningAssessment = resolvedAssessment,
+            knowledgeLibraryCitations = citationAttrs,
+            structuredKnowledgeCitations = validatedCitations,
+            knowledgeReasoningSummary = ragBundle?.reasoningReport?.synthesisSummary,
+            knowledgeGapReport = ragBundle?.gapReport,
+            knowledgeRetrievalDiagnostics = ragBundle?.diagnostics
         )
+    }
+
+    private fun buildLibraryGroundedOfflineReply(
+        matches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch>,
+        language: String,
+        reasoningReport: KnowledgeReasoningReport? = null,
+        gapReport: KnowledgeGapReport? = null
+    ): String {
+        val top = matches.first()
+        val chunk = top.chunk
+        val authorPart = chunk.authorOrPublisher?.let { " | $it" }.orEmpty()
+        val datePart = chunk.publicationDate?.let { " ($it)" }.orEmpty()
+        val sourceHeader = "${chunk.sourceLabel}$authorPart$datePart"
+
+        val multiDocAdditions = if (matches.size > 1) {
+            matches.drop(1).take(2).joinToString("\n") { m ->
+                "• ${m.attributionLine}: ${m.chunk.content.take(240)}"
+            }
+        } else ""
+
+        val conflictNote = if (reasoningReport != null && reasoningReport.contradictions.isNotEmpty()) {
+            val c = reasoningReport.contradictions.first()
+            "\n\n[Source Disagreement Detected (${c.contradictionType})]: ${c.sourceA} vs ${c.sourceB}. Review both passages carefully."
+        } else ""
+
+        val caveatNote = if (reasoningReport != null && (reasoningReport.outdatedWarnings.isNotEmpty() || reasoningReport.unsupportedOrMissingAspects.isNotEmpty())) {
+            val notes = (reasoningReport.outdatedWarnings + reasoningReport.unsupportedOrMissingAspects).take(2).joinToString(" ")
+            "\n\n[Evidence Caveat]: $notes"
+        } else if (gapReport != null && gapReport.shouldSuggestIngestOrResearch && gapReport.gapType != KnowledgeGapType.NO_GAP_COVERED) {
+            "\n\n[Knowledge Gap]: ${gapReport.summary}"
+        } else ""
+
+        val additionalSection = if (multiDocAdditions.isNotBlank()) {
+            "\n\nAdditional approved references:\n$multiDocAdditions"
+        } else ""
+
+        return when (language) {
+            "Hindi" -> "आपकी स्वीकृत नॉलेज लाइब्रेरी से (स्रोत: $sourceHeader):\n${chunk.content}$additionalSection$conflictNote$caveatNote\n\n[स्पष्टीकरण नोट: यह उत्तर सीधे आपकी स्वीकृत नॉलेज लाइब्रेरी पर आधारित है; लाइव मॉडल व्याख्या अभी ऑफ़लाइन है।]"
+            "Hinglish" -> "Aapki approved Knowledge Library se (Source: $sourceHeader):\n${chunk.content}$additionalSection$conflictNote$caveatNote\n\n[Model Note: Yeh jankari seedhe aapki approved Knowledge Library se li gayi hai; live Gemini synthesis abhi offline hai.]"
+            else -> "From your approved Knowledge Library (Source: $sourceHeader):\n${chunk.content}$additionalSection$conflictNote$caveatNote\n\n[Model Note: Facts above are retrieved directly from your approved Knowledge Library; live Gemini synthesis is currently offline.]"
+        }
     }
 
     private fun buildContextualFollowUpReply(

@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.screens.ActionsScreen
 import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.DiagnosticsScreen
 import com.example.ui.screens.GuestMigrationDialog
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.MemoriesScreen
@@ -48,6 +49,7 @@ import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PersonalityScreen
 import com.example.ui.screens.PrivacyScreen
 import com.example.ui.screens.SignInScreen
+import com.example.ui.screens.TrainingLabScreen
 import com.example.ui.screens.VoiceLanguageScreen
 import com.example.ui.theme.LocalYuzinColors
 import com.example.ui.theme.MyApplicationTheme
@@ -61,6 +63,8 @@ enum class ScreenTab {
     PERSONALITY,
     VOICE,
     PRIVACY,
+    DIAGNOSTICS,
+    TRAINING_LAB,
     HISTORY,
     SIGN_IN
 }
@@ -197,11 +201,17 @@ fun YuzinApp(viewModel: YuzinViewModel) {
     } else {
         // Back button navigation
         BackHandler(enabled = currentTab != ScreenTab.CHAT) {
-            currentTab = ScreenTab.CHAT
+            currentTab = when (currentTab) {
+                ScreenTab.DIAGNOSTICS, ScreenTab.TRAINING_LAB -> ScreenTab.PRIVACY
+                else -> ScreenTab.CHAT
+            }
         }
 
         val isImeVisible = WindowInsets.isImeVisible
-        val showPrimaryNav = currentTab != ScreenTab.HISTORY && currentTab != ScreenTab.SIGN_IN
+        val showPrimaryNav = currentTab != ScreenTab.HISTORY &&
+            currentTab != ScreenTab.SIGN_IN &&
+            currentTab != ScreenTab.DIAGNOSTICS &&
+            currentTab != ScreenTab.TRAINING_LAB
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 720.dp
@@ -333,7 +343,8 @@ fun YuzinApp(viewModel: YuzinViewModel) {
                                     onNavigateToHistory = { currentTab = ScreenTab.HISTORY },
                                     onNavigateToPrivacy = { currentTab = ScreenTab.PRIVACY },
                                     onNavigateToActions = { currentTab = ScreenTab.ACTIONS },
-                                    onNavigateToSignIn = { currentTab = ScreenTab.SIGN_IN }
+                                    onNavigateToSignIn = { currentTab = ScreenTab.SIGN_IN },
+                                    onNavigateToDiagnostics = { currentTab = ScreenTab.DIAGNOSTICS }
                                 )
                                 ScreenTab.ACTIONS -> ActionsScreen(
                                     viewModel = viewModel,
@@ -354,6 +365,18 @@ fun YuzinApp(viewModel: YuzinViewModel) {
                                 ScreenTab.PRIVACY -> PrivacyScreen(
                                     viewModel = viewModel,
                                     onBack = { currentTab = ScreenTab.CHAT },
+                                    onNavigateToSignIn = { currentTab = ScreenTab.SIGN_IN },
+                                    onNavigateToDiagnostics = { currentTab = ScreenTab.DIAGNOSTICS },
+                                    onNavigateToTrainingLab = { currentTab = ScreenTab.TRAINING_LAB }
+                                )
+                                ScreenTab.DIAGNOSTICS -> DiagnosticsScreen(
+                                    viewModel = viewModel,
+                                    onBack = { currentTab = ScreenTab.PRIVACY },
+                                    onNavigateToSignIn = { currentTab = ScreenTab.SIGN_IN }
+                                )
+                                ScreenTab.TRAINING_LAB -> TrainingLabScreen(
+                                    viewModel = viewModel,
+                                    onBack = { currentTab = ScreenTab.PRIVACY },
                                     onNavigateToSignIn = { currentTab = ScreenTab.SIGN_IN }
                                 )
                                 ScreenTab.HISTORY -> HistoryScreen(

@@ -85,7 +85,10 @@ object PersonalityPromptBuilder {
         researchPlan: ResearchPlan? = null,
         priorResearchSources: List<ResearchSource> = emptyList(),
         knowledgeAnalysis: KnowledgeQueryAnalysis? = null,
-        dialogueContext: DialogueContext? = null
+        dialogueContext: DialogueContext? = null,
+        reasoningAssessment: ReasoningAssessment? = null,
+        knowledgeLibraryMatches: List<com.example.domain.knowledge.SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
+        knowledgeReasoningReport: com.example.domain.knowledge.rag.KnowledgeReasoningReport? = null
     ): String {
         val userName = profile.userName.ifBlank { "Friend" }
         val yuzinName = profile.aiNickname.ifBlank { "Yuzin" }
@@ -128,8 +131,12 @@ object PersonalityPromptBuilder {
             "No prior memories recorded yet."
         }
 
-        // Fast token-efficient prompt for non-distress casual chat (skip compact if following up on verified research)
-        if (!isDistress && classification?.useCompactSystemPrompt == true && researchPlan?.isFollowUpOnPriorResearch != true) {
+        // Fast token-efficient prompt for non-distress casual chat (skip compact if following up on verified research or library-grounded)
+        if (!isDistress &&
+            classification?.useCompactSystemPrompt == true &&
+            researchPlan?.isFollowUpOnPriorResearch != true &&
+            knowledgeLibraryMatches.isEmpty()
+        ) {
             val compactCue = dialogueContext?.buildPromptDirective()?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""
             return """
 You are $yuzinName, a natural, warm, sharp personal companion to $userName (Gear: ${effectiveGear.name}).
@@ -222,17 +229,31 @@ LANGUAGE & TONE: $resolvedLanguage
                     researchPlan = researchPlan,
                     priorResearchSources = priorResearchSources,
                     knowledgeAnalysis = knowledgeAnalysis,
-                    dialogueContext = dialogueContext
+                    dialogueContext = dialogueContext,
+                    reasoningAssessment = reasoningAssessment,
+                    libraryMatches = knowledgeLibraryMatches,
+                    knowledgeReasoningReport = knowledgeReasoningReport
                 )
             userMessage.isNotBlank() ->
                 listOfNotNull(
                     dialogueContext?.buildPromptDirective()?.takeIf { it.isNotBlank() },
+                    reasoningAssessment?.buildPromptDirective()?.takeIf { it.isNotBlank() },
                     com.example.domain.knowledge.PedagogicalReasoningEngine.buildReasoningDirectives(
                         query = userMessage,
                         precomputedAnalysis = knowledgeAnalysis
+                    ).takeIf { it.isNotBlank() },
+                    ReasoningStrategyEngine.formatLibraryContextDirective(
+                        knowledgeLibraryMatches,
+                        knowledgeReasoningReport
                     ).takeIf { it.isNotBlank() }
                 ).joinToString("\n\n")
-            else -> dialogueContext?.buildPromptDirective().orEmpty()
+            else -> listOfNotNull(
+                dialogueContext?.buildPromptDirective()?.takeIf { it.isNotBlank() },
+                ReasoningStrategyEngine.formatLibraryContextDirective(
+                    knowledgeLibraryMatches,
+                    knowledgeReasoningReport
+                ).takeIf { it.isNotBlank() }
+            ).joinToString("\n\n")
         }
 
         return """

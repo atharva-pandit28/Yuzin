@@ -64,7 +64,8 @@ data class GeminiDiagnosticResult(
     val searchAttempted: Boolean = false,
     val searchToolSucceeded: Boolean = isGrounded,
     val rejectedSourceCount: Int = 0,
-    val groundedClaimCount: Int = 0
+    val groundedClaimCount: Int = 0,
+    val timeToFirstTokenMs: Long = 0L
 )
 
 open class GeminiApiService(private val context: Context? = null) {
@@ -169,24 +170,28 @@ open class GeminiApiService(private val context: Context? = null) {
                 combined.contains("unknownhostexception") || combined.contains("connectexception") ||
                 combined.contains("unable to resolve host") || combined.contains("network error") ||
                 combined.contains("connection refused") || combined.contains("failed to connect") ||
-                combined.contains("no address associated") || combined.contains("network is unreachable") -> {
+                combined.contains("no address associated") || combined.contains("network is unreachable") ||
+                combined.contains("connection reset") || combined.contains("connection closed") ||
+                combined.contains("sslhandshake") -> {
                     AiDiagnostic.networkFailure("Device could not reach Firebase AI endpoints: ${safeMsg.ifBlank { "Network unreachable" }}")
                 }
                 combined.contains("appcheck") || combined.contains("app check") ||
-                combined.contains("attestation") || combined.contains("403") ||
-                combined.contains("forbidden") -> {
+                combined.contains("app_check") || combined.contains("attestation") ||
+                combined.contains("403") || combined.contains("forbidden") -> {
                     AiDiagnostic.appCheckFailure(
                         "Firebase rejected request due to App Check verification or project restrictions (HTTP 403): ${safeMsg.ifBlank { "App Check token invalid" }}"
                     )
                 }
                 combined.contains("429") || combined.contains("resource has been exhausted") ||
+                combined.contains("resource_exhausted") || combined.contains("too many requests") ||
                 combined.contains("quota") || combined.contains("rate limit") -> {
                     AiDiagnostic.quotaExceeded("Quota or rate limits exceeded on Firebase project (HTTP 429): $safeMsg")
                 }
                 combined.contains("api key") || combined.contains("api_key") ||
                 combined.contains("service_disabled") || combined.contains("has not been used in project") ||
                 combined.contains("billing") || combined.contains("401") ||
-                combined.contains("unauthenticated") || combined.contains("permission_denied") -> {
+                combined.contains("unauthenticated") || combined.contains("unauthorized") ||
+                combined.contains("developer_error") || combined.contains("permission_denied") -> {
                     val code = if (combined.contains("401")) 401 else if (combined.contains("400")) 400 else null
                     AiDiagnostic.configOrAuthFailure(
                         details = "Firebase AI Logic authorization or project API configuration failed: ${safeMsg.ifBlank { "Check Firebase AI Logic & SHA config" }}",
@@ -194,7 +199,8 @@ open class GeminiApiService(private val context: Context? = null) {
                     )
                 }
                 combined.contains("404") || combined.contains("not found") ||
-                combined.contains("invalidmodel") || combined.contains("model not found") -> {
+                combined.contains("invalidmodel") || combined.contains("model not found") ||
+                combined.contains("is not supported for generatecontent") -> {
                     AiDiagnostic.modelUnavailable(
                         model = DEFAULT_MODEL,
                         details = "Model $DEFAULT_MODEL / $FALLBACK_MODEL not found or not deployed on Firebase backend (HTTP 404): $safeMsg",
@@ -210,7 +216,7 @@ open class GeminiApiService(private val context: Context? = null) {
                 combined.contains("503") || combined.contains("502") || combined.contains("500") ||
                 combined.contains("504") || combined.contains("service unavailable") ||
                 combined.contains("serverexception") || combined.contains("backend error") ||
-                combined.contains("internal error") -> {
+                combined.contains("internal error") || combined.contains("overloaded") -> {
                     val code = when {
                         combined.contains("503") -> 503
                         combined.contains("502") -> 502
@@ -224,7 +230,7 @@ open class GeminiApiService(private val context: Context? = null) {
                         statusCode = code
                     )
                 }
-                combined.contains("empty") -> {
+                combined.contains("empty") || combined.contains("no candidates") -> {
                     AiDiagnostic.emptyResponse(DEFAULT_MODEL)
                 }
                 else -> {
@@ -427,6 +433,7 @@ open class GeminiApiService(private val context: Context? = null) {
         val accumulated = StringBuilder()
         var lastResponse: GenerateContentResponse? = null
         var streamingError: Throwable? = null
+        var firstChunkAtMs = 0L
 
         try {
             val model = Firebase.ai.generativeModel(
@@ -458,6 +465,9 @@ open class GeminiApiService(private val context: Context? = null) {
                             .replace(Regex("""\[MEMORY:[^\]]*\]?$""", RegexOption.IGNORE_CASE), "")
                             .trimEnd()
                         if (visiblePartial.isNotEmpty()) {
+                            if (firstChunkAtMs == 0L) {
+                                firstChunkAtMs = System.currentTimeMillis()
+                            }
                             emit(
                                 GeminiStreamUpdate.Partial(
                                     accumulatedText = visiblePartial,
@@ -484,11 +494,20 @@ open class GeminiApiService(private val context: Context? = null) {
         if (streamingError == null && fullText.isNotBlank() && lastChunk != null) {
             val parsedFinal = parseGenerateContentResponse(lastChunk, primaryModel)
             val latency = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+            val ttft = if (firstChunkAtMs > 0L) (firstChunkAtMs - startedMs).coerceAtLeast(1L) else latency
             val liveDiag = AiDiagnostic.liveSuccess(primaryModel)
             lastRuntimeDiagnostic = liveDiag
             val sources = parsedFinal?.sources.orEmpty()
-            val usage = parsedFinal?.usageMetrics?.copy(latencyMs = latency, modelUsed = primaryModel)
-                ?: AiUsageMetrics(modelUsed = primaryModel, latencyMs = latency, isEstimated = true)
+            val usage = parsedFinal?.usageMetrics?.copy(
+                latencyMs = latency,
+                timeToFirstTokenMs = ttft,
+                modelUsed = primaryModel
+            ) ?: AiUsageMetrics(
+                modelUsed = primaryModel,
+                latencyMs = latency,
+                timeToFirstTokenMs = ttft,
+                isEstimated = true
+            )
             emit(
                 GeminiStreamUpdate.Completed(
                     GeminiDiagnosticResult(
@@ -503,7 +522,8 @@ open class GeminiApiService(private val context: Context? = null) {
                         searchAttempted = profile.enableSearch,
                         searchToolSucceeded = profile.enableSearch && (parsedFinal?.isGrounded == true || parsedFinal?.searchQueries?.isNotEmpty() == true),
                         rejectedSourceCount = parsedFinal?.rejectedSourceCount ?: 0,
-                        groundedClaimCount = parsedFinal?.groundedClaimCount ?: 0
+                        groundedClaimCount = parsedFinal?.groundedClaimCount ?: 0,
+                        timeToFirstTokenMs = ttft
                     )
                 )
             )
@@ -698,12 +718,17 @@ open class GeminiApiService(private val context: Context? = null) {
                         modelUsed = primaryModel,
                         sources = out.sources,
                         isGrounded = out.isGrounded,
-                        usageMetrics = out.usageMetrics.copy(latencyMs = latency, modelUsed = primaryModel),
+                        usageMetrics = out.usageMetrics.copy(
+                            latencyMs = latency,
+                            timeToFirstTokenMs = latency,
+                            modelUsed = primaryModel
+                        ),
                         latencyMs = latency,
                         searchAttempted = enableSearch,
                         searchToolSucceeded = enableSearch,
                         rejectedSourceCount = out.rejectedSourceCount,
-                        groundedClaimCount = out.groundedClaimCount
+                        groundedClaimCount = out.groundedClaimCount,
+                        timeToFirstTokenMs = latency
                     )
                 }
             }
@@ -795,12 +820,17 @@ open class GeminiApiService(private val context: Context? = null) {
                         modelUsed = fallbackModel,
                         sources = out.sources,
                         isGrounded = out.isGrounded,
-                        usageMetrics = out.usageMetrics.copy(latencyMs = latency, modelUsed = fallbackModel),
+                        usageMetrics = out.usageMetrics.copy(
+                            latencyMs = latency,
+                            timeToFirstTokenMs = latency,
+                            modelUsed = fallbackModel
+                        ),
                         latencyMs = latency,
                         searchAttempted = enableSearch,
                         searchToolSucceeded = enableSearch,
                         rejectedSourceCount = out.rejectedSourceCount,
-                        groundedClaimCount = out.groundedClaimCount
+                        groundedClaimCount = out.groundedClaimCount,
+                        timeToFirstTokenMs = latency
                     )
                 }
             }

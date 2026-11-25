@@ -472,43 +472,12 @@ object WorldKnowledgeEngine {
     )
 
     /**
-     * Resolves an articulate, substantive knowledge response from the curated world knowledge base.
-     * Uses word boundaries for short tokens and picks the highest-scoring topical match.
+     * Resolves an articulate, substantive knowledge response via the unified SemanticKnowledgeRetriever.
      */
     fun findKnowledge(query: String, languageCode: String): String? {
-        val lower = query.lowercase(Locale.ROOT).trim()
-        if (lower.isBlank()) return null
-
-        val isHindi = languageCode.equals("hindi", ignoreCase = true) || query.any { it in '\u0900'..'\u097F' }
-        val isHinglish = languageCode.equals("hinglish", ignoreCase = true)
-
-        var bestEntry: KnowledgeEntry? = null
-        var bestScore = 0
-        for (entry in Entries) {
-            var score = 0
-            for (keyword in entry.keywords) {
-                val matched = if (keyword.length <= 4 && keyword.all { it.isLetterOrDigit() }) {
-                    Regex("""\b${Regex.escape(keyword)}\b""").containsMatchIn(lower)
-                } else {
-                    lower.contains(keyword)
-                }
-                if (matched) {
-                    score += keyword.split(" ").size * 2 + if (keyword.length >= 8) 2 else 1
-                }
-            }
-            if (score > bestScore) {
-                bestScore = score
-                bestEntry = entry
-            }
-        }
-
-        if (bestEntry != null) {
-            return when {
-                isHindi -> bestEntry.hindi
-                isHinglish -> bestEntry.hinglish
-                else -> bestEntry.english
-            }
-        }
-        return com.example.domain.ai.OfflineKnowledgeBase.findCuratedAnswer(query, languageCode)
+        return SemanticKnowledgeRetriever.findBestMatch(
+            query = query,
+            languageCode = languageCode
+        )
     }
 }

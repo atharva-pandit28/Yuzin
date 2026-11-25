@@ -19,31 +19,98 @@ object ScientificMathEngine {
         val rawLower = userMessage.lowercase(Locale.ROOT).trim().removeSuffix("?").removeSuffix(".").trim()
         val name = userName.ifBlank { "Friend" }
 
-        // 1. Quadratic Equations: "solve x^2 - 5x + 6 = 0" or "2x^2 + 3x - 2 = 0"
+        // 1. 2x2 Simultaneous Linear Equations: "2x + y = 7, x - y = 2"
+        evaluateLinearSystem2x2(rawLower)?.let { return it }
+
+        // 2. Quadratic Equations: "solve x^2 - 5x + 6 = 0" or "2x^2 + 3x - 2 = 0"
         evaluateQuadratic(rawLower)?.let { return it }
 
-        // 2. Linear Inequalities: "solve 2x + 4 < 10" or "3x - 5 >= 10"
+        // 3. Linear Inequalities: "solve 2x + 4 < 10" or "3x - 5 >= 10"
         evaluateLinearInequality(rawLower)?.let { return it }
 
-        // 3. Percentages, Percentage Change, Ratios, Compound / Simple Interest
+        // 4. Logarithms: log10(100), log2(32), ln(10)
+        evaluateLogarithm(rawLower)?.let { return it }
+
+        // 5. Percentages, Percentage Change, Ratios, Successive Discounts, Average Speed, Compound / Simple Interest
         evaluatePercentagesAndFinance(rawLower)?.let { return it }
 
-        // 4. Statistics & Combinatorics (mean, median, range, std dev, variance, nCr, nPr)
+        // 6. Statistics & Combinatorics (mean, median, range, std dev, variance, nCr, nPr)
         evaluateStatisticsAndCombinatorics(rawLower)?.let { return it }
 
-        // 5. Geometry & Mensuration (circle, triangle, rectangle, sphere, cylinder, cube, pythagoras)
+        // 7. Geometry & Mensuration (circle, triangle, rectangle, sphere, cylinder, cube, pythagoras)
         evaluateGeometry(rawLower)?.let { return it }
 
-        // 6. Trigonometry: sin(30), cos(60 deg), tan(45)
+        // 8. Trigonometry: sin(30), cos(60 deg), tan(45)
         evaluateTrigonometry(rawLower)?.let { return it }
 
-        // 7. Expanded Unit Conversions (Celsius/Fahrenheit/Kelvin, km/mi/m/ft, km/h <-> m/s, kg/lbs/g, L/mL, J/cal)
+        // 9. Expanded Unit Conversions (Celsius/Fahrenheit/Kelvin, km/mi/m/ft, km/h <-> m/s, kg/lbs/g, L/mL, J/cal)
         evaluateExpandedUnitConversion(rawLower)?.let { return it }
 
-        // 8. Scientific & Physics Equations with dimensional sanity checks
+        // 10. Scientific & Physics Equations with dimensional sanity checks
         evaluateScientificFormula(rawLower, name)?.let { return it }
 
         return null
+    }
+
+    private fun evaluateLinearSystem2x2(lower: String): String? {
+        val eqPattern = Regex("""([+-]?\s*\d*(?:\.\d+)?)\s*x\s*([+-])\s*(\d*(?:\.\d+)?)\s*y\s*=\s*(-?\d+(?:\.\d+)?)""")
+        val matches = eqPattern.findAll(lower).toList()
+        if (matches.size != 2) return null
+
+        fun extractEq(m: MatchResult): Triple<Double, Double, Double>? {
+            val a = parseCoeff(m.groupValues[1].replace(" ", "")) ?: return null
+            val bSign = if (m.groupValues[2] == "-") -1.0 else 1.0
+            val bMag = parseCoeff(m.groupValues[3].replace(" ", "")) ?: return null
+            val b = bSign * bMag
+            val c = m.groupValues[4].toDoubleOrNull() ?: return null
+            return Triple(a, b, c)
+        }
+
+        val eq1 = extractEq(matches[0]) ?: return null
+        val eq2 = extractEq(matches[1]) ?: return null
+        val (a1, b1, c1) = eq1
+        val (a2, b2, c2) = eq2
+
+        val det = a1 * b2 - a2 * b1
+        if (abs(det) < 1e-9) {
+            val consistent = abs(a1 * c2 - a2 * c1) < 1e-9 && abs(b1 * c2 - b2 * c1) < 1e-9
+            return if (consistent) {
+                "Linear System Result: Infinitely many solutions (the two equations represent the same line, determinant = 0)."
+            } else {
+                "Linear System Result: No solution (parallel inconsistent lines, determinant = 0)."
+            }
+        }
+
+        val x = (c1 * b2 - c2 * b1) / det
+        val y = (a1 * c2 - a2 * c1) / det
+        val check1 = a1 * x + b1 * y
+        val check2 = a2 * x + b2 * y
+
+        return "2×2 Linear System Solution:\n" +
+            "• Determinant D = (${fmt(a1)})(${fmt(b2)}) - (${fmt(a2)})(${fmt(b1)}) = ${fmt(det)}\n" +
+            "• Solution: x = ${fmt(x)}, y = ${fmt(y)}\n" +
+            "• [Verified: Eq1 = ${fmt(check1)} (expected ${fmt(c1)}), Eq2 = ${fmt(check2)} (expected ${fmt(c2)})]"
+    }
+
+    private fun evaluateLogarithm(lower: String): String? {
+        val logRegex = Regex("""^(?:what is\s+|calculate\s+|find\s+)?(log10|log2|ln|log)\s*\(?\s*(-?\d+(?:\.\d+)?)\s*\)?$""")
+        val m = logRegex.find(lower) ?: return null
+        val fn = m.groupValues[1]
+        val arg = m.groupValues[2].toDoubleOrNull() ?: return null
+        if (arg <= 0.0) {
+            return "$fn(${fmt(arg)}) is undefined over real numbers because the logarithm argument must be strictly > 0."
+        }
+        val result = when (fn) {
+            "ln" -> kotlin.math.ln(arg)
+            "log2" -> kotlin.math.log2(arg)
+            else -> kotlin.math.log10(arg)
+        }
+        val baseLabel = when (fn) {
+            "ln" -> "base e"
+            "log2" -> "base 2"
+            else -> "base 10"
+        }
+        return "$fn(${fmt(arg)}) ($baseLabel) = ${fmt(result)}."
     }
 
     private fun evaluateQuadratic(lower: String): String? {
@@ -68,16 +135,20 @@ object ScientificMathEngine {
                 val sqrtD = sqrt(discriminant)
                 val x1 = (-b + sqrtD) / twoA
                 val x2 = (-b - sqrtD) / twoA
+                val check1 = a * x1 * x1 + b * x1 + c
+                val check2 = a * x2 * x2 + b * x2 + c
                 "Quadratic Solution (${match.value}):\n" +
                     "• Discriminant Δ = b² - 4ac = ${fmt(b)}² - 4(${fmt(a)})(${fmt(c)}) = ${fmt(discriminant)} (> 0, two distinct real roots)\n" +
                     "• Formula: x = (-b ± √Δ) / 2a\n" +
-                    "• Roots: x = ${fmt(x1)} and x = ${fmt(x2)}"
+                    "• Roots: x = ${fmt(x1)} and x = ${fmt(x2)}\n" +
+                    "• [Verified: f(${fmt(x1)}) = ${fmt(check1)}, f(${fmt(x2)}) = ${fmt(check2)}]"
             }
             abs(discriminant) <= 1e-9 -> {
                 val x = -b / twoA
+                val check = a * x * x + b * x + c
                 "Quadratic Solution (${match.value}):\n" +
                     "• Discriminant Δ = b² - 4ac = 0 (one repeated real root)\n" +
-                    "• Root: x = ${fmt(x)}"
+                    "• Root: x = ${fmt(x)} [Verified: f(${fmt(x)}) = ${fmt(check)}]"
             }
             else -> {
                 val realPart = -b / twoA

@@ -1,8 +1,8 @@
 package com.example.domain.ai
 
 import com.example.data.model.ConversationMessage
+import com.example.domain.knowledge.SemanticKnowledgeRetriever
 import com.example.domain.knowledge.UniversalKnowledgeEngine
-import com.example.domain.knowledge.WorldKnowledgeEngine
 import java.util.Locale
 
 enum class DialogueTransition {
@@ -468,9 +468,8 @@ object DialogueContextTracker {
         // 2. Ordinal or anaphora referent expansion when live Gemini is offline
         val referent = context.resolvedReferent
         if (context.transition == DialogueTransition.ORDINAL_OR_ANAPHORA && !referent.isNullOrBlank()) {
-            // Try curated knowledge on the resolved referent first!
-            val curatedOnReferent = WorldKnowledgeEngine.findKnowledge(referent, lang)
-                ?: OfflineKnowledgeBase.findAnswer(referent, lang)
+            // Try unified semantic knowledge index on the resolved referent first
+            val curatedOnReferent = SemanticKnowledgeRetriever.findBestMatch(referent, lang)
             if (curatedOnReferent != null) {
                 return curatedOnReferent
             }
@@ -488,8 +487,7 @@ object DialogueContextTracker {
             if (lower.contains("disadvantage") || lower.contains("limitation") || lower.contains("downside") ||
                 lower.contains("cons") || lower.contains("nuksan") || lower.contains("kamzor")
             ) {
-                val curatedActive = WorldKnowledgeEngine.findKnowledge(referent, lang)
-                    ?: OfflineKnowledgeBase.findAnswer(referent, lang)
+                val curatedActive = SemanticKnowledgeRetriever.findBestMatch(referent, lang)
                 return when (lang) {
                     "Hindi" -> "\"$referent\" की सीमाएँ या नुकसान देखने के लिए संदर्भ, लागत और व्यावहारिक बाधाओं पर ध्यान देना ज़रूरी है। अभी लाइव कनेक्शन न होने से मैं नए तथ्य नहीं खींच पा रहा—यदि कोई खास पहलू मन में है तो बताओ।"
                     "Hinglish" -> "\"$referent\" ke downsides ya limitations context aur use-case par depend karte hain (jaise cost, complexity, ya reliability trade-offs). Abhi live Gemini connect nahi hai, par agar tum apna exact use-case batao toh hum trade-offs weigh kar sakte hain."
@@ -504,15 +502,13 @@ object DialogueContextTracker {
         // 3. User correction acknowledgment offline
         if (context.transition == DialogueTransition.USER_CORRECTION && !context.correctionOverride.isNullOrBlank()) {
             val target = context.correctionOverride
-            val curatedCorrected = WorldKnowledgeEngine.findKnowledge(target, lang)
-                ?: OfflineKnowledgeBase.findAnswer(target, lang)
+            val curatedCorrected = SemanticKnowledgeRetriever.findBestMatch(target, lang)
             if (curatedCorrected != null) return curatedCorrected
         }
 
         // 4. Topic return offline check
         if (context.transition == DialogueTransition.TOPIC_RETURN && !context.priorTopicAnchor.isNullOrBlank()) {
-            val curatedAnchor = WorldKnowledgeEngine.findKnowledge(context.priorTopicAnchor, lang)
-                ?: OfflineKnowledgeBase.findAnswer(context.priorTopicAnchor, lang)
+            val curatedAnchor = SemanticKnowledgeRetriever.findBestMatch(context.priorTopicAnchor, lang)
             if (curatedAnchor != null) return curatedAnchor
         }
 

@@ -82,7 +82,8 @@ fun ChatScreen(
     onNavigateToHistory: () -> Unit,
     onNavigateToPrivacy: () -> Unit,
     onNavigateToActions: () -> Unit = {},
-    onNavigateToSignIn: () -> Unit = {}
+    onNavigateToSignIn: () -> Unit = {},
+    onNavigateToDiagnostics: () -> Unit = onNavigateToPrivacy
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -389,7 +390,7 @@ fun ChatScreen(
                         ),
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onNavigateToPrivacy() }
+                            .clickable { onNavigateToDiagnostics() }
                             .testTag("chat_ai_status_pill")
                     ) {
                         Text(
@@ -1555,6 +1556,66 @@ private fun MessageBubble(
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Approved Knowledge Library Citations & Evidence Caveat (Phase 26)
+                if (!isUser && message.aiDiagnosticJson.isNotBlank()) {
+                    val parsedDiag = remember(message.aiDiagnosticJson) {
+                        com.example.domain.ai.AiDiagnostic.fromJson(message.aiDiagnosticJson)
+                    }
+                    val knowledgeCitations = parsedDiag?.knowledgeCitations.orEmpty()
+                    val gapSummary = parsedDiag?.knowledgeGapSummary
+                    if (knowledgeCitations.isNotEmpty() || !gapSummary.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.outline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_knowledge_citations_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (knowledgeCitations.isNotEmpty()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Default.LibraryBooks,
+                                            contentDescription = "Approved Knowledge Library Sources",
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Approved Knowledge Sources (${knowledgeCitations.size})",
+                                            color = colors.primary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    knowledgeCitations.take(4).forEach { citationLine ->
+                                        Text(
+                                            text = "• $citationLine",
+                                            color = colors.textPrimary,
+                                            fontSize = 10.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (!gapSummary.isNullOrBlank()) {
+                                    Text(
+                                        text = "Evidence Note: $gapSummary",
+                                        color = colors.textMuted,
+                                        fontSize = 9.sp,
+                                        lineHeight = 13.sp
+                                    )
                                 }
                             }
                         }

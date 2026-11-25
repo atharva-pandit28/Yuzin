@@ -84,13 +84,14 @@ object AiTaskClassifier {
     private val codingStrongMarkers = listOf(
         "```", "fun ", "class ", "interface ", "val ", "var ", "def ", "import ", "SELECT ", "FROM ",
         "nullpointerexception", "stacktrace", "stack trace", "compile error", "syntax error",
-        "gradle", "kotlin", "jetpack compose", "python", "javascript", "typescript", "java ",
-        "c++", "rust ", "golang", "sql ", "regex", "http 403", "http 404", "http 500",
+        "gradle", "kotlin", "jetpack compose", "python", "javascript", "typescript",
+        "c++", "golang", "regex", "http 403", "http 404", "http 500",
         "algorithm", "time complexity", "big o", "binary search", "linked list", "recursion",
         "dependency injection", "rest api", "android architecture",
         "refactor", "debug ", "fix this code", "write a function", "write code", "unit test",
         "api endpoint", "json schema", "coroutines", "stateflow", "room database", "proguard"
     )
+    private val codingLanguageWordRegex = Regex("""\b(rust|java|sql)\b""")
 
     private val mathStrongMarkers = listOf(
         "calculate", "solve ", "equation", "derivative", "integral", "calculus", "algebra",
@@ -130,7 +131,8 @@ object AiTaskClassifier {
         userMessage: String,
         recentMessages: List<ConversationMessage> = emptyList(),
         researchMode: ResearchMode = ResearchMode.AUTO,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        precomputedDialogueContext: DialogueContext? = null
     ): TaskClassification {
         val trimmed = userMessage.trim()
         val lower = trimmed.lowercase(Locale.ROOT)
@@ -169,7 +171,7 @@ object AiTaskClassifier {
         }
 
         val isDistress = PersonalityPromptBuilder.isDistressContext(trimmed)
-        val dialogueContext = DialogueContextTracker.analyze(
+        val dialogueContext = precomputedDialogueContext ?: DialogueContextTracker.analyze(
             userMessage = trimmed,
             recentMessages = recentMessages,
             profileLanguage = "English",
@@ -235,7 +237,7 @@ object AiTaskClassifier {
             !lower.contains("exception") && !lower.contains("stacktrace") &&
             (lower.contains("compare ") || lower.contains(" vs ") || lower.contains("trade-off") ||
                 lower.contains("tradeoff") || lower.contains("pros and cons") || lower.contains("should i choose"))
-        if (!isArchitecturalComparison && (hasCodeSyntax || codingStrongMarkers.any { lower.contains(it) })) {
+        if (!isArchitecturalComparison && (hasCodeSyntax || codingLanguageWordRegex.containsMatchIn(lower) || codingStrongMarkers.any { lower.contains(it) })) {
             val isComplexCode = trimmed.length > 220 ||
                 lower.contains("debug") || lower.contains("architecture") ||
                 lower.contains("error") || lower.contains("exception") ||

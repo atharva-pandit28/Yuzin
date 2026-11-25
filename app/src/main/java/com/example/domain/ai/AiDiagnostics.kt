@@ -26,7 +26,9 @@ data class AiDiagnostic(
     val isLiveGemini: Boolean = (code == AiDiagnosticCode.LIVE_SUCCESS),
     val modelAttempted: String? = null,
     val httpStatusCode: Int? = null,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val knowledgeCitations: List<String> = emptyList(),
+    val knowledgeGapSummary: String? = null
 ) {
     val isLiveVerified: Boolean
         get() = isLiveGemini && code == AiDiagnosticCode.LIVE_SUCCESS
@@ -46,6 +48,23 @@ data class AiDiagnostic(
         AiDiagnosticCode.OFFLINE_LOCAL_MODE -> "Using Yuzin's offline local engine."
         AiDiagnosticCode.BUDGET_EXCEEDED -> "Configured AI token budget limit reached."
     }
+
+    fun categoryDisplayName(): String = when (code) {
+        AiDiagnosticCode.LIVE_SUCCESS -> "Live Gemini Connected"
+        AiDiagnosticCode.FIREBASE_NOT_INITIALIZED,
+        AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE -> "Configuration / Authentication Failure"
+        AiDiagnosticCode.APP_CHECK_FAILURE -> "App Check Failure"
+        AiDiagnosticCode.NETWORK_FAILURE,
+        AiDiagnosticCode.REQUEST_TIMEOUT -> "Network Failure"
+        AiDiagnosticCode.MODEL_UNAVAILABLE -> "Model Unavailable"
+        AiDiagnosticCode.QUOTA_EXCEEDED -> "Rate Limited"
+        AiDiagnosticCode.SERVICE_UNAVAILABLE -> "Service Unavailable"
+        AiDiagnosticCode.EMPTY_RESPONSE -> "Empty Response"
+        AiDiagnosticCode.UNKNOWN_AI_FAILURE -> "Unknown Failure"
+        AiDiagnosticCode.OFFLINE_LOCAL_MODE -> "Offline Local Mode"
+        AiDiagnosticCode.BUDGET_EXCEEDED -> "Budget Exceeded"
+    }
+
     fun toJson(): String {
         val obj = JSONObject()
         obj.put("code", code.name)
@@ -56,6 +75,14 @@ data class AiDiagnostic(
         if (modelAttempted != null) obj.put("modelAttempted", modelAttempted)
         if (httpStatusCode != null) obj.put("httpStatusCode", httpStatusCode)
         obj.put("timestampMs", timestampMs)
+        if (knowledgeCitations.isNotEmpty()) {
+            val arr = org.json.JSONArray()
+            knowledgeCitations.forEach { arr.put(it) }
+            obj.put("knowledgeCitations", arr)
+        }
+        if (!knowledgeGapSummary.isNullOrBlank()) {
+            obj.put("knowledgeGapSummary", knowledgeGapSummary)
+        }
         return obj.toString()
     }
 
@@ -70,6 +97,11 @@ data class AiDiagnostic(
                 } catch (_: Exception) {
                     AiDiagnosticCode.OFFLINE_LOCAL_MODE
                 }
+                val citations = if (obj.has("knowledgeCitations")) {
+                    val arr = obj.optJSONArray("knowledgeCitations")
+                    if (arr != null) (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+                    else emptyList()
+                } else emptyList()
                 AiDiagnostic(
                     code = code,
                     summary = obj.optString("summary", "Status"),
@@ -78,7 +110,9 @@ data class AiDiagnostic(
                     isLiveGemini = obj.optBoolean("isLiveGemini", false),
                     modelAttempted = if (obj.has("modelAttempted")) obj.getString("modelAttempted") else null,
                     httpStatusCode = if (obj.has("httpStatusCode")) obj.getInt("httpStatusCode") else null,
-                    timestampMs = obj.optLong("timestampMs", System.currentTimeMillis())
+                    timestampMs = obj.optLong("timestampMs", System.currentTimeMillis()),
+                    knowledgeCitations = citations,
+                    knowledgeGapSummary = if (obj.has("knowledgeGapSummary")) obj.optString("knowledgeGapSummary").takeIf { it.isNotBlank() } else null
                 )
             } catch (_: Exception) {
                 null

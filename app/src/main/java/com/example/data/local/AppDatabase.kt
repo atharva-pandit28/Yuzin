@@ -10,11 +10,20 @@ import com.example.data.model.ActionHistoryItem
 import com.example.data.model.ActiveTimer
 import com.example.data.model.ConversationMessage
 import com.example.data.model.ConversationSession
+import com.example.data.model.KnowledgeChunkEntity
+import com.example.data.model.KnowledgeDocumentEntity
+import com.example.data.model.KnowledgeIngestionJobEntity
+import com.example.data.model.LiveInfoSourceEntity
 import com.example.data.model.MemoryItem
 import com.example.data.model.OwnerProfileSnapshot
 import com.example.data.model.ProactiveFollowUp
+import com.example.data.model.RegisteredModelEntity
 import com.example.data.model.ScheduledReminder
 import com.example.data.model.SyncConflictEntity
+import com.example.data.model.TrainingAuditEventEntity
+import com.example.data.model.TrainingBudgetPolicyEntity
+import com.example.data.model.TrainingDatasetEntity
+import com.example.data.model.TrainingJobEntity
 import com.example.data.model.UserNote
 import com.example.data.model.UserProfile
 import com.example.data.model.UserTask
@@ -32,9 +41,18 @@ import com.example.data.model.UserTask
         ActiveTimer::class,
         ProactiveFollowUp::class,
         OwnerProfileSnapshot::class,
-        SyncConflictEntity::class
+        SyncConflictEntity::class,
+        TrainingDatasetEntity::class,
+        RegisteredModelEntity::class,
+        TrainingJobEntity::class,
+        TrainingBudgetPolicyEntity::class,
+        TrainingAuditEventEntity::class,
+        KnowledgeDocumentEntity::class,
+        KnowledgeChunkEntity::class,
+        KnowledgeIngestionJobEntity::class,
+        LiveInfoSourceEntity::class
     ],
-    version = 13,
+    version = 15,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -48,6 +66,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun reminderDao(): ReminderDao
     abstract fun followUpDao(): ProactiveFollowUpDao
     abstract fun accountSyncDao(): AccountSyncDao
+    abstract fun trainingLabDao(): TrainingLabDao
+    abstract fun knowledgeStudioDao(): KnowledgeStudioDao
 
     companion object {
         @Volatile
@@ -386,6 +406,250 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS training_datasets (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        domain TEXT NOT NULL,
+                        datasetType TEXT NOT NULL,
+                        language TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        provenance TEXT NOT NULL,
+                        license TEXT NOT NULL,
+                        fileFormat TEXT NOT NULL,
+                        storageReference TEXT NOT NULL,
+                        fileSizeBytes INTEGER NOT NULL,
+                        recordCount INTEGER NOT NULL,
+                        version TEXT NOT NULL,
+                        checksumSha256 TEXT NOT NULL,
+                        privacyClassification TEXT NOT NULL,
+                        validationStatus TEXT NOT NULL,
+                        validationNotes TEXT NOT NULL,
+                        lifecycleStatus TEXT NOT NULL,
+                        privateConversationOptInConfirmed INTEGER NOT NULL,
+                        ingestionPreparationJson TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL DEFAULT 'LOCAL_ONLY'
+                    )""".trimIndent()
+                )
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS training_models (
+                        modelKey TEXT PRIMARY KEY NOT NULL,
+                        modelId TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        provider TEXT NOT NULL,
+                        architecture TEXT NOT NULL,
+                        parameterCount TEXT NOT NULL,
+                        modelFormat TEXT NOT NULL,
+                        quantization TEXT NOT NULL,
+                        contextWindow INTEGER NOT NULL,
+                        supportedLanguagesJson TEXT NOT NULL,
+                        license TEXT NOT NULL,
+                        sourceRepository TEXT NOT NULL,
+                        version TEXT NOT NULL,
+                        parentModelId TEXT,
+                        parentModelVersion TEXT,
+                        trainingDatasetRefsJson TEXT NOT NULL,
+                        fineTuningMethod TEXT NOT NULL,
+                        evaluationResultsJson TEXT NOT NULL,
+                        deploymentEndpointRef TEXT NOT NULL,
+                        lifecycleStatus TEXT NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL DEFAULT 'LOCAL_ONLY'
+                    )""".trimIndent()
+                )
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS training_jobs (
+                        jobId TEXT PRIMARY KEY NOT NULL,
+                        jobName TEXT NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        baseModelId TEXT NOT NULL,
+                        baseModelVersion TEXT NOT NULL,
+                        datasetRefsJson TEXT NOT NULL,
+                        trainingMethod TEXT NOT NULL,
+                        hyperparametersJson TEXT NOT NULL,
+                        hardwareProfile TEXT NOT NULL,
+                        estimatedDurationMinutes INTEGER NOT NULL,
+                        estimatedCostUsd REAL NOT NULL,
+                        actualCostUsd REAL,
+                        actualBillingSource TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        statusReason TEXT NOT NULL,
+                        workerEndpointConfigured INTEGER NOT NULL,
+                        logsJson TEXT NOT NULL,
+                        outputArtifactRef TEXT NOT NULL,
+                        outputModelVersion TEXT NOT NULL,
+                        evaluationResultJson TEXT NOT NULL,
+                        userConfirmedBillableAction INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        startedAt INTEGER,
+                        completedAt INTEGER,
+                        syncStatus TEXT NOT NULL DEFAULT 'LOCAL_ONLY'
+                    )""".trimIndent()
+                )
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS training_budget_policies (
+                        ownerId TEXT PRIMARY KEY NOT NULL,
+                        trainingExecutionEnabled INTEGER NOT NULL,
+                        monthlyBudgetUsd REAL NOT NULL,
+                        monthlySpentUsd REAL NOT NULL,
+                        perJobSpendLimitUsd REAL NOT NULL,
+                        maxGpuDurationMinutes INTEGER NOT NULL,
+                        maxConcurrentJobs INTEGER NOT NULL,
+                        jobTimeoutMinutes INTEGER NOT NULL,
+                        requireExplicitBillableConfirmation INTEGER NOT NULL,
+                        allowPrivateConversationTrainingOptIn INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )""".trimIndent()
+                )
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS training_audit_events (
+                        eventId TEXT PRIMARY KEY NOT NULL,
+                        actorUid TEXT NOT NULL,
+                        actorRole TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        targetType TEXT NOT NULL,
+                        targetId TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        timestampMillis INTEGER NOT NULL
+                    )""".trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS knowledge_documents (
+                        docId TEXT PRIMARY KEY NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        datasetId TEXT NOT NULL,
+                        datasetVersion TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        authorOrPublisher TEXT,
+                        publicationDate TEXT,
+                        importDateMillis INTEGER NOT NULL,
+                        language TEXT NOT NULL,
+                        domainTitle TEXT NOT NULL,
+                        mappedKnowledgeDomain TEXT NOT NULL,
+                        topic TEXT NOT NULL,
+                        license TEXT NOT NULL,
+                        provenance TEXT NOT NULL,
+                        fileFormat TEXT NOT NULL,
+                        fileName TEXT NOT NULL,
+                        fileSizeBytes INTEGER NOT NULL,
+                        contentHashSha256 TEXT NOT NULL,
+                        extractedCharCount INTEGER NOT NULL,
+                        chunkCount INTEGER NOT NULL,
+                        qualityScore REAL NOT NULL,
+                        reliabilityTier TEXT NOT NULL,
+                        validationIssuesJson TEXT NOT NULL,
+                        approvalStatus TEXT NOT NULL,
+                        latestStage TEXT NOT NULL,
+                        pipelineStatus TEXT NOT NULL,
+                        errorMessage TEXT,
+                        privacyClassification TEXT NOT NULL,
+                        privateConversationOptInConfirmed INTEGER NOT NULL,
+                        duplicateOfDocId TEXT,
+                        duplicateSimilarity REAL NOT NULL,
+                        trainingExportEligible INTEGER NOT NULL,
+                        summaryExcerpt TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL DEFAULT 'LOCAL_ONLY'
+                    )""".trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_knowledge_documents_ownerId_approvalStatus ON knowledge_documents(ownerId, approvalStatus)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_knowledge_documents_ownerId_contentHashSha256 ON knowledge_documents(ownerId, contentHashSha256)")
+
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS knowledge_chunks (
+                        chunkId TEXT PRIMARY KEY NOT NULL,
+                        docId TEXT NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        datasetId TEXT NOT NULL,
+                        datasetVersion TEXT NOT NULL,
+                        ordinal INTEGER NOT NULL,
+                        sectionTitle TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        contentHashSha256 TEXT NOT NULL,
+                        domainTitle TEXT NOT NULL,
+                        mappedKnowledgeDomain TEXT NOT NULL,
+                        language TEXT NOT NULL,
+                        sourceLabel TEXT NOT NULL,
+                        authorOrPublisher TEXT,
+                        publicationDate TEXT,
+                        importDateMillis INTEGER NOT NULL,
+                        keywordsJson TEXT NOT NULL,
+                        confidenceScore REAL NOT NULL,
+                        reliabilityScore REAL NOT NULL,
+                        approvalStatus TEXT NOT NULL,
+                        isPublishedToIndex INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )""".trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_knowledge_chunks_ownerId_isPublishedToIndex ON knowledge_chunks(ownerId, isPublishedToIndex)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_knowledge_chunks_docId ON knowledge_chunks(docId)")
+
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS knowledge_ingestion_jobs (
+                        jobId TEXT PRIMARY KEY NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        docId TEXT NOT NULL,
+                        datasetId TEXT NOT NULL,
+                        fileName TEXT NOT NULL,
+                        fileFormat TEXT NOT NULL,
+                        fileSizeBytes INTEGER NOT NULL,
+                        currentStage TEXT NOT NULL,
+                        stageStatusesJson TEXT NOT NULL,
+                        progressPercent INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        errorMessage TEXT,
+                        retryCount INTEGER NOT NULL,
+                        startedAt INTEGER NOT NULL,
+                        completedAt INTEGER,
+                        updatedAt INTEGER NOT NULL
+                    )""".trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_knowledge_ingestion_jobs_ownerId_updatedAt ON knowledge_ingestion_jobs(ownerId, updatedAt)")
+
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS live_info_sources (
+                        sourceId TEXT PRIMARY KEY NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        endpointBaseUrl TEXT NOT NULL,
+                        licenseAndTerms TEXT NOT NULL,
+                        refreshIntervalMinutes INTEGER NOT NULL,
+                        rateLimitPerHour INTEGER NOT NULL,
+                        freshnessSlaMinutes INTEGER NOT NULL,
+                        requiresApiKey INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        statusNote TEXT NOT NULL,
+                        lastSyncAttemptAt INTEGER,
+                        updateHistoryJson TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        syncStatus TEXT NOT NULL DEFAULT 'LOCAL_ONLY'
+                    )""".trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_live_info_sources_ownerId_updatedAt ON live_info_sources(ownerId, updatedAt)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -405,7 +669,9 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
-                        MIGRATION_12_13
+                        MIGRATION_12_13,
+                        MIGRATION_13_14,
+                        MIGRATION_14_15
                     )
                     .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()

@@ -51,10 +51,12 @@ object ResearchPlanner {
     )
 
     private val followUpMarkers = listOf(
-        "those sources", "that source", "what did they say", "summarize that",
-        "explain that part", "elaborate on that", "more detail on", "what about the second",
-        "why did that happen", "tell me more", "go deeper on that", "what does it mean",
-        "iske baare mein", "aur batao", "ispar aur", "samjhao isko"
+        "those sources", "that source", "that report", "the report", "that study", "the study",
+        "that article", "the article", "from that", "second point", "first point",
+        "what did they say", "summarize that", "explain that part", "elaborate on that",
+        "more detail on", "what about the second", "why did that happen", "tell me more",
+        "go deeper on that", "what does it mean", "iske baare mein", "aur batao",
+        "ispar aur", "samjhao isko"
     )
 
     private val cjpAndCivicKeywords = listOf(

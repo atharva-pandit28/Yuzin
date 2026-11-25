@@ -19,11 +19,11 @@ object SourceEvaluationEngine {
     )
 
     private val conflictMarkers = listOf(
-        "conflicting reports", "disputed", "contradict", "contradicts", "contrary to",
-        "however,", "on the other hand", "critics argue", "supporters argue",
-        "opponents contend", "remains contested", "mixed findings", "inconclusive",
-        "denied the claim", "rejected the allegation", "officials denied",
-        "differing accounts", "diverging estimates"
+        "conflicting reports", "conflicting", "disagree", "disagrees", "disputed",
+        "contradict", "contradicts", "contrary to", "however,", "on the other hand",
+        "critics argue", "supporters argue", "opponents contend", "remains contested",
+        "mixed findings", "inconclusive", "denied the claim", "rejected the allegation",
+        "officials denied", "differing accounts", "diverging estimates", "diverging"
     )
 
     private val unconfirmedMarkers = listOf(
@@ -283,7 +283,7 @@ object SourceEvaluationEngine {
             caveats.add("Supported by a single independent domain (${uniqueDomains.firstOrNull() ?: "web"}); treat single-source reporting cautiously.")
         }
         if (hasConflicts) {
-            caveats.add("Sources or findings indicate differing accounts or contested perspectives.")
+            caveats.add("Sources or findings indicate conflicting or differing accounts across contested perspectives.")
         }
         if (hasAllegations) {
             caveats.add("Includes developing, preliminary, or unconfirmed reports—distinguish allegations from settled facts.")
@@ -343,8 +343,8 @@ object SourceEvaluationEngine {
 
     private fun detectCrossSourceSentimentDivergence(sources: List<ResearchSource>): Boolean {
         if (sources.size < 2) return false
-        val affirmative = listOf("approved", "confirmed", "upheld", "passed", "effective", "safe", "succeeded")
-        val negative = listOf("rejected", "overturned", "struck down", "blocked", "denied", "ineffective", "failed", "withdrawn")
+        val affirmative = listOf("approved", "confirmed", "upheld", "passed", "effective", "safe", "succeeded", "rose", "increased", "grew", "surged")
+        val negative = listOf("rejected", "overturned", "struck down", "blocked", "denied", "ineffective", "failed", "withdrawn", "declined", "fell", "dropped", "shrank")
         var hasPos = false
         var hasNeg = false
         for (src in sources) {

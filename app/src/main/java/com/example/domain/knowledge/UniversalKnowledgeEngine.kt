@@ -200,7 +200,8 @@ data class KnowledgeQueryAnalysis(
     val crossSubjectLinks: List<ThematicLink>,
     val falsePremise: FalsePremiseAnalysis?,
     val followUpDirective: AdaptiveFollowUpDirective,
-    val suggestedLanguageOverride: String? = followUpDirective.languageOverride
+    val suggestedLanguageOverride: String? = followUpDirective.languageOverride,
+    val isCybersecurityEducation: Boolean = false
 ) {
     fun buildPromptDirective(includeFullPedagogy: Boolean = true): String {
         val sb = StringBuilder()
@@ -223,15 +224,27 @@ data class KnowledgeQueryAnalysis(
             }
         }
 
+        if (isCybersecurityEducation) {
+            sb.appendLine("CYBERSECURITY EDUCATION BOUNDARY (DEFENSIVE ONLY):")
+            sb.appendLine("- Explain defensive security principles (encryption, least privilege, Zero Trust, MFA, input sanitization) strictly for educational defense—never provide exploit payloads.")
+            sb.appendLine()
+        }
+
         if (includeFullPedagogy) {
             val crossFieldList = if (secondaryDomains.isNotEmpty()) {
                 " | Interdisciplinary intersections: ${secondaryDomains.joinToString(", ") { it.title }}"
             } else ""
 
             sb.appendLine("UNIVERSAL KNOWLEDGE ARCHITECTURE:")
-            sb.appendLine("- Primary Domain: ${primaryDomain.title} [Field: ${legacyField.title}]$crossFieldList")
+            val domainLabel = if (isCybersecurityEducation) "${primaryDomain.title} (Cybersecurity Education)" else primaryDomain.title
+            sb.appendLine("- Primary Domain: $domainLabel [Field: ${legacyField.title}]$crossFieldList")
             sb.appendLine("- Question Type: ${questionType.label} | Depth: ${targetDepth.levelName} (${targetDepth.description})")
-            sb.appendLine("- Domain Rigor: ${primaryDomain.rigorRule}")
+            val effectiveRigor = if (isCybersecurityEducation) {
+                "DEFENSIVE ONLY: Focus on defensive cybersecurity principles (encryption, least privilege, Zero Trust, MFA, input sanitization) strictly for educational defense—never provide exploit payloads."
+            } else {
+                primaryDomain.rigorRule
+            }
+            sb.appendLine("- Domain Rigor: $effectiveRigor")
 
             when (questionType) {
                 QuestionType.DIRECT_FACTUAL ->
@@ -332,6 +345,7 @@ object UniversalKnowledgeEngine {
             subTopics = subTopics,
             taskCategory = taskCategory
         )
+        val isCybersecurity = isCybersecurityQuery(effectiveTopicQuery)
         val links = CrossSubjectConnector.findRelevantLinks(effectiveTopicQuery, legacyField)
 
         return KnowledgeQueryAnalysis(
@@ -346,7 +360,19 @@ object UniversalKnowledgeEngine {
             subTopics = subTopics,
             crossSubjectLinks = links,
             falsePremise = falsePremise,
-            followUpDirective = followUp
+            followUpDirective = followUp,
+            isCybersecurityEducation = isCybersecurity
+        )
+    }
+
+    fun isCybersecurityQuery(query: String): Boolean {
+        val lower = query.lowercase(Locale.ROOT)
+        return hasAny(
+            lower,
+            "cybersecurity", "cyber security", "phishing", "ransomware", "zero trust", "zero-trust",
+            "sql injection", "multi-factor authentication", "mfa", "two-factor", "passkey",
+            "encryption", "aes-256", "tls handshake", "firewall", "malware", "defense in depth",
+            "साइबर सुरक्षा", "एन्क्रिप्शन", "फ़िशिंग"
         )
     }
 
@@ -354,6 +380,10 @@ object UniversalKnowledgeEngine {
         val lower = query.lowercase(Locale.ROOT).trim()
 
         // Explicit priority checks across all 20 domains (most specific technical/professional first)
+        if (isCybersecurityQuery(lower)) {
+            return KnowledgeDomain.CS_PROGRAMMING
+        }
+
         if (taskCategory == AiTaskCategory.PROGRAMMING_CODE ||
             hasAny(lower, "kotlin", "python", "java ", "javascript", "typescript", "c++", "rust ", "algorithm", "data structure", "big o", "binary search", "compiler", "operating system", "concurrency", "coroutine", "database", "sql", "ram ", "storage", "ssd", "programming", "software engineering", "api ")
         ) {
@@ -484,13 +514,14 @@ object UniversalKnowledgeEngine {
 
         // 1. Geocentric false premise
         if ((lower.contains("sun revolve around the earth") || lower.contains("sun revolves around the earth") ||
-                lower.contains("sun go around the earth") || lower.contains("sun goes around the earth")) &&
-            !lower.contains("not revolve")
+                lower.contains("sun go around the earth") || lower.contains("sun goes around the earth") ||
+                lower.contains("sun orbit the earth") || lower.contains("sun orbits the earth")) &&
+            !lower.contains("not revolve") && !lower.contains("not orbit")
         ) {
             return FalsePremiseAnalysis(
                 hasFalsePremise = true,
                 topic = "Heliocentrism vs Geocentrism",
-                correctionSummary = "The Sun does not revolve around Earth—Earth (and the other planets) orbits the Sun (~149.6 million km away, 365.25 days per orbit), while Earth's 24-hour axial rotation creates the apparent daily motion of the Sun across our sky."
+                correctionSummary = "The Sun does not revolve around Earth—Earth orbits the Sun (along with the other planets, ~149.6 million km away, 365.25 days per orbit), while Earth's 24-hour axial rotation creates the apparent daily motion of the Sun across our sky."
             )
         }
 
@@ -505,7 +536,7 @@ object UniversalKnowledgeEngine {
 
         // 3. Antibiotics vs viruses
         if ((lower.contains("antibiotic") || lower.contains("antibiotics")) &&
-            (lower.contains("virus") || lower.contains("viruses") || lower.contains("common cold") || lower.contains("flu")) &&
+            (lower.contains("virus") || lower.contains("viruses") || lower.contains("viral") || lower.contains("cold") || lower.contains("flu")) &&
             (lower.contains("cure") || lower.contains("kill") || lower.contains("treat") || lower.contains("work against") || lower.contains("why do"))
         ) {
             return FalsePremiseAnalysis(
@@ -586,6 +617,78 @@ object UniversalKnowledgeEngine {
                 hasFalsePremise = true,
                 topic = "Division by Zero",
                 correctionSummary = "In standard real and complex arithmetic, division by zero is undefined—not equal to infinity. If 1/0 = ∞ were treated as an ordinary number, arithmetic consistency collapses (allowing invalid proofs like 1 = 2)."
+            )
+        }
+
+        // 11. Deoxygenated blood is blue myth (EN + HI/Hinglish)
+        if ((lower.contains("blood") || lower.contains("khoon") || lower.contains("खून")) &&
+            (lower.contains("blue") || lower.contains("neela") || lower.contains("नीला")) &&
+            (lower.contains("vein") || lower.contains("oxygen") || lower.contains("nasa") || lower.contains("नस"))
+        ) {
+            return FalsePremiseAnalysis(
+                hasFalsePremise = true,
+                topic = "Color of Human Blood",
+                correctionSummary = "Human blood is NEVER blue inside the body. Oxygen-rich blood is bright red and oxygen-poor venous blood is dark crimson red; veins look bluish through skin only because red wavelengths absorb while shorter blue wavelengths scatter back from subcutaneous tissue."
+            )
+        }
+
+        // 12. Dark side of the Moon never sees sunlight
+        if (lower.contains("dark side of the moon") &&
+            (lower.contains("never gets sunlight") || lower.contains("always dark") || lower.contains("no sunlight") ||
+                lower.contains("receive sunlight") || lower.contains("receives sunlight") ||
+                lower.contains("get sunlight") || lower.contains("gets sunlight") ||
+                lower.contains("permanently dark") || lower.contains("no light"))
+        ) {
+            return FalsePremiseAnalysis(
+                hasFalsePremise = true,
+                topic = "Far Side of the Moon Illumination",
+                correctionSummary = "The 'far side' of the Moon receives just as much sunlight over a lunar month as the near side—it is unseen from Earth because of tidal locking (same ~27.3-day orbital and rotational period), not permanent darkness."
+            )
+        }
+
+        // 13. Summer happens because Earth is closer to the Sun (EN + HI/Hinglish)
+        if ((lower.contains("summer") || lower.contains("garmi") || lower.contains("गर्मी")) &&
+            (lower.contains("closer to the sun") || lower.contains("closest to the sun") || lower.contains("suraj ke paas") || lower.contains("सूर्य के पास"))
+        ) {
+            return FalsePremiseAnalysis(
+                hasFalsePremise = true,
+                topic = "Cause of Earth's Seasons (Axial Tilt)",
+                correctionSummary = "Earth's seasons are NOT caused by distance to the Sun—Earth's ~23.5° axial tilt changes the angle and duration of sunlight hitting each hemisphere (in fact, Earth reaches perihelion/closest approach in early January during Northern Hemisphere winter)."
+            )
+        }
+
+        // 14. Sugar causes ADHD / clinical hyperactivity myth
+        if (lower.contains("sugar") && (lower.contains("hyperactive") || lower.contains("adhd"))) {
+            return FalsePremiseAnalysis(
+                hasFalsePremise = true,
+                topic = "Sugar and Childhood Hyperactivity",
+                correctionSummary = "Double-blind controlled trials consistently find that dietary sugar does NOT cause hyperactivity or ADHD—perceived excitement at parties typically stems from social context and parent expectation bias."
+            )
+        }
+
+        // 15. Microwave ovens make food radioactive myth
+        if (lower.contains("microwave") && (lower.contains("radioactive") || lower.contains("nuclear radiation"))) {
+            return FalsePremiseAnalysis(
+                hasFalsePremise = true,
+                topic = "Non-Ionizing Microwave Heating",
+                correctionSummary = "Microwave ovens do NOT make food radioactive. They emit non-ionizing ~2.45 GHz electromagnetic waves that rotate polar water molecules to heat food via dielectric friction—lacking the energy to alter atomic nuclei or DNA."
+            )
+        }
+
+        // 16. Hinglish / Hindi geocentric & 10% brain & flat earth checks
+        val isHindiOrHinglishGeocentric = (lower.contains("suraj") || lower.contains("surya") || lower.contains("सूर्य") || lower.contains("सूरज")) &&
+            (lower.contains("dharti") || lower.contains("prithvi") || lower.contains("पृथ्वी") || lower.contains("धरती")) &&
+            (lower.contains("chakkar") || lower.contains("ghoom") || lower.contains("चारों ओर") || lower.contains("घूम"))
+        val isHindiOrHinglishBrainMyth = (lower.contains("dimag") || lower.contains("dimaag") || lower.contains("दिमाग") || lower.contains("मस्तिष्क")) &&
+            (lower.contains("10%") || lower.contains("10 percent") || lower.contains("10 प्रतिशत") || lower.contains("दस प्रतिशत"))
+        val isHindiOrHinglishFlatEarth = (lower.contains("dharti") || lower.contains("prithvi") || lower.contains("पृथ्वी") || lower.contains("धरती")) &&
+            (lower.contains("chapti") || lower.contains("flat") || lower.contains("चपटी"))
+
+        if (isHindiOrHinglishGeocentric || isHindiOrHinglishBrainMyth || isHindiOrHinglishFlatEarth) {
+            return FalsePremiseAnalysis(
+                hasFalsePremise = true,
+                topic = "Scientific Misconception Clarification",
+                correctionSummary = "Verified science confirms Earth (an oblate spheroid) orbits the Sun (~149.6M km), and fMRI neuroimaging proves humans actively use virtually 100% of their brain—not just 10%."
             )
         }
 
@@ -710,8 +813,11 @@ object UniversalKnowledgeEngine {
         // 3. "Explain in Hinglish / Hindi" or "Explain like I am a beginner" over a known anchor topic
         if (anchorTopic.isNotBlank()) {
             val topicMath = OfflineKnowledgeBase.evaluateMathQuery(anchorTopic, userName)
-            val topicCurated = WorldKnowledgeEngine.findKnowledge(anchorTopic, targetLang)
-                ?: OfflineKnowledgeBase.findAnswer(anchorTopic, targetLang)
+            val topicCurated = SemanticKnowledgeRetriever.findBestMatch(
+                query = anchorTopic,
+                languageCode = targetLang,
+                preferredDomain = analysis.primaryDomain
+            )
 
             if (ExplanationStyle.TEST_UNDERSTANDING in analysis.styleModifiers) {
                 return when (targetLang) {

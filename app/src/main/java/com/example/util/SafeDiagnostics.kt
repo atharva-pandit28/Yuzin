@@ -14,6 +14,9 @@ import com.example.data.model.SyncStatusSummary
 import com.example.data.model.UserProfile
 import com.example.domain.ai.AiDiagnostic
 import com.example.domain.speech.SpeechRecognitionState
+import com.example.domain.training.TrainingLabCheckStatus
+import com.example.domain.training.TrainingLabDiagnosticCheck
+import com.example.domain.training.TrainingSecurityPolicy
 import com.example.domain.wake.WakeServiceStatus
 import com.google.firebase.FirebaseApp
 import java.text.SimpleDateFormat
@@ -90,7 +93,13 @@ data class SafeDiagnosticsSnapshot(
     val aiSearchFallbacksToday: Int = 0,
     val lastErrorCategory: String = "NONE",
     val lastErrorTimestampMillis: Long? = null,
-    val checks: List<DiagnosticCheckItem> = emptyList()
+    val checks: List<DiagnosticCheckItem> = emptyList(),
+    val trainingLabSummary: String = "NOT_CONFIGURED",
+    val trainingLabChecks: List<TrainingLabDiagnosticCheck> = emptyList(),
+    val ragEmbeddingStatus: String = "EMBEDDING_PROVIDER_NOT_CONFIGURED",
+    val ragApprovedLibraryChunksCount: Int = 0,
+    val ragCrossLanguageSupport: String = "English, Hindi, Hinglish + Scientific Terms",
+    val ragKnowledgeGapsCount: Int = 0
 ) {
     fun formatHumanReadableReport(): String {
         val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss 'UTC'", Locale.US).apply {
@@ -156,6 +165,22 @@ data class SafeDiagnosticsSnapshot(
             appendLine("[Last Error Summary]")
             appendLine("Category: $lastErrorCategory")
             appendLine("Timestamp: $errorTimeStr")
+            if (trainingLabChecks.isNotEmpty()) {
+                appendLine()
+                appendLine("[AI Training Lab Readiness ($trainingLabSummary)]")
+                trainingLabChecks.forEach { check ->
+                    appendLine("- ${check.title} [${check.status.name}]: ${TrainingSecurityPolicy.redactSensitiveText(check.summary, 200)}")
+                    if (check.guidance.isNotBlank()) {
+                        appendLine("  Guidance: ${TrainingSecurityPolicy.redactSensitiveText(check.guidance, 180)}")
+                    }
+                }
+            }
+            appendLine()
+            appendLine("[Knowledge Intelligence & RAG]")
+            appendLine("Embedding Provider: $ragEmbeddingStatus")
+            appendLine("Approved Library Chunks Indexed: $ragApprovedLibraryChunksCount")
+            appendLine("Cross-Language Pipeline: $ragCrossLanguageSupport")
+            appendLine("Detected Knowledge Gaps: $ragKnowledgeGapsCount")
             appendLine()
             appendLine("Privacy Notice: Zero messages, memories, contacts, phone numbers, UIDs, emails, tokens, or keys are included.")
         }.trim()
@@ -182,6 +207,7 @@ object SafeDiagnosticsCollector {
         latestAiDiagnostic: AiDiagnostic? = null,
         aiUsageSnapshot: com.example.domain.ai.AiUsageSnapshot? = null,
         ttsQualityLabel: String = "Auto (Best Available)",
+        trainingLabChecks: List<TrainingLabDiagnosticCheck> = emptyList(),
         nowMillis: Long = System.currentTimeMillis()
     ): SafeDiagnosticsSnapshot {
         val recordAudio = hasPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -322,8 +348,54 @@ object SafeDiagnosticsCollector {
             aiSearchFallbacksToday = aiUsageSnapshot?.searchFallbacksToday ?: 0,
             lastErrorCategory = safeCategory,
             lastErrorTimestampMillis = lastErrorTimestampMillis,
-            checks = checks
+            checks = checks,
+            trainingLabSummary = resolvedTrainingLabSummary(resolvedTrainingLabChecks(trainingLabChecks, resolvedFirebaseInit, authState)),
+            trainingLabChecks = resolvedTrainingLabChecks(trainingLabChecks, resolvedFirebaseInit, authState),
+            ragEmbeddingStatus = com.example.domain.knowledge.rag.HybridRagEngine.getEmbeddingProvider().status.name,
+            ragApprovedLibraryChunksCount = com.example.domain.knowledge.SemanticKnowledgeRetriever.getApprovedLibraryChunksCount(
+                (authState as? AuthState.SignedIn)?.uid ?: "local_user"
+            ),
+            ragCrossLanguageSupport = if (com.example.domain.knowledge.rag.HybridRagEngine.getConfig().enableMultilingualExpansion) {
+                "English, Hindi, Hinglish + Scientific Terms"
+            } else {
+                "Exact Lexical Only"
+            }
         )
+    }
+
+    private fun resolvedTrainingLabChecks(
+        provided: List<TrainingLabDiagnosticCheck>,
+        firebaseReady: Boolean,
+        authState: AuthState
+    ): List<TrainingLabDiagnosticCheck> {
+        if (provided.isNotEmpty()) return provided
+        val authStatus = when (authState) {
+            is AuthState.SignedIn -> TrainingLabCheckStatus.CONNECTED
+            AuthState.Guest -> TrainingLabCheckStatus.UNAUTHORIZED
+            AuthState.SigningIn -> TrainingLabCheckStatus.DEGRADED
+            is AuthState.Error -> TrainingLabCheckStatus.ERROR
+        }
+        return listOf(
+            TrainingLabDiagnosticCheck("training_backend", "Backend Availability", TrainingLabCheckStatus.NOT_CONFIGURED, "No Cloud Run orchestrator URL configured"),
+            TrainingLabDiagnosticCheck("training_storage", "Storage Connectivity", TrainingLabCheckStatus.NOT_CONFIGURED, "No GCS bucket configured"),
+            TrainingLabDiagnosticCheck("training_dataset_registry", "Dataset Registry", TrainingLabCheckStatus.CONNECTED, "Room metadata store initialized"),
+            TrainingLabDiagnosticCheck("training_model_registry", "Model Registry", TrainingLabCheckStatus.CONNECTED, "Room model registry initialized"),
+            TrainingLabDiagnosticCheck("training_job_queue", "Training Job Queue", TrainingLabCheckStatus.NOT_CONFIGURED, "Cloud Tasks queue not configured"),
+            TrainingLabDiagnosticCheck("training_gpu_worker", "GPU Worker Availability", TrainingLabCheckStatus.NOT_CONFIGURED, "No live GPU worker endpoint attached"),
+            TrainingLabDiagnosticCheck("training_auth", "Training Authentication & RBAC", authStatus, if (authState is AuthState.SignedIn) "Signed-in session active" else "Guest read-only mode"),
+            TrainingLabDiagnosticCheck("training_config", "Configuration Completeness", if (firebaseReady) TrainingLabCheckStatus.DEGRADED else TrainingLabCheckStatus.NOT_CONFIGURED, "Cloud infrastructure endpoints awaiting deployment")
+        )
+    }
+
+    private fun resolvedTrainingLabSummary(checks: List<TrainingLabDiagnosticCheck>): String {
+        return when {
+            checks.any { it.status == TrainingLabCheckStatus.ERROR } -> TrainingLabCheckStatus.ERROR.name
+            checks.any { it.status == TrainingLabCheckStatus.UNAUTHORIZED } -> TrainingLabCheckStatus.UNAUTHORIZED.name
+            checks.any { it.status == TrainingLabCheckStatus.DISCONNECTED } -> TrainingLabCheckStatus.DISCONNECTED.name
+            checks.all { it.status == TrainingLabCheckStatus.CONNECTED } -> TrainingLabCheckStatus.CONNECTED.name
+            checks.any { it.status == TrainingLabCheckStatus.DEGRADED } -> TrainingLabCheckStatus.DEGRADED.name
+            else -> TrainingLabCheckStatus.NOT_CONFIGURED.name
+        }
     }
 
     private fun buildChecks(
@@ -351,40 +423,55 @@ object SafeDiagnosticsCollector {
         val firebaseCheck = when {
             !resolvedFirebaseInit -> DiagnosticCheckItem(
                 id = "firebase_init",
-                title = "Firebase & App Check",
+                title = "Firebase Initialization",
                 status = DiagnosticCheckStatus.ACTION_REQUIRED,
                 summary = "FirebaseApp uninitialized",
                 guidance = appCheckStatus.safeGuidance()
             )
             appCheckStatus.providerName == "DEBUG_PROVIDER" && !appCheckStatus.debugTokenProvided -> DiagnosticCheckItem(
                 id = "firebase_init",
-                title = "Firebase & App Check",
+                title = "Firebase Initialization",
                 status = DiagnosticCheckStatus.WARNING,
-                summary = "Debug App Check (${appCheckStatus.tokenSource})",
+                summary = "Initialized • Debug App Check (${appCheckStatus.tokenSource})",
                 guidance = appCheckStatus.safeGuidance()
             )
             else -> DiagnosticCheckItem(
                 id = "firebase_init",
-                title = "Firebase & App Check",
+                title = "Firebase Initialization",
                 status = DiagnosticCheckStatus.HEALTHY,
                 summary = "Initialized • ${appCheckStatus.providerName} (${appCheckStatus.tokenSource})"
             )
         }
 
         val liveGeminiCheck = when {
+            latestAiDiagnostic != null && !latestAiDiagnostic.isLiveVerified &&
+                latestAiDiagnostic.code != com.example.domain.ai.AiDiagnosticCode.OFFLINE_LOCAL_MODE -> {
+                val isCritical = latestAiDiagnostic.code in setOf(
+                    com.example.domain.ai.AiDiagnosticCode.APP_CHECK_FAILURE,
+                    com.example.domain.ai.AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE,
+                    com.example.domain.ai.AiDiagnosticCode.FIREBASE_NOT_INITIALIZED
+                )
+                DiagnosticCheckItem(
+                    id = "live_gemini",
+                    title = "Live Gemini Connectivity",
+                    status = if (isCritical) DiagnosticCheckStatus.ACTION_REQUIRED else DiagnosticCheckStatus.WARNING,
+                    summary = "${latestAiDiagnostic.categoryDisplayName()}: ${latestAiDiagnostic.userFriendlyReason()}",
+                    guidance = latestAiDiagnostic.actionableGuidance
+                )
+            }
             !isNetworkOnline -> DiagnosticCheckItem(
                 id = "live_gemini",
                 title = "Live Gemini Connectivity",
                 status = DiagnosticCheckStatus.WARNING,
-                summary = "Device appears offline",
-                guidance = "Connect to Wi-Fi or cellular data, then tap Test Live Gemini."
+                summary = "Network Failure: Device appears offline",
+                guidance = "Connect to Wi-Fi or cellular data, then tap TEST LIVE GEMINI."
             )
             latestAiDiagnostic == null -> DiagnosticCheckItem(
                 id = "live_gemini",
                 title = "Live Gemini Connectivity",
                 status = DiagnosticCheckStatus.INFO,
                 summary = "Not probed yet",
-                guidance = "Tap 'Test Live Gemini' to verify live model reachability."
+                guidance = "Tap 'TEST LIVE GEMINI' to verify live model reachability."
             )
             latestAiDiagnostic.isLiveVerified -> DiagnosticCheckItem(
                 id = "live_gemini",
@@ -392,19 +479,14 @@ object SafeDiagnosticsCollector {
                 status = DiagnosticCheckStatus.HEALTHY,
                 summary = "Verified • ${latestAiDiagnostic.modelAttempted ?: "gemini"}"
             )
-            latestAiDiagnostic.code == com.example.domain.ai.AiDiagnosticCode.APP_CHECK_FAILURE -> DiagnosticCheckItem(
-                id = "live_gemini",
-                title = "Live Gemini Connectivity",
-                status = DiagnosticCheckStatus.ACTION_REQUIRED,
-                summary = "App Check rejected (HTTP 403)",
-                guidance = latestAiDiagnostic.actionableGuidance
-            )
             else -> DiagnosticCheckItem(
                 id = "live_gemini",
                 title = "Live Gemini Connectivity",
-                status = DiagnosticCheckStatus.WARNING,
-                summary = latestAiDiagnostic.userFriendlyReason(),
-                guidance = latestAiDiagnostic.actionableGuidance
+                status = DiagnosticCheckStatus.INFO,
+                summary = "Awaiting live Gemini probe",
+                guidance = latestAiDiagnostic.actionableGuidance.ifBlank {
+                    "Tap 'TEST LIVE GEMINI' to verify live model reachability."
+                }
             )
         }
 
@@ -444,40 +526,40 @@ object SafeDiagnosticsCollector {
             is AuthState.SignedIn -> when {
                 syncConflictCount > 0 -> DiagnosticCheckItem(
                     id = "google_sign_in",
-                    title = "Google Sign-In & Sync",
+                    title = "Google Sign-In",
                     status = DiagnosticCheckStatus.WARNING,
                     summary = "Signed in • $syncConflictCount sync conflict(s)",
                     guidance = "Review conflicts in Account & Sync settings."
                 )
                 syncSummary.state == com.example.data.model.CloudSyncState.SYNC_ERROR -> DiagnosticCheckItem(
                     id = "google_sign_in",
-                    title = "Google Sign-In & Sync",
+                    title = "Google Sign-In",
                     status = DiagnosticCheckStatus.WARNING,
                     summary = "Signed in • Sync error (${syncSummary.pendingChangesCount} queued)"
                 )
                 else -> DiagnosticCheckItem(
                     id = "google_sign_in",
-                    title = "Google Sign-In & Sync",
+                    title = "Google Sign-In",
                     status = DiagnosticCheckStatus.HEALTHY,
                     summary = "Signed in • ${syncSummary.state.name}"
                 )
             }
             AuthState.SigningIn -> DiagnosticCheckItem(
                 id = "google_sign_in",
-                title = "Google Sign-In & Sync",
+                title = "Google Sign-In",
                 status = DiagnosticCheckStatus.INFO,
                 summary = "Google Sign-In in progress"
             )
             is AuthState.Error -> DiagnosticCheckItem(
                 id = "google_sign_in",
-                title = "Google Sign-In & Sync",
+                title = "Google Sign-In",
                 status = DiagnosticCheckStatus.ACTION_REQUIRED,
                 summary = "Sign-in needs attention",
                 guidance = "Open the Google Sign-In page to retry or add a Google account in device Settings."
             )
             AuthState.Guest -> DiagnosticCheckItem(
                 id = "google_sign_in",
-                title = "Google Sign-In & Sync",
+                title = "Google Sign-In",
                 status = DiagnosticCheckStatus.INFO,
                 summary = "Guest mode (local-only)",
                 guidance = "Optional: tap Account / Sign in with Google to enable cloud sync."
@@ -509,13 +591,13 @@ object SafeDiagnosticsCollector {
         val ttsCheck = when {
             !spokenResponseEnabled -> DiagnosticCheckItem(
                 id = "text_to_speech",
-                title = "Text-to-Speech Voice",
+                title = "Text-to-Speech",
                 status = DiagnosticCheckStatus.INFO,
                 summary = "Spoken output muted • $ttsQualityLabel"
             )
             else -> DiagnosticCheckItem(
                 id = "text_to_speech",
-                title = "Text-to-Speech Voice",
+                title = "Text-to-Speech",
                 status = DiagnosticCheckStatus.HEALTHY,
                 summary = "$ttsEngineMode • $ttsQualityLabel"
             )
@@ -524,27 +606,27 @@ object SafeDiagnosticsCollector {
         val reminderCheck = when {
             globalNotificationsPaused -> DiagnosticCheckItem(
                 id = "reminder_alerts",
-                title = "Reminder Alerts & Voice",
+                title = "Reminder Alerts",
                 status = DiagnosticCheckStatus.INFO,
                 summary = "All proactive alerts paused"
             )
             !postNotifications || !osNotificationsEnabled -> DiagnosticCheckItem(
                 id = "reminder_alerts",
-                title = "Reminder Alerts & Voice",
+                title = "Reminder Alerts",
                 status = DiagnosticCheckStatus.ACTION_REQUIRED,
                 summary = "Notification permission or OS channel disabled",
                 guidance = "Enable Notifications for Yuzin so due reminders alert reliably."
             )
             !canExactAlarms -> DiagnosticCheckItem(
                 id = "reminder_alerts",
-                title = "Reminder Alerts & Voice",
+                title = "Reminder Alerts",
                 status = DiagnosticCheckStatus.WARNING,
                 summary = "Approximate alarms (Exact Alarm off) • Spoken=${if (spokenRemindersEnabled) "ON" else "OFF"}",
                 guidance = "Grant Alarms & reminders in Settings for exact-minute delivery."
             )
             else -> DiagnosticCheckItem(
                 id = "reminder_alerts",
-                title = "Reminder Alerts & Voice",
+                title = "Reminder Alerts",
                 status = DiagnosticCheckStatus.HEALTHY,
                 summary = "Exact alarms ready • Alerts=${if (reminderNotificationsEnabled) "ON" else "OFF"} • Spoken=${if (spokenRemindersEnabled) "ON" else "OFF"}"
             )
@@ -552,7 +634,7 @@ object SafeDiagnosticsCollector {
 
         val appLaunchCheck = DiagnosticCheckItem(
             id = "app_launching",
-            title = "Hands-Free App Launching",
+            title = "App Launching",
             status = DiagnosticCheckStatus.HEALTHY,
             summary = "Local PackageManager resolver ready (privacy-scoped queries)"
         )

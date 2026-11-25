@@ -818,3 +818,163 @@ test("Phase 14 adversarial security: type confusion, range/length limits, immuta
     bobDb.collection("users").doc(ALICE_UID).collection("settings").doc("personality").delete()
   );
 });
+
+test("Training Lab: Owner-isolated dataset/model/job/policy & immutable audit logs", async () => {
+  const aliceDb = env.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = env.authenticatedContext(BOB_UID).firestore();
+  const nowMs = Date.now();
+  const ts = serverTimestamp();
+
+  // Owner can register valid non-PII dataset metadata
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("training_datasets")
+      .doc("ds_math_1_0_0")
+      .set({
+        userId: ALICE_UID,
+        datasetId: "ds_math",
+        name: "Physics Formulas",
+        description: "Curated non-PII physics concepts",
+        subject: "Physics",
+        domain: "Science & Physics",
+        datasetType: "CURATED_KNOWLEDGE",
+        language: "English",
+        source: "OpenStax Physics",
+        provenance: "CC-BY-4.0",
+        license: "CC-BY-4.0",
+        fileFormat: "JSONL",
+        storageReference: "gcs://bucket/ds_math/v1.0.0/physics.jsonl",
+        fileSizeBytes: 2048,
+        recordCount: 150,
+        version: "1.0.0",
+        checksumSha256: "a1b2c3d4e5f60718",
+        privacyClassification: "PUBLIC_OPEN",
+        validationStatus: "VALIDATED",
+        lifecycleStatus: "VALIDATED",
+        privateConversationOptInConfirmed: false,
+        clientUpdatedAt: nowMs,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  // Reject oversized dataset (> 50 MB) and unconfirmed private conversation dataset
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("training_datasets")
+      .doc("ds_too_big")
+      .set({
+        userId: ALICE_UID,
+        datasetId: "ds_too_big",
+        name: "Huge File",
+        description: "Too large",
+        subject: "General",
+        domain: "Science & Physics",
+        datasetType: "CURATED_KNOWLEDGE",
+        language: "English",
+        source: "Local",
+        provenance: "Local",
+        license: "MIT",
+        fileFormat: "JSONL",
+        storageReference: "gcs://bucket/huge.jsonl",
+        fileSizeBytes: 99999999,
+        recordCount: 10,
+        version: "1.0.0",
+        checksumSha256: "abcdef0123456789",
+        privacyClassification: "PUBLIC_OPEN",
+        validationStatus: "IMPORTED",
+        lifecycleStatus: "IMPORTED",
+        privateConversationOptInConfirmed: false,
+        clientUpdatedAt: nowMs,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("training_datasets")
+      .doc("ds_priv_no_optin")
+      .set({
+        userId: ALICE_UID,
+        datasetId: "ds_priv",
+        name: "Chat Export",
+        description: "Private chats without consent",
+        subject: "Chat",
+        domain: "General",
+        datasetType: "CONVERSATION_OPTIN",
+        language: "English",
+        source: "Device",
+        provenance: "Device",
+        license: "Private",
+        fileFormat: "JSONL",
+        storageReference: "gcs://bucket/chat.jsonl",
+        fileSizeBytes: 512,
+        recordCount: 5,
+        version: "1.0.0",
+        checksumSha256: "abcdef0123456789",
+        privacyClassification: "PRIVATE_OPT_IN_CONVERSATION",
+        validationStatus: "IMPORTED",
+        lifecycleStatus: "IMPORTED",
+        privateConversationOptInConfirmed: false,
+        clientUpdatedAt: nowMs,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  // Audit logs: append-only create succeeds, update & delete rejected, cross-user denied
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("training_audit_logs")
+      .doc("audit_01")
+      .set({
+        userId: ALICE_UID,
+        eventId: "audit_01",
+        actorRole: "LAB_ADMIN",
+        action: "REGISTER_DATASET",
+        targetType: "dataset",
+        targetId: "ds_math",
+        outcome: "ALLOWED",
+        reason: "Registered dataset",
+        timestampMillis: nowMs,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("training_audit_logs")
+      .doc("audit_01")
+      .update({ outcome: "DENIED", updatedAt: pastDate(500) })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("training_audit_logs")
+      .doc("audit_01")
+      .delete()
+  );
+
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("training_datasets")
+      .doc("ds_math_1_0_0")
+      .get()
+  );
+});

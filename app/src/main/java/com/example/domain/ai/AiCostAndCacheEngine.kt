@@ -16,7 +16,8 @@ data class AiUsageMetrics(
     val totalTokens: Int = 0,
     val latencyMs: Long = 0L,
     val modelUsed: String = ModelConfigRegistry.MODEL_BALANCED_FLASH,
-    val isEstimated: Boolean = false
+    val isEstimated: Boolean = false,
+    val timeToFirstTokenMs: Long = 0L
 )
 
 data class AiUsageSnapshot(
@@ -36,7 +37,8 @@ data class AiUsageSnapshot(
     val lastTaskCategory: String = "NONE",
     val lastLatencyMs: Long = 0L,
     val budgetMode: AiBudgetMode = AiBudgetMode.BALANCED,
-    val allowDeepBlazeModel: Boolean = false
+    val allowDeepBlazeModel: Boolean = false,
+    val lastTimeToFirstTokenMs: Long = 0L
 ) {
     val dailyUsageRatio: Float
         get() = if (budgetMode.dailyTokenLimit <= 0L) 0f else (todayTokens.toFloat() / budgetMode.dailyTokenLimit.toFloat()).coerceIn(0f, 1.5f)
@@ -258,7 +260,8 @@ class AiCostAndCacheEngine(
                 searchFallbacksToday = current.searchFallbacksToday + if (wasSearchFallback && !wasCacheHit) 1 else 0,
                 lastModelUsed = metrics.modelUsed,
                 lastTaskCategory = category.name,
-                lastLatencyMs = metrics.latencyMs
+                lastLatencyMs = metrics.latencyMs,
+                lastTimeToFirstTokenMs = metrics.timeToFirstTokenMs
             )
             saveOwnerSnapshot(updated)
             return updated
@@ -353,7 +356,8 @@ class AiCostAndCacheEngine(
             lastTaskCategory = prefs.getString("last_category", "NONE").orEmpty(),
             lastLatencyMs = prefs.getLong("last_latency_ms", 0L),
             budgetMode = mode,
-            allowDeepBlazeModel = prefs.getBoolean("allow_deep_blaze", false)
+            allowDeepBlazeModel = prefs.getBoolean("allow_deep_blaze", false),
+            lastTimeToFirstTokenMs = prefs.getLong("last_ttft_ms", 0L)
         ).also { inMemoryUsage[ownerId] = it }
     }
 
@@ -375,6 +379,7 @@ class AiCostAndCacheEngine(
             .putString("last_model", snapshot.lastModelUsed)
             .putString("last_category", snapshot.lastTaskCategory)
             .putLong("last_latency_ms", snapshot.lastLatencyMs)
+            .putLong("last_ttft_ms", snapshot.lastTimeToFirstTokenMs)
             .putString("budget_mode", snapshot.budgetMode.name)
             .putBoolean("allow_deep_blaze", snapshot.allowDeepBlazeModel)
             .apply()
