@@ -435,17 +435,20 @@ fun PrivacyScreen(
             Spacer(modifier = Modifier.height(20.dp))
 
             // Privacy-Safe Device Diagnostics (Phase 16, 22 & Hotfix 22.1 shared panel)
+            val micRecognitionProbeStatus by viewModel.micRecognitionProbeStatus.collectAsState()
             SafeDiagnosticsPanel(
                 diagnostics = safeDiagnostics,
                 liveProbeStatus = liveProbeStatus,
                 latestDiagnostic = latestDiagnostic,
                 voiceProbeStatus = buttonTestStatuses["onboarding_preview"],
+                micRecognitionProbeStatus = micRecognitionProbeStatus,
                 onRefresh = {
                     viewModel.refreshSafeDiagnostics()
                     Toast.makeText(context, "Diagnostics refreshed", Toast.LENGTH_SHORT).show()
                 },
                 onTestLiveGemini = { viewModel.testLiveGeminiConnectivity() },
                 onTestVoice = { viewModel.testVoice() },
+                onTestMicRecognition = { viewModel.testSpeechRecognitionDiagnostic() },
                 onCopyReport = {
                     val report = viewModel.buildSafeDiagnosticsReport()
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

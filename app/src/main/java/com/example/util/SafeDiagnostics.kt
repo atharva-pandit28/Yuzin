@@ -14,6 +14,9 @@ import com.example.data.model.SyncStatusSummary
 import com.example.data.model.UserProfile
 import com.example.domain.ai.AiDiagnostic
 import com.example.domain.speech.SpeechRecognitionState
+import com.example.domain.speech.TtsPlaybackTelemetry
+import com.example.domain.speech.VoiceDiagnosticsTelemetry
+import com.example.domain.speech.VoicePipelineState
 import com.example.domain.training.TrainingLabCheckStatus
 import com.example.domain.training.TrainingLabDiagnosticCheck
 import com.example.domain.training.TrainingSecurityPolicy
@@ -61,7 +64,22 @@ data class SafeDiagnosticsSnapshot(
     val osNotificationsEnabled: Boolean = true,
     val canScheduleExactAlarms: Boolean = true,
     val ignoringBatteryOptimizations: Boolean = false,
-    val voiceSpeechState: String = "Idle",
+    val voiceSpeechState: String = "IDLE",
+    val voicePipelineState: String = VoicePipelineState.IDLE.name,
+    val recognitionProvider: String = "UNRESOLVED",
+    val recognitionAvailable: Boolean = false,
+    val onDeviceRecognitionAvailable: Boolean = false,
+    val recognizerInitStatus: String = "NOT_INITIALIZED",
+    val recognitionAttemptCount: Int = 0,
+    val recognitionSuccessCount: Int = 0,
+    val recognitionFailureCount: Int = 0,
+    val lastRecognitionSuccessTimestampMillis: Long? = null,
+    val lastRecognitionErrorCode: Int? = null,
+    val lastRecognitionErrorLabel: String = "NONE",
+    val selectedRecognitionLanguage: String = "en-IN",
+    val multilingualCapabilitySummary: String = "Single-locale RecognitionIntent (en-IN / hi-IN); Hinglish uses en-IN best-effort",
+    val ttsSpeakingState: Boolean = false,
+    val audioFocusState: String = "IDLE",
     val wakeServiceStatus: String = WakeServiceStatus.DISABLED.name,
     val ttsEngineMode: String = "DEVICE_SYSTEM",
     val ttsQualityLabel: String = "Auto (Best Available)",
@@ -99,7 +117,14 @@ data class SafeDiagnosticsSnapshot(
     val ragEmbeddingStatus: String = "EMBEDDING_PROVIDER_NOT_CONFIGURED",
     val ragApprovedLibraryChunksCount: Int = 0,
     val ragCrossLanguageSupport: String = "English, Hindi, Hinglish + Scientific Terms",
-    val ragKnowledgeGapsCount: Int = 0
+    val ragKnowledgeGapsCount: Int = 0,
+    val behaviourTrainingReadiness: String = "INSUFFICIENT_APPROVED_EXAMPLES",
+    val behaviourApprovedExamplesCount: Int = 0,
+    val behaviourFeedbackCount: Int = 0,
+    val ttsLastLocale: String = "en-IN",
+    val ttsChunkCount: Int = 0,
+    val ttsWasInterrupted: Boolean = false,
+    val ttsLastOutcome: String = "IDLE"
 ) {
     fun formatHumanReadableReport(): String {
         val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss 'UTC'", Locale.US).apply {
@@ -133,9 +158,20 @@ data class SafeDiagnosticsSnapshot(
             appendLine("Can Schedule Exact Alarms: $canScheduleExactAlarms")
             appendLine("Battery Optimization Exempt: $ignoringBatteryOptimizations")
             appendLine()
+            val lastSpeechSuccessStr = lastRecognitionSuccessTimestampMillis?.let { formatter.format(Date(it)) } ?: "Never"
             appendLine("[Voice & Wake Service]")
-            appendLine("Speech State: $voiceSpeechState")
+            appendLine("Voice State: $voicePipelineState ($voiceSpeechState)")
+            appendLine("Recognition Provider: $recognitionProvider")
+            appendLine("Recognition Available: $recognitionAvailable • On-Device Available: $onDeviceRecognitionAvailable")
+            appendLine("Recognizer Init Status: $recognizerInitStatus")
+            appendLine("Recognition Stats: Attempts=$recognitionAttemptCount • Success=$recognitionSuccessCount • Failures=$recognitionFailureCount")
+            appendLine("Last Recognition Success: $lastSpeechSuccessStr")
+            appendLine("Last Recognition Error: ${lastRecognitionErrorCode ?: "NONE"} ($lastRecognitionErrorLabel)")
+            appendLine("Selected Recognition Language: $selectedRecognitionLanguage")
+            appendLine("Multilingual Support: $multilingualCapabilitySummary")
             appendLine("Wake Service Status: $wakeServiceStatus")
+            appendLine("TTS Speaking State: $ttsSpeakingState • Audio Focus: $audioFocusState")
+            appendLine("TTS Playback Telemetry: Outcome=$ttsLastOutcome (Locale=$ttsLastLocale • Chunks=$ttsChunkCount • Interrupted=$ttsWasInterrupted)")
             appendLine("TTS Engine Mode: $ttsEngineMode")
             appendLine("TTS Active Voice Profile: $ttsQualityLabel")
             appendLine("Voice Conversation Mode: $voiceConversationEnabled")
@@ -182,6 +218,11 @@ data class SafeDiagnosticsSnapshot(
             appendLine("Cross-Language Pipeline: $ragCrossLanguageSupport")
             appendLine("Detected Knowledge Gaps: $ragKnowledgeGapsCount")
             appendLine()
+            appendLine("[Behaviour Training Readiness]")
+            appendLine("Readiness Status: $behaviourTrainingReadiness (TRAINING_PROVIDER_NOT_CONFIGURED)")
+            appendLine("Approved Behaviour Examples: $behaviourApprovedExamplesCount")
+            appendLine("Collected Feedback Count: $behaviourFeedbackCount")
+            appendLine()
             appendLine("Privacy Notice: Zero messages, memories, contacts, phone numbers, UIDs, emails, tokens, or keys are included.")
         }.trim()
     }
@@ -208,7 +249,11 @@ object SafeDiagnosticsCollector {
         aiUsageSnapshot: com.example.domain.ai.AiUsageSnapshot? = null,
         ttsQualityLabel: String = "Auto (Best Available)",
         trainingLabChecks: List<TrainingLabDiagnosticCheck> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis()
+        voiceTelemetry: VoiceDiagnosticsTelemetry = VoiceDiagnosticsTelemetry(),
+        ttsSpeakingState: Boolean = false,
+        audioFocusState: String = "IDLE",
+        nowMillis: Long = System.currentTimeMillis(),
+        ttsPlaybackTelemetry: TtsPlaybackTelemetry = TtsPlaybackTelemetry()
     ): SafeDiagnosticsSnapshot {
         val recordAudio = hasPermission(context, Manifest.permission.RECORD_AUDIO)
         val postNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -256,11 +301,13 @@ object SafeDiagnosticsCollector {
 
         val speechLabel = when (speechState) {
             is SpeechRecognitionState.Idle -> "IDLE"
-            is SpeechRecognitionState.Starting -> "STARTING"
+            is SpeechRecognitionState.RequestingPermission -> "REQUESTING_PERMISSION"
+            is SpeechRecognitionState.Starting -> "INITIALIZING"
             is SpeechRecognitionState.Listening -> "LISTENING"
             is SpeechRecognitionState.Processing -> "PROCESSING"
-            is SpeechRecognitionState.Success -> "RESULT_READY"
+            is SpeechRecognitionState.Success -> "RESULT_RECEIVED"
             is SpeechRecognitionState.Error -> "ERROR"
+            is SpeechRecognitionState.Cancelled -> "CANCELLED"
         }
 
         val authMode = when (authState) {
@@ -289,6 +336,7 @@ object SafeDiagnosticsCollector {
             syncConflictCount = syncConflictCount,
             recordAudio = recordAudio,
             speechLabel = speechLabel,
+            voiceTelemetry = voiceTelemetry,
             wakeStatus = wakeStatus,
             ttsEngineMode = profile.ttsEngineMode,
             ttsQualityLabel = ttsQualityLabel,
@@ -317,6 +365,21 @@ object SafeDiagnosticsCollector {
             canScheduleExactAlarms = canExactAlarms,
             ignoringBatteryOptimizations = ignoringBattery,
             voiceSpeechState = speechLabel,
+            voicePipelineState = speechState.voiceState.name,
+            recognitionProvider = voiceTelemetry.recognitionProvider,
+            recognitionAvailable = voiceTelemetry.recognitionAvailable,
+            onDeviceRecognitionAvailable = voiceTelemetry.onDeviceRecognitionAvailable,
+            recognizerInitStatus = voiceTelemetry.recognizerInitStatus,
+            recognitionAttemptCount = voiceTelemetry.attemptCount,
+            recognitionSuccessCount = voiceTelemetry.successCount,
+            recognitionFailureCount = voiceTelemetry.failureCount,
+            lastRecognitionSuccessTimestampMillis = voiceTelemetry.lastSuccessTimestampMillis,
+            lastRecognitionErrorCode = voiceTelemetry.lastErrorCode,
+            lastRecognitionErrorLabel = voiceTelemetry.lastErrorLabel,
+            selectedRecognitionLanguage = voiceTelemetry.selectedLanguageLocale,
+            multilingualCapabilitySummary = voiceTelemetry.multilingualCapabilitySummary,
+            ttsSpeakingState = ttsSpeakingState,
+            audioFocusState = audioFocusState,
             wakeServiceStatus = wakeStatus.name,
             ttsEngineMode = profile.ttsEngineMode,
             ttsQualityLabel = ttsQualityLabel,
@@ -359,7 +422,11 @@ object SafeDiagnosticsCollector {
                 "English, Hindi, Hinglish + Scientific Terms"
             } else {
                 "Exact Lexical Only"
-            }
+            },
+            ttsLastLocale = ttsPlaybackTelemetry.lastLocale,
+            ttsChunkCount = ttsPlaybackTelemetry.chunkCount.coerceAtLeast(0),
+            ttsWasInterrupted = ttsPlaybackTelemetry.wasInterrupted,
+            ttsLastOutcome = ttsPlaybackTelemetry.lastOutcome
         )
     }
 
@@ -409,6 +476,7 @@ object SafeDiagnosticsCollector {
         syncConflictCount: Int,
         recordAudio: Boolean,
         speechLabel: String,
+        voiceTelemetry: VoiceDiagnosticsTelemetry,
         wakeStatus: WakeServiceStatus,
         ttsEngineMode: String,
         ttsQualityLabel: String,
@@ -574,17 +642,25 @@ object SafeDiagnosticsCollector {
                 summary = "Microphone permission not granted",
                 guidance = "Tap the mic button or grant RECORD_AUDIO in Android Settings."
             )
+            !voiceTelemetry.recognitionAvailable && !voiceTelemetry.onDeviceRecognitionAvailable &&
+                voiceTelemetry.recognitionProvider != "UNRESOLVED" -> DiagnosticCheckItem(
+                id = "speech_recognition",
+                title = "Speech Recognition",
+                status = DiagnosticCheckStatus.ACTION_REQUIRED,
+                summary = "No active Android speech provider (${voiceTelemetry.recognitionProvider})",
+                guidance = "Install or enable Google Speech Services, then run Test Mic & Speech Recognition."
+            )
             speechLabel == "ERROR" -> DiagnosticCheckItem(
                 id = "speech_recognition",
                 title = "Speech Recognition",
                 status = DiagnosticCheckStatus.WARNING,
-                summary = "Speech error reported • Wake=${wakeStatus.name}"
+                summary = "Last Error=${voiceTelemetry.lastErrorLabel} • Provider=${voiceTelemetry.recognitionProvider} • Wake=${wakeStatus.name}"
             )
             else -> DiagnosticCheckItem(
                 id = "speech_recognition",
                 title = "Speech Recognition",
                 status = DiagnosticCheckStatus.HEALTHY,
-                summary = "Mic granted • State=$speechLabel • Wake=${wakeStatus.name}"
+                summary = "Mic granted • State=$speechLabel • Provider=${voiceTelemetry.recognitionProvider} • Ok=${voiceTelemetry.successCount}/${voiceTelemetry.attemptCount}"
             )
         }
 

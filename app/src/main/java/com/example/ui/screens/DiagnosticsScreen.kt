@@ -50,6 +50,7 @@ fun DiagnosticsScreen(
     val authState by viewModel.authState.collectAsState()
     val safeDiagnostics by viewModel.safeDiagnostics.collectAsState()
     val liveProbeStatus by viewModel.liveProbeStatus.collectAsState()
+    val micRecognitionProbeStatus by viewModel.micRecognitionProbeStatus.collectAsState()
     val latestDiagnostic by viewModel.latestDiagnostic.collectAsState()
     val buttonTestStatuses by viewModel.buttonTestStatuses.collectAsState()
 
@@ -152,12 +153,14 @@ fun DiagnosticsScreen(
                 liveProbeStatus = liveProbeStatus,
                 latestDiagnostic = latestDiagnostic,
                 voiceProbeStatus = buttonTestStatuses["onboarding_preview"],
+                micRecognitionProbeStatus = micRecognitionProbeStatus,
                 onRefresh = {
                     viewModel.refreshSafeDiagnostics()
                     Toast.makeText(context, "Diagnostics refreshed", Toast.LENGTH_SHORT).show()
                 },
                 onTestLiveGemini = { viewModel.testLiveGeminiConnectivity() },
                 onTestVoice = { viewModel.testVoice() },
+                onTestMicRecognition = { viewModel.testSpeechRecognitionDiagnostic() },
                 onCopyReport = {
                     val report = viewModel.buildSafeDiagnosticsReport()
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -178,9 +181,11 @@ fun SafeDiagnosticsPanel(
     liveProbeStatus: ButtonTestStatus,
     latestDiagnostic: AiDiagnostic?,
     voiceProbeStatus: ButtonTestStatus?,
+    micRecognitionProbeStatus: ButtonTestStatus? = null,
     onRefresh: () -> Unit,
     onTestLiveGemini: () -> Unit,
     onTestVoice: () -> Unit,
+    onTestMicRecognition: () -> Unit = {},
     onCopyReport: () -> Unit
 ) {
     val colors = LocalYuzinColors.current
@@ -283,6 +288,45 @@ fun SafeDiagnosticsPanel(
                 Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Test Voice Output", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = onTestMicRecognition,
+                enabled = micRecognitionProbeStatus?.phase != TestButtonPhase.REQUESTING,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("diagnostics_test_mic_recognition_btn"),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (micRecognitionProbeStatus?.phase == TestButtonPhase.REQUESTING) {
+                        "Listening for Diagnostic Words…"
+                    } else {
+                        "Test Mic & Speech Recognition"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (micRecognitionProbeStatus != null && micRecognitionProbeStatus.message.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Mic Recognition Test: ${micRecognitionProbeStatus.message}",
+                    color = when (micRecognitionProbeStatus.phase) {
+                        TestButtonPhase.DONE -> YuzinSuccess
+                        TestButtonPhase.ERROR -> StateError
+                        else -> colors.primary
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.testTag("diagnostics_mic_probe_result")
+                )
             }
 
             // Live Probe Result & Failure Category Card
@@ -462,7 +506,7 @@ fun SafeDiagnosticsPanel(
             )
             DiagnosticStatusLine(
                 label = "Voice & Wake",
-                value = "Speech=${diagnostics.voiceSpeechState} • Wake=${diagnostics.wakeServiceStatus} • TTS=${diagnostics.ttsEngineMode} (${diagnostics.ttsQualityLabel})"
+                value = "State=${diagnostics.voicePipelineState} • Provider=${diagnostics.recognitionProvider} • OnDevice=${if (diagnostics.onDeviceRecognitionAvailable) "Yes" else "No"} • Ok=${diagnostics.recognitionSuccessCount}/${diagnostics.recognitionAttemptCount} • Lang=${diagnostics.selectedRecognitionLanguage} • Wake=${diagnostics.wakeServiceStatus} • TTS=${diagnostics.ttsEngineMode} (Speaking=${diagnostics.ttsSpeakingState}, Focus=${diagnostics.audioFocusState})"
             )
             DiagnosticStatusLine(
                 label = "Reminders",

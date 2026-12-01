@@ -13,15 +13,20 @@ import com.example.data.model.UserProfile
 import com.example.data.repository.YuzinRepository
 import com.example.domain.ai.ConversationEngine
 import com.example.domain.ai.GeminiApiService
+import com.example.domain.speech.ConversationInputChannel
+import com.example.domain.speech.ConversationInputNormalizer
 import com.example.domain.speech.SpeechRecognitionService
 import com.example.domain.speech.SpeechRecognitionState
 import com.example.domain.speech.TextToSpeechService
 import com.example.domain.speech.TtsEngineMode
+import com.example.domain.speech.UnifiedConversationTurnPhase
+import com.example.domain.speech.VoiceConversationUiState
 import com.example.ui.components.OrbState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -134,6 +139,15 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     val knowledgeStudioState: StateFlow<com.example.domain.knowledge.studio.KnowledgeStudioUiState> =
         knowledgeStudioManager.uiState
 
+    internal val behaviourTrainingManager = com.example.domain.training.behaviour.BehaviourTrainingManager(
+        dao = database.behaviourTrainingDao(),
+        trainingLabDao = database.trainingLabDao(),
+        authStateFlow = authManager.authState,
+        parentScope = viewModelScope
+    )
+    val behaviourTrainingState: StateFlow<com.example.domain.training.behaviour.BehaviourTrainingUiState> =
+        behaviourTrainingManager.uiState
+
     private val _speechService = MutableStateFlow(SpeechRecognitionService(application))
     var speechService: SpeechRecognitionService
         get() = _speechService.value
@@ -154,14 +168,19 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         speech: SpeechRecognitionService,
         tts: TextToSpeechService
     ) {
-        _speechService.value.shutdown()
-        _ttsService.value.shutdown()
+        if (_speechService.value !== speech) {
+            _speechService.value.shutdown()
+        }
+        if (_ttsService.value !== tts) {
+            _ttsService.value.shutdown()
+        }
         _speechService.value = speech
         _ttsService.value = tts
     }
 
     internal fun cancelForTest() {
         activeAiChatJob?.cancel()
+        behaviourTrainingManager.shutdown()
         knowledgeStudioManager.shutdown()
         trainingLabManager.shutdown()
         viewModelScope.coroutineContext[Job]?.cancel()
@@ -284,6 +303,9 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val _liveProbeStatus = MutableStateFlow(ButtonTestStatus())
     val liveProbeStatus: StateFlow<ButtonTestStatus> = _liveProbeStatus.asStateFlow()
 
+    private val _micRecognitionProbeStatus = MutableStateFlow(ButtonTestStatus())
+    val micRecognitionProbeStatus: StateFlow<ButtonTestStatus> = _micRecognitionProbeStatus.asStateFlow()
+
     private val reminderAnnouncementCooldowns = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
     private val _errorMessage = MutableStateFlow<String?>(null)
@@ -296,6 +318,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     // Live interim voice transcript shown while listening/processing (never auto-sent on cancel)
     private val _liveTranscript = MutableStateFlow("")
     val liveTranscript: StateFlow<String> = _liveTranscript.asStateFlow()
+
+    // Last finalized voice transcript preview so user can inspect or edit it cleanly
+    private val _recognizedTranscriptPreview = MutableStateFlow("")
+    val recognizedTranscriptPreview: StateFlow<String> = _recognizedTranscriptPreview.asStateFlow()
+
+    // Optional review-before-send toggle: false = seamless tap-to-talk submit, true = hold in composer for inspection/correction
+    private val _inspectTranscriptBeforeSend = MutableStateFlow(false)
+    val inspectTranscriptBeforeSend: StateFlow<Boolean> = _inspectTranscriptBeforeSend.asStateFlow()
 
     private val _micPermissionDeniedPermanently = MutableStateFlow(false)
     val micPermissionDeniedPermanently: StateFlow<Boolean> = _micPermissionDeniedPermanently.asStateFlow()
@@ -318,6 +348,12 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private var micPermissionRequestedInCurrentForeground = false
     private var waitingForMicPermissionToStartListening = false
     private var waitingForMicPermissionToEnableBackgroundService = false
+    private var pausedWakeForForegroundVoice = false
+    private var pausedWakeForTtsPlayback = false
+    private var isMicDiagnosticProbeActive = false
+    private var pendingVoiceStartJob: Job? = null
+    private var pendingWakeResumeJob: Job? = null
+    private var clearPreviewJob: Job? = null
 
     private var lastConsumedUtteranceToken: Long = -1L
     private var lastSubmittedVoiceTranscript: String = ""
@@ -326,10 +362,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private var lastHandledWakeTimeMs: Long = 0L
 
     private val activeOwnerGeneration = AtomicLong(0L)
+    private val conversationTurnCounter = AtomicLong(0L)
     private val accountTransitionMutex = Mutex()
     private val profileSaveMutex = Mutex()
     private val sessionInitMutex = Mutex()
     private var activeAiChatJob: Job? = null
+
+    private val _lastInputChannel = MutableStateFlow(ConversationInputChannel.NONE)
+    private val _activeConversationTurnId = MutableStateFlow(0L)
 
     private val _lastRetryablePrompt = MutableStateFlow<String?>(null)
     val lastRetryablePrompt: StateFlow<String?> = _lastRetryablePrompt.asStateFlow()
@@ -338,12 +378,37 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { it.state }
         .stateIn(viewModelScope, SharingStarted.Eagerly, SpeechRecognitionState.Idle)
 
+    val voiceState: StateFlow<com.example.domain.speech.VoicePipelineState> = _speechService
+        .flatMapLatest { it.voiceState }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.example.domain.speech.VoicePipelineState.IDLE)
+
+    val voiceTelemetry: StateFlow<com.example.domain.speech.VoiceDiagnosticsTelemetry> = _speechService
+        .flatMapLatest { it.telemetry }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.example.domain.speech.VoiceDiagnosticsTelemetry())
+
     val isSpeaking: StateFlow<Boolean> = _ttsService
         .flatMapLatest { it.isSpeaking }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     fun updateComposerText(text: String) {
         _composerText.value = text
+    }
+
+    fun setInspectTranscriptBeforeSend(enabled: Boolean) {
+        _inspectTranscriptBeforeSend.value = enabled
+    }
+
+    fun clearRecognizedTranscriptPreview() {
+        clearPreviewJob?.cancel()
+        _recognizedTranscriptPreview.value = ""
+    }
+
+    fun editRecognizedTranscriptInComposer() {
+        val current = _recognizedTranscriptPreview.value.ifBlank { _liveTranscript.value }
+        if (current.isNotBlank()) {
+            _composerText.value = current
+            _recognizedTranscriptPreview.value = ""
+        }
     }
 
     fun clearError() {
@@ -372,7 +437,9 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     ) { speech, thinking, speaking, error ->
         when {
             speech is SpeechRecognitionState.Listening -> OrbState.LISTENING
-            speech is SpeechRecognitionState.Processing || thinking -> OrbState.THINKING
+            speech is SpeechRecognitionState.Starting ||
+                speech is SpeechRecognitionState.Processing ||
+                thinking -> OrbState.THINKING
             speaking -> OrbState.SPEAKING
             error != null &&
                 !error.contains("catch that", true) &&
@@ -383,9 +450,52 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, OrbState.IDLE)
 
+    val voiceConversationUiState: StateFlow<VoiceConversationUiState> = combine(
+        speechState,
+        _isThinking,
+        isSpeaking,
+        _recognizedTranscriptPreview,
+        combine(_lastInputChannel, _activeConversationTurnId) { channel, turnId -> channel to turnId }
+    ) { speech, thinking, speaking, preview, (channel, turnId) ->
+        val phase = when {
+            speech is SpeechRecognitionState.RequestingPermission ||
+                speech is SpeechRecognitionState.Starting ||
+                speech is SpeechRecognitionState.Listening -> UnifiedConversationTurnPhase.LISTENING
+            speech is SpeechRecognitionState.Processing -> UnifiedConversationTurnPhase.PROCESSING_SPEECH
+            thinking -> UnifiedConversationTurnPhase.GENERATING_REPLY
+            speaking -> UnifiedConversationTurnPhase.SPEAKING
+            speech is SpeechRecognitionState.Error -> UnifiedConversationTurnPhase.ERROR
+            speech is SpeechRecognitionState.Cancelled -> UnifiedConversationTurnPhase.CANCELLED
+            else -> UnifiedConversationTurnPhase.IDLE
+        }
+        val statusLabel = when (phase) {
+            UnifiedConversationTurnPhase.LISTENING -> "Listening…"
+            UnifiedConversationTurnPhase.PROCESSING_SPEECH -> "Processing speech…"
+            UnifiedConversationTurnPhase.GENERATING_REPLY -> "Thinking…"
+            UnifiedConversationTurnPhase.SPEAKING -> "Speaking…"
+            UnifiedConversationTurnPhase.ERROR -> (speech as? SpeechRecognitionState.Error)?.message ?: "Voice error"
+            UnifiedConversationTurnPhase.CANCELLED -> "Voice input cancelled"
+            UnifiedConversationTurnPhase.IDLE -> "Ready"
+        }
+        VoiceConversationUiState(
+            turnPhase = phase,
+            lastInputChannel = channel,
+            activeTurnId = turnId,
+            isTranscriptEditable = preview.isNotBlank() &&
+                phase != UnifiedConversationTurnPhase.LISTENING &&
+                phase != UnifiedConversationTurnPhase.PROCESSING_SPEECH,
+            canInterruptSpeaking = speaking,
+            canRetryVoice = speech is SpeechRecognitionState.Error,
+            statusLabel = statusLabel
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, VoiceConversationUiState())
+
     init {
         conversationEngine.onKnowledgeIntelligenceTurn = { diag, reasoning, gap ->
             knowledgeStudioManager.recordTurnIntelligence(repository.activeOwnerId, diag, reasoning, gap)
+        }
+        conversationEngine.approvedBehaviourExamplesProvider = { ownerId ->
+            behaviourTrainingManager.getApprovedExamplesForRuntime(ownerId)
         }
 
         cloudSyncEngine.onRemindersConverged = {
@@ -467,6 +577,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             speechState.collect { state ->
                 when (state) {
                     is SpeechRecognitionState.Idle,
+                    is SpeechRecognitionState.RequestingPermission,
                     is SpeechRecognitionState.Starting -> {
                         _liveTranscript.value = ""
                     }
@@ -482,23 +593,81 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                         _liveTranscript.value = ""
                         val transcript = state.transcript.trim()
                         val token = state.utteranceToken
+                        if (isMicDiagnosticProbeActive) {
+                            isMicDiagnosticProbeActive = false
+                            speechService.resetState()
+                            val words = transcript.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+                            val provider = voiceTelemetry.value.recognitionProvider
+                            _micRecognitionProbeStatus.value = if (words > 0) {
+                                ButtonTestStatus(
+                                    phase = TestButtonPhase.DONE,
+                                    message = "Recognized $words word(s) via $provider (${state.languageLocale})"
+                                )
+                            } else {
+                                ButtonTestStatus(
+                                    phase = TestButtonPhase.ERROR,
+                                    message = "Recognizer completed with 0 recognized words"
+                                )
+                            }
+                            resumePausedWakeIfSafe()
+                            refreshSafeDiagnostics()
+                            return@collect
+                        }
+
                         speechService.resetState()
                         if (transcript.isNotEmpty() && token != lastConsumedUtteranceToken) {
-                            val now = clockMillisProvider()
-                            val normalized = transcript.lowercase()
-                            val isRapidDuplicate = normalized == lastSubmittedVoiceTranscript &&
-                                (now - lastSubmittedVoiceTimeMs) < 3000L
                             lastConsumedUtteranceToken = token
-                            if (!isRapidDuplicate) {
-                                lastSubmittedVoiceTranscript = normalized
-                                lastSubmittedVoiceTimeMs = now
-                                sendMessage(transcript, fromVoice = true)
+                            // Preserve exact raw recognized transcript without rewriting or translating
+                            _recognizedTranscriptPreview.value = transcript
+                            clearPreviewJob?.cancel()
+                            clearPreviewJob = viewModelScope.launch {
+                                kotlinx.coroutines.delay(5000L)
+                                _recognizedTranscriptPreview.value = ""
                             }
+
+                            if (_inspectTranscriptBeforeSend.value) {
+                                _composerText.value = transcript
+                                resumePausedWakeIfSafe()
+                            } else {
+                                val now = clockMillisProvider()
+                                val normalized = transcript.lowercase()
+                                val isRapidDuplicate = normalized == lastSubmittedVoiceTranscript &&
+                                    (now - lastSubmittedVoiceTimeMs) < 3000L
+                                if (!isRapidDuplicate) {
+                                    lastSubmittedVoiceTranscript = normalized
+                                    lastSubmittedVoiceTimeMs = now
+                                    sendMessage(transcript, fromVoice = true)
+                                } else {
+                                    resumePausedWakeIfSafe()
+                                }
+                            }
+                        } else {
+                            resumePausedWakeIfSafe()
                         }
+                    }
+                    is SpeechRecognitionState.Cancelled -> {
+                        _liveTranscript.value = ""
+                        if (isMicDiagnosticProbeActive) {
+                            isMicDiagnosticProbeActive = false
+                            _micRecognitionProbeStatus.value = ButtonTestStatus(
+                                phase = TestButtonPhase.ERROR,
+                                message = "Speech diagnostic cancelled before recognition completed"
+                            )
+                        }
+                        resumePausedWakeIfSafe()
                     }
                     is SpeechRecognitionState.Error -> {
                         _liveTranscript.value = ""
+                        if (isMicDiagnosticProbeActive) {
+                            isMicDiagnosticProbeActive = false
+                            val label = SpeechRecognitionService.errorCodeToLabel(state.errorCode)
+                            _micRecognitionProbeStatus.value = ButtonTestStatus(
+                                phase = TestButtonPhase.ERROR,
+                                message = "$label: ${state.message}"
+                            )
+                        }
                         _errorMessage.value = state.message
+                        resumePausedWakeIfSafe()
                         if (!state.isPermissionError) {
                             val captured = state.message
                             viewModelScope.launch {
@@ -617,6 +786,17 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendMessage(text: String, fromVoice: Boolean = false) {
+        if (!fromVoice) {
+            pendingVoiceStartJob?.cancel()
+            val s = speechState.value
+            if (s is SpeechRecognitionState.RequestingPermission ||
+                s is SpeechRecognitionState.Starting ||
+                s is SpeechRecognitionState.Listening ||
+                s is SpeechRecognitionState.Processing
+            ) {
+                speechService.cancelListening(immediateIdle = true)
+            }
+        }
         sendMessageInternal(text = text, fromVoice = fromVoice, skipDuplicateUserInsert = false)
     }
 
@@ -647,17 +827,23 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         fromVoice: Boolean = false,
         skipDuplicateUserInsert: Boolean = false
     ) {
-        val trimmed = text.trim()
+        val trimmed = ConversationInputNormalizer.normalize(text, fromVoice = fromVoice)
         if (trimmed.isEmpty()) return
 
         val requestGeneration = activeOwnerGeneration.get()
         val requestOwnerId = repository.activeOwnerId
 
         activeAiChatJob?.cancel()
+        activeAiChatJob = null
+        _streamingAssistantText.value = null
+        _isThinking.value = false
         _lastRetryablePrompt.value = trimmed
+        _lastInputChannel.value = if (fromVoice) ConversationInputChannel.VOICE else ConversationInputChannel.TEXT
+        val turnId = conversationTurnCounter.incrementAndGet()
+        _activeConversationTurnId.value = turnId
 
         lateinit var jobHandle: Job
-        jobHandle = viewModelScope.launch {
+        jobHandle = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val sessionId = ensureActiveSessionId().ifBlank { return@launch }
             _errorMessage.value = null
             // Interrupt if currently speaking
@@ -923,13 +1109,17 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     researchMode = mode
                 )
             } finally {
-                if (activeOwnerGeneration.get() == requestGeneration) {
+                if (activeOwnerGeneration.get() == requestGeneration && activeAiChatJob === jobHandle) {
                     _streamingAssistantText.value = null
                     _isThinking.value = false
                 }
             }
 
-            if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+            if (!isActive ||
+                activeAiChatJob !== jobHandle ||
+                activeOwnerGeneration.get() != requestGeneration ||
+                repository.activeOwnerId != requestOwnerId
+            ) {
                 return@launch
             }
 
@@ -1000,21 +1190,25 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
+            if (!isActive ||
+                activeAiChatJob !== jobHandle ||
+                activeOwnerGeneration.get() != requestGeneration ||
+                repository.activeOwnerId != requestOwnerId
+            ) {
                 return@launch
             }
 
             // 6. Spoken response playback (only when Voice Conversation Mode or auto-speak is enabled)
             val latestProfile = userProfile.value
             if (shouldAutoSpeakResponse(latestProfile)) {
-                ttsService.speak(
+                speakWithMicCoordination(
                     text = aiResponse.replyText,
-                    speed = latestProfile.speakingSpeed,
-                    pitch = latestProfile.speakingPitch,
-                    voiceName = latestProfile.voiceName,
-                    voiceGender = latestProfile.voiceGender,
-                    languageCode = aiResponse.effectiveLanguage.ifBlank { latestProfile.primaryLanguage }
+                    profile = latestProfile,
+                    languageCode = aiResponse.effectiveLanguage.ifBlank { latestProfile.primaryLanguage },
+                    dedupeKey = "turn_${sessionId}_$turnId"
                 )
+            } else {
+                resumePausedWakeIfSafe()
             }
         }
         activeAiChatJob = jobHandle
@@ -1022,6 +1216,76 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             if (activeAiChatJob === jobHandle) {
                 activeAiChatJob = null
             }
+        }
+        jobHandle.start()
+    }
+
+    private fun speakWithMicCoordination(
+        text: String,
+        profile: UserProfile,
+        languageCode: String,
+        dedupeKey: String? = null,
+        onError: ((String) -> Unit)? = null
+    ) {
+        pendingVoiceStartJob?.cancel()
+        pendingWakeResumeJob?.cancel()
+        // Never allow active mic capture or background wake while Yuzin speaks
+        if (speechState.value is SpeechRecognitionState.Starting ||
+            speechState.value is SpeechRecognitionState.Listening ||
+            speechState.value is SpeechRecognitionState.Processing
+        ) {
+            speechService.cancelListening(immediateIdle = true)
+        }
+        if (com.example.domain.wake.WakePhraseManager.isActivelyListening()) {
+            pausedWakeForTtsPlayback = true
+            com.example.domain.wake.WakePhraseManager.stopWakeService(getApplication(), explicitUserStop = false)
+        }
+        ttsService.speak(
+            text = text,
+            speed = profile.speakingSpeed,
+            pitch = profile.speakingPitch,
+            voiceName = profile.voiceName,
+            voiceGender = profile.voiceGender,
+            languageCode = languageCode,
+            dedupeKey = dedupeKey,
+            onDone = {
+                if (pausedWakeForTtsPlayback || pausedWakeForForegroundVoice) {
+                    pendingWakeResumeJob?.cancel()
+                    pendingWakeResumeJob = viewModelScope.launch {
+                        // Acoustic echo guard after TTS completes before restarting wake listener
+                        kotlinx.coroutines.delay(350L)
+                        if (!isSpeaking.value) {
+                            pausedWakeForTtsPlayback = false
+                            resumePausedWakeIfSafe()
+                        }
+                    }
+                }
+            },
+            onError = { err ->
+                pausedWakeForTtsPlayback = false
+                resumePausedWakeIfSafe()
+                onError?.invoke(err)
+            }
+        )
+    }
+
+    private fun resumePausedWakeIfSafe() {
+        if (!pausedWakeForForegroundVoice && !pausedWakeForTtsPlayback) return
+        if (isSpeaking.value) return
+        val s = speechState.value
+        if (s is SpeechRecognitionState.Starting || s is SpeechRecognitionState.Listening || s is SpeechRecognitionState.Processing) {
+            return
+        }
+        val appCtx = getApplication<Application>()
+        val profile = userProfile.value
+        pausedWakeForForegroundVoice = false
+        pausedWakeForTtsPlayback = false
+        if (profile.wakeWordEnabled &&
+            profile.backgroundListeningEnabled &&
+            !com.example.domain.wake.WakePhraseManager.isUserExplicitlyStopped(appCtx) &&
+            speechService.hasRecordAudioPermission()
+        ) {
+            com.example.domain.wake.WakePhraseManager.startWakeService(appCtx, userInitiated = false)
         }
     }
 
@@ -1037,6 +1301,10 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onMicrophonePermissionRequested() {
+        speechService.markRequestingPermission()
+    }
+
     fun onMicrophonePermissionResult(granted: Boolean, shouldShowRationale: Boolean) {
         if (granted) {
             clearMicPermissionError()
@@ -1050,10 +1318,13 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (shouldStartVoice) {
                 startVoiceInput()
+            } else {
+                speechService.resetState()
             }
         } else {
             waitingForMicPermissionToStartListening = false
             waitingForMicPermissionToEnableBackgroundService = false
+            speechService.resetState()
             _micPermissionDeniedPermanently.value = !shouldShowRationale
             _errorMessage.value = if (!shouldShowRationale) {
                 "Microphone access is disabled. Open App Settings to allow Microphone permission."
@@ -1065,33 +1336,67 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startVoiceInput() {
         _errorMessage.value = null
+        clearRecognizedTranscriptPreview()
+        pendingVoiceStartJob?.cancel()
+        pendingWakeResumeJob?.cancel()
+
+        // Interrupt any in-flight stale AI generation so its reply never arrives over active mic capture
+        activeAiChatJob?.let { currentJob ->
+            activeAiChatJob = null
+            currentJob.cancel()
+            _streamingAssistantText.value = null
+            _isThinking.value = false
+        }
+
         if (!speechService.hasRecordAudioPermission()) {
             _errorMessage.value = "Microphone permission is required for voice input."
             return
         }
-        if (isSpeaking.value) {
+
+        // Prevent mic contention with background wake recognizer
+        if (com.example.domain.wake.WakePhraseManager.isActivelyListening()) {
+            pausedWakeForForegroundVoice = true
+            com.example.domain.wake.WakePhraseManager.stopWakeService(getApplication(), explicitUserStop = false)
+        }
+
+        val wasSpeaking = isSpeaking.value || ttsService.audioFocusState.value == "SPEECH_TRANSIENT_FOCUS"
+        if (wasSpeaking) {
             ttsService.stop()
         }
+
         val activeLang = com.example.domain.ai.DialogueContextTracker.resolveDialogueLanguage(
             userMessage = "",
             recentMessages = messages.value,
             profileLanguage = userProfile.value.primaryLanguage
         )
         val localeCode = resolveLanguageLocaleCode(activeLang)
-        speechService.startListening(languageLocale = localeCode)
+        val preferOnDevice = !isNetworkOnline.value
+
+        if (wasSpeaking || pausedWakeForForegroundVoice) {
+            // Brief settle window so TTS audio focus & background WakePhraseService finish releasing hardware mic
+            pendingVoiceStartJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(140L)
+                speechService.startListening(languageLocale = localeCode, preferOnDevice = preferOnDevice)
+            }
+        } else {
+            speechService.startListening(languageLocale = localeCode, preferOnDevice = preferOnDevice)
+        }
     }
 
     fun stopVoiceInput() {
+        pendingVoiceStartJob?.cancel()
         speechService.stopListening()
     }
 
     fun cancelVoiceInput() {
+        pendingVoiceStartJob?.cancel()
         _liveTranscript.value = ""
-        speechService.cancelListening()
+        speechService.cancelListening(immediateIdle = false)
     }
 
     fun toggleVoiceInput() {
         when (speechState.value) {
+            is SpeechRecognitionState.RequestingPermission,
             is SpeechRecognitionState.Starting,
             is SpeechRecognitionState.Listening,
             is SpeechRecognitionState.Processing -> cancelVoiceInput()
@@ -1112,23 +1417,72 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         ttsService.stop()
     }
 
+    fun testSpeechRecognitionDiagnostic() {
+        if (!speechService.hasRecordAudioPermission()) {
+            isMicDiagnosticProbeActive = false
+            _micRecognitionProbeStatus.value = ButtonTestStatus(
+                phase = TestButtonPhase.ERROR,
+                message = "Microphone permission (RECORD_AUDIO) is NOT granted"
+            )
+            refreshSafeDiagnostics()
+            return
+        }
+        val providerInfo = speechService.resolveProviderInfo()
+        if (!speechService.isAvailable()) {
+            isMicDiagnosticProbeActive = false
+            _micRecognitionProbeStatus.value = ButtonTestStatus(
+                phase = TestButtonPhase.ERROR,
+                message = "No speech recognition service available (${providerInfo.providerPackage})"
+            )
+            refreshSafeDiagnostics()
+            return
+        }
+        val localeCode = resolveLanguageLocaleCode(userProfile.value.primaryLanguage)
+        isMicDiagnosticProbeActive = true
+        _micRecognitionProbeStatus.value = ButtonTestStatus(
+            phase = TestButtonPhase.REQUESTING,
+            message = "Listening via ${providerInfo.providerPackage} ($localeCode) — speak a short phrase…"
+        )
+        startVoiceInput()
+
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(12_000L)
+            if (isMicDiagnosticProbeActive &&
+                _micRecognitionProbeStatus.value.phase == TestButtonPhase.REQUESTING
+            ) {
+                isMicDiagnosticProbeActive = false
+                cancelVoiceInput()
+                _micRecognitionProbeStatus.value = ButtonTestStatus(
+                    phase = TestButtonPhase.ERROR,
+                    message = "Timed out waiting for recognized words"
+                )
+                refreshSafeDiagnostics()
+            }
+        }
+    }
+
     fun replaySpeech(text: String) {
+        pendingVoiceStartJob?.cancel()
+        val s = speechState.value
+        if (s is SpeechRecognitionState.RequestingPermission ||
+            s is SpeechRecognitionState.Starting ||
+            s is SpeechRecognitionState.Listening ||
+            s is SpeechRecognitionState.Processing
+        ) {
+            speechService.cancelListening(immediateIdle = true)
+        }
         val profile = userProfile.value
         val activeLang = com.example.domain.ai.DialogueContextTracker.resolveDialogueLanguage(
             userMessage = text,
             recentMessages = messages.value,
             profileLanguage = profile.primaryLanguage
         )
-        ttsService.speak(
+        speakWithMicCoordination(
             text = text,
-            speed = profile.speakingSpeed,
-            pitch = profile.speakingPitch,
-            voiceName = profile.voiceName,
-            voiceGender = profile.voiceGender,
+            profile = profile,
             languageCode = activeLang,
-            onError = { err ->
-                _errorMessage.value = err
-            }
+            dedupeKey = null,
+            onError = { err -> _errorMessage.value = err }
         )
     }
 
@@ -1322,7 +1676,11 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         autoListenHandledInCurrentForeground = false
         micPermissionRequestedInCurrentForeground = false
         waitingForMicPermissionToStartListening = false
-        cancelVoiceInput()
+        pendingVoiceStartJob?.cancel()
+        pendingWakeResumeJob?.cancel()
+        isMicDiagnosticProbeActive = false
+        _liveTranscript.value = ""
+        speechService.cancelListening(immediateIdle = true)
     }
 
     fun setConversationGear(gear: String) {
@@ -1784,12 +2142,9 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             repository.activeOwnerId == expectedOwnerId &&
             shouldAutoSpeakResponse(userProfile.value)
         ) {
-            ttsService.speak(
+            speakWithMicCoordination(
                 text = text,
-                speed = profile.speakingSpeed,
-                pitch = profile.speakingPitch,
-                voiceName = profile.voiceName,
-                voiceGender = profile.voiceGender,
+                profile = profile,
                 languageCode = profile.primaryLanguage
             )
         }
@@ -3652,6 +4007,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                             outgoingTimers
                         )
                         repository.clearOwnerLocalCache(signedIn.uid)
+                        behaviourTrainingManager.clearAllOwnerData(signedIn.uid)
                         _pendingGuestMigration.value = null
                         val guestProfile = repository.switchActiveOwner("local_user")
                         _localProfileOverride.value = guestProfile
@@ -3711,6 +4067,9 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         }
         val latestUsage = conversationEngine.costAndCacheEngine.getUsageSnapshot(activeOwner)
         _aiUsageSnapshot.value = latestUsage
+        val behaviourHealth = behaviourTrainingState.value.healthReport
+        val localeCode = resolveLanguageLocaleCode(userProfile.value.primaryLanguage)
+        val voiceTelemetrySnapshot = speechService.refreshDiagnosticsTelemetry(localeCode)
         val snapshot = com.example.util.SafeDiagnosticsCollector.collect(
             context = getApplication(),
             profile = userProfile.value,
@@ -3728,9 +4087,16 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             aiUsageSnapshot = latestUsage,
             ttsQualityLabel = ttsService.activeVoiceQualityLabel.value,
             trainingLabChecks = trainingLabState.value.infraMonitor.checks,
-            nowMillis = clockMillisProvider()
+            voiceTelemetry = voiceTelemetrySnapshot,
+            ttsSpeakingState = isSpeaking.value,
+            audioFocusState = ttsService.audioFocusState.value,
+            nowMillis = clockMillisProvider(),
+            ttsPlaybackTelemetry = ttsService.playbackTelemetry.value
         ).copy(
-            ragKnowledgeGapsCount = knowledgeStudioState.value.intelligence.detectedKnowledgeGaps.size
+            ragKnowledgeGapsCount = knowledgeStudioState.value.intelligence.detectedKnowledgeGaps.size,
+            behaviourTrainingReadiness = behaviourHealth.readinessStatus.name,
+            behaviourApprovedExamplesCount = behaviourHealth.approvedCount,
+            behaviourFeedbackCount = behaviourHealth.totalFeedbackCount
         )
         _safeDiagnostics.value = snapshot
         viewModelScope.launch {
@@ -4117,8 +4483,192 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         knowledgeStudioManager.clearKnowledgeGaps()
     }
 
+    // Phase 27: Conversation & Behaviour Training Engine actions
+    fun clearBehaviourTrainingBanner() {
+        behaviourTrainingManager.clearBanner()
+    }
+
+    fun updateBehaviourSearchQuery(query: String) {
+        behaviourTrainingManager.updateSearchQuery(query)
+    }
+
+    fun selectBehaviourCategoryFilter(category: com.example.domain.training.behaviour.BehaviourCategory?) {
+        behaviourTrainingManager.selectCategoryFilter(category)
+    }
+
+    fun selectBehaviourLanguageFilter(language: String) {
+        behaviourTrainingManager.selectLanguageFilter(language)
+    }
+
+    fun selectBehaviourReviewFilter(status: com.example.domain.training.behaviour.BehaviourReviewStatus?) {
+        behaviourTrainingManager.selectReviewFilter(status)
+    }
+
+    fun submitConversationFeedback(
+        message: ConversationMessage,
+        userPrompt: String,
+        rating: com.example.domain.training.behaviour.FeedbackRating,
+        reasons: Set<com.example.domain.training.behaviour.FeedbackIssueType> = emptySet(),
+        userCorrection: String = "",
+        writtenNote: String = ""
+    ) {
+        viewModelScope.launch {
+            val classifiedCategory = com.example.domain.ai.AiTaskClassifier.classify(
+                userMessage = userPrompt.ifBlank { message.text }
+            ).category.name
+            behaviourTrainingManager.submitConversationFeedback(
+                sessionId = message.sessionId,
+                messageId = message.id,
+                messageTimestamp = message.timestamp,
+                userPrompt = userPrompt,
+                assistantReply = message.text,
+                rating = rating,
+                reasons = reasons,
+                userCorrection = userCorrection,
+                writtenNote = writtenNote,
+                language = userProfile.value.primaryLanguage,
+                taskCategory = classifiedCategory
+            )
+            refreshSafeDiagnostics()
+        }
+    }
+
+    fun promoteFeedbackToBehaviourExample(
+        feedbackId: String,
+        explicitUserOptInConfirmed: Boolean,
+        behaviourCategory: com.example.domain.training.behaviour.BehaviourCategory? = null,
+        preferredCorrectedResponseOverride: String? = null
+    ) {
+        viewModelScope.launch {
+            behaviourTrainingManager.promoteFeedbackToDraftExample(
+                feedbackId = feedbackId,
+                explicitUserOptInConfirmed = explicitUserOptInConfirmed,
+                behaviourCategory = behaviourCategory,
+                preferredCorrectedResponseOverride = preferredCorrectedResponseOverride
+            )
+            refreshSafeDiagnostics()
+        }
+    }
+
+    fun createBehaviourExample(
+        userInstruction: String,
+        assistantResponse: String,
+        preferredCorrectedResponse: String = "",
+        languageHint: String = "Auto",
+        behaviourCategory: com.example.domain.training.behaviour.BehaviourCategory =
+            com.example.domain.training.behaviour.BehaviourCategory.FRIENDLY_CONVERSATION,
+        expectedCharacteristics: List<String> = listOf("Clear", "Natural", "Accurate"),
+        qualityNotes: String = ""
+    ) {
+        viewModelScope.launch {
+            behaviourTrainingManager.createBehaviourExample(
+                userInstruction = userInstruction,
+                assistantResponse = assistantResponse,
+                preferredCorrectedResponse = preferredCorrectedResponse,
+                languageHint = languageHint,
+                behaviourCategory = behaviourCategory,
+                expectedCharacteristics = expectedCharacteristics,
+                qualityNotes = qualityNotes
+            )
+            refreshSafeDiagnostics()
+        }
+    }
+
+    fun updateBehaviourExample(
+        exampleId: String,
+        userInstruction: String,
+        preferredCorrectedResponse: String,
+        behaviourCategory: com.example.domain.training.behaviour.BehaviourCategory,
+        languageHint: String,
+        expectedCharacteristics: List<String>,
+        qualityNotes: String
+    ) {
+        viewModelScope.launch {
+            behaviourTrainingManager.updateBehaviourExample(
+                exampleId = exampleId,
+                userInstruction = userInstruction,
+                preferredCorrectedResponse = preferredCorrectedResponse,
+                behaviourCategory = behaviourCategory,
+                languageHint = languageHint,
+                expectedCharacteristics = expectedCharacteristics,
+                qualityNotes = qualityNotes
+            )
+            refreshSafeDiagnostics()
+        }
+    }
+
+    fun approveBehaviourExample(exampleId: String, notes: String = "Approved for behaviour training") {
+        viewModelScope.launch {
+            behaviourTrainingManager.approveExample(exampleId, notes)
+            refreshSafeDiagnostics()
+        }
+    }
+
+    fun rejectBehaviourExample(exampleId: String, reason: String = "Rejected during review") {
+        viewModelScope.launch {
+            behaviourTrainingManager.rejectExample(exampleId, reason)
+            refreshSafeDiagnostics()
+        }
+    }
+
+    fun deleteBehaviourFeedback(feedbackId: String) {
+        viewModelScope.launch {
+            behaviourTrainingManager.deleteFeedback(feedbackId)
+            refreshSafeDiagnostics()
+        }
+    }
+
+    fun deleteBehaviourExample(exampleId: String) {
+        viewModelScope.launch {
+            behaviourTrainingManager.deleteExample(exampleId)
+            refreshSafeDiagnostics()
+        }
+    }
+
+    fun createBehaviourDatasetVersion(
+        name: String,
+        description: String,
+        version: String,
+        targetMethod: com.example.domain.training.behaviour.BehaviourTargetMethod =
+            com.example.domain.training.behaviour.BehaviourTargetMethod.SFT,
+        languageScope: String = "English, Hindi, Hinglish"
+    ) {
+        viewModelScope.launch {
+            behaviourTrainingManager.createOrBumpDatasetVersion(
+                name = name,
+                description = description,
+                version = version,
+                targetMethod = targetMethod,
+                languageScope = languageScope
+            )
+        }
+    }
+
+    fun deleteBehaviourDataset(datasetId: String) {
+        viewModelScope.launch {
+            behaviourTrainingManager.deleteDataset(datasetId)
+            refreshSafeDiagnostics()
+        }
+    }
+
+    fun updateBehaviourConsentSettings(settings: com.example.domain.training.behaviour.BehaviourConsentSettings) {
+        viewModelScope.launch {
+            behaviourTrainingManager.updatePrivacyConsentSettings(settings)
+        }
+    }
+
+    fun exportBehaviourDataset(
+        format: com.example.domain.training.behaviour.BehaviourExportFormat,
+        datasetId: String? = null
+    ) {
+        viewModelScope.launch {
+            behaviourTrainingManager.exportApprovedBehaviourDataset(format, datasetId)
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        behaviourTrainingManager.shutdown()
         knowledgeStudioManager.shutdown()
         trainingLabManager.shutdown()
         conversationEngine.costAndCacheEngine.clearAllCaches()

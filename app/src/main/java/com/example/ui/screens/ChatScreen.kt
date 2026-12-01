@@ -52,6 +52,10 @@ import com.example.domain.ai.AiDiagnostic
 import com.example.domain.ai.AiDiagnosticCode
 import com.example.domain.contacts.ContactLookupService
 import com.example.domain.speech.SpeechRecognitionState
+import com.example.domain.speech.UnifiedConversationTurnPhase
+import com.example.domain.speech.VoiceConversationUiState
+import com.example.domain.training.behaviour.FeedbackIssueType
+import com.example.domain.training.behaviour.FeedbackRating
 import com.example.domain.wake.WakePhraseManager
 import com.example.domain.wake.WakeServiceStatus
 import com.example.ui.components.OrbState
@@ -94,7 +98,9 @@ fun ChatScreen(
     val messages by viewModel.messages.collectAsState()
     val orbState by viewModel.orbState.collectAsState()
     val speechState by viewModel.speechState.collectAsState()
+    val voiceConversationState by viewModel.voiceConversationUiState.collectAsState()
     val liveTranscript by viewModel.liveTranscript.collectAsState()
+    val recognizedTranscriptPreview by viewModel.recognizedTranscriptPreview.collectAsState()
     val audioLevel by viewModel.audioLevel.collectAsState()
     val errorMessage by viewModel.errorMessage.collectAsState()
     val micPermissionDeniedPermanently by viewModel.micPermissionDeniedPermanently.collectAsState()
@@ -113,6 +119,10 @@ fun ChatScreen(
     val streamingAssistantText by viewModel.streamingAssistantText.collectAsState()
     val accountStatusMessage by viewModel.accountStatusMessage.collectAsState()
     val latestDiagnostic by viewModel.latestDiagnostic.collectAsState()
+    val behaviourTrainingState by viewModel.behaviourTrainingState.collectAsState()
+    var feedbackDialogTarget by remember {
+        mutableStateOf<Triple<ConversationMessage, String, FeedbackRating>?>(null)
+    }
 
     val coroutineScope = rememberCoroutineScope()
     val inputText by viewModel.composerText.collectAsState()
@@ -158,6 +168,7 @@ fun ChatScreen(
             viewModel.toggleVoiceInput()
         } else {
             hasRequestedMicPermission = true
+            viewModel.onMicrophonePermissionRequested()
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -471,12 +482,16 @@ fun ChatScreen(
                 },
                 orbState = orbState,
                 speechState = speechState,
+                voiceConversationState = voiceConversationState,
                 liveTranscript = liveTranscript,
+                recognizedTranscriptPreview = recognizedTranscriptPreview,
                 isSpeaking = isSpeaking,
                 isThinking = isThinking,
                 audioOutputRoute = audioOutputRoute,
                 onMicClick = handleMicAction,
                 onCancelVoiceClick = { viewModel.cancelVoiceInput() },
+                onEditRecognizedTranscript = { viewModel.editRecognizedTranscriptInComposer() },
+                onDismissRecognizedPreview = { viewModel.clearRecognizedTranscriptPreview() },
                 onInterruptClick = { viewModel.interruptSpeaking() },
                 onStopGenerationClick = { viewModel.stopAiGeneration() },
                 isAutoSpeakEnabled = isAutoSpeakEnabled,
@@ -523,6 +538,18 @@ fun ChatScreen(
                                 modifier = Modifier.testTag("open_mic_settings_btn")
                             ) {
                                 Text("Settings", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                            }
+                        } else if (speechState is SpeechRecognitionState.Error) {
+                            TextButton(
+                                onClick = {
+                                    viewModel.clearError()
+                                    handleMicAction()
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .testTag("voice_retry_button")
+                            ) {
+                                Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.primary)
                             }
                         }
                         IconButton(
@@ -737,10 +764,29 @@ fun ChatScreen(
                                 (index - 1 downTo 0).firstOrNull { messages[it].sender == "user" }
                                     ?.let { messages[it].text.trim() }
                             }
+                            val currentMsgFeedbackRating = remember(behaviourTrainingState.feedbackList, message.id) {
+                                behaviourTrainingState.feedbackList.firstOrNull { it.messageId == message.id }?.rating
+                            }
                             MessageBubble(
                                 message = message,
                                 isLatestAssistantMessage = isLatestAssistant,
                                 diagnosticHint = fallbackReason,
+                                feedbackRating = currentMsgFeedbackRating,
+                                onPositiveFeedback = {
+                                    viewModel.submitConversationFeedback(
+                                        message = message,
+                                        userPrompt = precedingUserPrompt.orEmpty(),
+                                        rating = FeedbackRating.POSITIVE
+                                    )
+                                    Toast.makeText(context, "Thanks for the feedback", Toast.LENGTH_SHORT).show()
+                                },
+                                onNegativeFeedback = {
+                                    feedbackDialogTarget = Triple(
+                                        message,
+                                        precedingUserPrompt.orEmpty(),
+                                        FeedbackRating.NEGATIVE
+                                    )
+                                },
                                 onRetry = if (isLatestAssistant && !message.isLiveGemini && !isDeviceAction && !isThinking) {
                                     { viewModel.retryLastPrompt(promptOverride = precedingUserPrompt) }
                                 } else null,
@@ -826,6 +872,25 @@ fun ChatScreen(
                 )
                 viewModel.clearDueCallPromptOnly()
                 reminderToEditInChat = null
+            }
+        )
+    }
+
+    feedbackDialogTarget?.let { (targetMessage, targetPrompt, initialRating) ->
+        ConversationFeedbackDialog(
+            initialRating = initialRating,
+            onDismiss = { feedbackDialogTarget = null },
+            onSubmit = { rating, reasons, correction, note ->
+                viewModel.submitConversationFeedback(
+                    message = targetMessage,
+                    userPrompt = targetPrompt,
+                    rating = rating,
+                    reasons = reasons,
+                    userCorrection = correction,
+                    writtenNote = note
+                )
+                feedbackDialogTarget = null
+                Toast.makeText(context, "Feedback saved locally", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -1366,6 +1431,9 @@ private fun MessageBubble(
     message: ConversationMessage,
     isLatestAssistantMessage: Boolean = false,
     diagnosticHint: String? = null,
+    feedbackRating: FeedbackRating? = null,
+    onPositiveFeedback: () -> Unit = {},
+    onNegativeFeedback: () -> Unit = {},
     onRetry: (() -> Unit)? = null,
     onReplay: () -> Unit,
     onCopy: () -> Unit
@@ -1686,11 +1754,106 @@ private fun MessageBubble(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
+                        IconButton(
+                            onClick = onPositiveFeedback,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("feedback_pos_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ThumbUp,
+                                contentDescription = "Helpful response",
+                                tint = if (feedbackRating == FeedbackRating.POSITIVE) YuzinSuccess else colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onNegativeFeedback,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("feedback_neg_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ThumbDown,
+                                contentDescription = "Report response issue",
+                                tint = if (feedbackRating == FeedbackRating.NEGATIVE) StateError else colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ConversationFeedbackDialog(
+    initialRating: FeedbackRating,
+    onDismiss: () -> Unit,
+    onSubmit: (FeedbackRating, Set<FeedbackIssueType>, String, String) -> Unit
+) {
+    val colors = LocalYuzinColors.current
+    var rating by remember { mutableStateOf(initialRating) }
+    var selectedReasons by remember { mutableStateOf(setOf<FeedbackIssueType>()) }
+    var correction by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Response Feedback") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Feedback helps diagnose tone or clarity issues locally. Private chats do not enter training datasets unless you opt in later.",
+                    color = colors.textSecondary,
+                    fontSize = 11.sp
+                )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FeedbackIssueType.entries.forEach { reason ->
+                        val active = reason in selectedReasons
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                selectedReasons = if (active) selectedReasons - reason else selectedReasons + reason
+                            },
+                            label = { Text(reason.label, fontSize = 11.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("feedback_reason_${reason.name}")
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = correction,
+                    onValueChange = { correction = it },
+                    label = { Text("Preferred response / correction (optional)") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("feedback_correction_input")
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Notes (optional)") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("feedback_note_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(rating, selectedReasons, correction, note) },
+                modifier = Modifier.testTag("feedback_submit_btn")
+            ) {
+                Text("Submit Feedback")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
@@ -1746,12 +1909,16 @@ private fun ChatBottomInputBar(
     onSendMessage: () -> Unit,
     orbState: OrbState,
     speechState: SpeechRecognitionState,
+    voiceConversationState: VoiceConversationUiState = VoiceConversationUiState(),
     liveTranscript: String,
+    recognizedTranscriptPreview: String = "",
     isSpeaking: Boolean,
     isThinking: Boolean = false,
     audioOutputRoute: String,
     onMicClick: () -> Unit,
     onCancelVoiceClick: () -> Unit,
+    onEditRecognizedTranscript: () -> Unit = {},
+    onDismissRecognizedPreview: () -> Unit = {},
     onInterruptClick: () -> Unit,
     onStopGenerationClick: () -> Unit = {},
     isAutoSpeakEnabled: Boolean,
@@ -1760,9 +1927,13 @@ private fun ChatBottomInputBar(
     onReplayLastClick: () -> Unit
 ) {
     val colors = LocalYuzinColors.current
-    val isVoiceCapturing = speechState is SpeechRecognitionState.Starting ||
+    val showSpeakingBanner = isSpeaking || voiceConversationState.turnPhase == UnifiedConversationTurnPhase.SPEAKING
+    val showThinkingBanner = isThinking || voiceConversationState.turnPhase == UnifiedConversationTurnPhase.GENERATING_REPLY
+    val isVoiceCapturing = speechState is SpeechRecognitionState.RequestingPermission ||
+        speechState is SpeechRecognitionState.Starting ||
         speechState is SpeechRecognitionState.Listening ||
-        speechState is SpeechRecognitionState.Processing
+        speechState is SpeechRecognitionState.Processing ||
+        speechState is SpeechRecognitionState.Cancelled
 
     Surface(
         color = colors.surface,
@@ -1776,6 +1947,55 @@ private fun ChatBottomInputBar(
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
+            // Recognized transcript preview (allows quick inspection/correction without rewriting)
+            AnimatedVisibility(
+                visible = !isVoiceCapturing && recognizedTranscriptPreview.isNotBlank(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Surface(
+                    color = colors.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .testTag("recognized_transcript_preview")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Recognized: \"$recognizedTranscriptPreview\"",
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onEditRecognizedTranscript,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("edit_recognized_transcript_btn")
+                        ) {
+                            Text("Edit", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                        }
+                        IconButton(
+                            onClick = onDismissRecognizedPreview,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("dismiss_recognized_preview_btn")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss recognized preview", tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
             // Truthful Voice Listening / Connecting / Processing Banner with Cancel
             AnimatedVisibility(
                 visible = isVoiceCapturing,
@@ -1783,7 +2003,8 @@ private fun ChatBottomInputBar(
                 exit = shrinkVertically() + fadeOut()
             ) {
                 val statusLabel = when (speechState) {
-                    is SpeechRecognitionState.Starting -> "Connecting microphone…"
+                    is SpeechRecognitionState.RequestingPermission -> "Requesting microphone permission…"
+                    is SpeechRecognitionState.Starting -> "Initializing microphone recognizer…"
                     is SpeechRecognitionState.Listening -> {
                         if (liveTranscript.isNotBlank()) "Listening: \"$liveTranscript\""
                         else "Listening… speak naturally"
@@ -1792,6 +2013,7 @@ private fun ChatBottomInputBar(
                         if (liveTranscript.isNotBlank()) "Processing: \"$liveTranscript\""
                         else "Processing speech…"
                     }
+                    is SpeechRecognitionState.Cancelled -> "Voice input cancelled"
                     else -> ""
                 }
                 Surface(
@@ -1832,12 +2054,16 @@ private fun ChatBottomInputBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        TextButton(
-                            onClick = onCancelVoiceClick,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.testTag("cancel_voice_button")
-                        ) {
-                            Text("Cancel", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                        if (speechState !is SpeechRecognitionState.Cancelled) {
+                            TextButton(
+                                onClick = onCancelVoiceClick,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .testTag("cancel_voice_button")
+                            ) {
+                                Text("Cancel", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.primary)
+                            }
                         }
                     }
                 }
@@ -1845,7 +2071,7 @@ private fun ChatBottomInputBar(
 
             // Stop AI Generation banner
             AnimatedVisibility(
-                visible = isThinking,
+                visible = showThinkingBanner,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
@@ -1855,6 +2081,7 @@ private fun ChatBottomInputBar(
                     border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.4f)),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .padding(bottom = 6.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { onStopGenerationClick() }
@@ -1886,7 +2113,7 @@ private fun ChatBottomInputBar(
 
             // Live Speaking Indicator / Stop Speaking banner
             AnimatedVisibility(
-                visible = isSpeaking,
+                visible = showSpeakingBanner,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
@@ -1896,13 +2123,14 @@ private fun ChatBottomInputBar(
                     border = androidx.compose.foundation.BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.4f)),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .padding(bottom = 6.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { onInterruptClick() }
                         .testTag("stop_speaking_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {

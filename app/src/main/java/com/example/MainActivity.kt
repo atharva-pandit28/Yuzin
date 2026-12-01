@@ -131,6 +131,14 @@ class MainActivity : ComponentActivity() {
             viewModel.onAppBackgrounded()
         }
     }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            com.example.domain.wake.QuickActivationHelper.setAppForegrounded(false)
+            viewModel.onAppBackgrounded()
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -185,6 +193,7 @@ fun YuzinApp(viewModel: YuzinViewModel) {
                 viewModel.onMicrophonePermissionResult(granted = true, shouldShowRationale = true)
             } else {
                 hasRequestedRootMic = true
+                viewModel.onMicrophonePermissionRequested()
                 rootMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }

@@ -35,6 +35,7 @@ enum class TrainingLabTab(val id: String, val label: String) {
     OVERVIEW("overview", "Overview"),
     KNOWLEDGE("knowledge", "Knowledge Library"),
     INTELLIGENCE("intelligence", "RAG Intelligence"),
+    BEHAVIOUR("behaviour", "Behaviour"),
     INGESTION("ingestion", "Ingest & Feeds"),
     DATASETS("datasets", "Datasets"),
     MODELS("models", "Models"),
@@ -56,6 +57,7 @@ fun TrainingLabScreen(
     val colors = LocalYuzinColors.current
     val labState by viewModel.trainingLabState.collectAsState()
     val knowledgeState by viewModel.knowledgeStudioState.collectAsState()
+    val behaviourState by viewModel.behaviourTrainingState.collectAsState()
 
     var selectedTab by remember { mutableStateOf(TrainingLabTab.OVERVIEW) }
     var showRegisterDatasetDialog by remember { mutableStateOf(false) }
@@ -207,6 +209,34 @@ fun TrainingLabScreen(
                     }
                 }
 
+                behaviourState.lastBanner?.let { bhMsg ->
+                    val bhTint = if (behaviourState.isLastBannerError) StateError else YuzinSuccess
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = bhTint.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, bhTint.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("behaviour_training_banner")
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (behaviourState.isLastBannerError) Icons.Default.Warning else Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = bhTint
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(bhMsg, color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            IconButton(
+                                onClick = { viewModel.clearBehaviourTrainingBanner() },
+                                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss behaviour banner", tint = colors.textSecondary)
+                            }
+                        }
+                    }
+                }
+
                 when (val load = labState.loadState) {
                     TrainingLabLoadState.Loading -> {
                         Box(
@@ -251,6 +281,29 @@ fun TrainingLabScreen(
                                 onUpdateRagConfig = { viewModel.updateKnowledgeRagConfig(it) },
                                 onRunEvaluation = { viewModel.runKnowledgeIntelligenceEvaluation() },
                                 onClearGaps = { viewModel.clearKnowledgeGaps() }
+                            )
+                            TrainingLabTab.BEHAVIOUR -> BehaviourTrainingSection(
+                                state = behaviourState,
+                                onSearchChange = { viewModel.updateBehaviourSearchQuery(it) },
+                                onSelectCategory = { viewModel.selectBehaviourCategoryFilter(it) },
+                                onSelectLanguage = { viewModel.selectBehaviourLanguageFilter(it) },
+                                onSelectReviewStatus = { viewModel.selectBehaviourReviewFilter(it) },
+                                onCreateExample = { instr, base, pref, lang, cat, chars, notes ->
+                                    viewModel.createBehaviourExample(instr, base, pref, lang, cat, chars, notes)
+                                },
+                                onUpdateExample = { id, instr, pref, cat, lang, chars, notes ->
+                                    viewModel.updateBehaviourExample(id, instr, pref, cat, lang, chars, notes)
+                                },
+                                onApproveExample = { viewModel.approveBehaviourExample(it) },
+                                onRejectExample = { id, reason -> viewModel.rejectBehaviourExample(id, reason) },
+                                onDeleteExample = { viewModel.deleteBehaviourExample(it) },
+                                onPromoteFeedback = { id, optIn, cat -> viewModel.promoteFeedbackToBehaviourExample(id, optIn, cat) },
+                                onDeleteFeedback = { viewModel.deleteBehaviourFeedback(it) },
+                                onCreateDatasetVersion = { n, d, v, m -> viewModel.createBehaviourDatasetVersion(n, d, v, m) },
+                                onDeleteDataset = { viewModel.deleteBehaviourDataset(it) },
+                                onUpdateConsent = { viewModel.updateBehaviourConsentSettings(it) },
+                                onExportDataset = { fmt, dsId -> viewModel.exportBehaviourDataset(fmt, dsId) },
+                                onSignInClick = onNavigateToSignIn
                             )
                             TrainingLabTab.INGESTION -> KnowledgeIngestionAndFeedsSection(
                                 state = knowledgeState,

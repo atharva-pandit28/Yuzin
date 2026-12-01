@@ -14,8 +14,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
+import java.io.File
 import com.example.data.model.AuthState
 import com.example.data.model.MemoryItem
 import com.example.data.model.ScheduledReminder
@@ -77,7 +81,10 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
                 AppDatabase.MIGRATION_9_10,
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
-                AppDatabase.MIGRATION_12_13
+                AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
+                AppDatabase.MIGRATION_15_16
             )
             .allowMainThreadQueries()
             .build()
@@ -338,7 +345,7 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
     }
 
     @Test
-    fun `room migration chain covers versions 1 through 12 sequentially`() {
+    fun `room migration chain covers versions 1 through 16 sequentially and preserves existing data`() = runBlocking<Unit> {
         val migrations = listOf(
             AppDatabase.MIGRATION_1_2,
             AppDatabase.MIGRATION_2_3,
@@ -353,13 +360,70 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
             AppDatabase.MIGRATION_11_12,
             AppDatabase.MIGRATION_12_13,
             AppDatabase.MIGRATION_13_14,
-            AppDatabase.MIGRATION_14_15
+            AppDatabase.MIGRATION_14_15,
+            AppDatabase.MIGRATION_15_16
         )
-        assertEquals(14, migrations.size)
+        assertEquals(15, migrations.size)
         for (i in migrations.indices) {
             assertEquals(i + 1, migrations[i].startVersion)
             assertEquals(i + 2, migrations[i].endVersion)
         }
-        assertEquals(15, db.openHelper.readableDatabase.version)
+        val writableDb = db.openHelper.writableDatabase
+        assertEquals(16, writableDb.version)
+
+        // Verify fresh Room database creation via AppDatabase.getInstance works at v16
+        clearAppDatabaseSingleton()
+        val prodDb = AppDatabase.getInstance(app)
+        try {
+            assertEquals(16, prodDb.openHelper.readableDatabase.version)
+            val prodTables = mutableSetOf<String>()
+            prodDb.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type='table'").use { c ->
+                while (c.moveToNext()) prodTables.add(c.getString(0))
+            }
+            assertTrue("memories" in prodTables)
+            assertTrue("knowledge_documents" in prodTables)
+            assertTrue("behaviour_examples" in prodTables)
+            assertTrue("conversation_feedback" in prodTables)
+        } finally {
+            prodDb.close()
+            clearAppDatabaseSingleton()
+            installDatabaseSingletonForTests(db)
+        }
+
+        // Verify v15 -> v16 upgrade preserves existing rows and creates Phase 27 tables + indexes
+        val dbFile = File(app.cacheDir, "phase16_v15_to_v16_${System.nanoTime()}.db")
+        if (dbFile.exists()) dbFile.delete()
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(app)
+                .name(dbFile.absolutePath)
+                .callback(object : SupportSQLiteOpenHelper.Callback(15) {
+                    override fun onCreate(sqlDb: SupportSQLiteDatabase) {
+                        sqlDb.execSQL("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, category TEXT NOT NULL, content TEXT NOT NULL, createdAt INTEGER NOT NULL, ownerId TEXT NOT NULL DEFAULT 'local_user', cloudId TEXT NOT NULL DEFAULT '', syncStatus TEXT NOT NULL DEFAULT 'LOCAL_ONLY', isDeleted INTEGER NOT NULL DEFAULT 0, updatedAt INTEGER NOT NULL DEFAULT 0, updatedByDeviceId TEXT NOT NULL DEFAULT '')")
+                        sqlDb.execSQL("INSERT INTO memories (category, content, createdAt, ownerId) VALUES ('Identity', 'Prefers concise answers', 12345, 'uid_mig')")
+                    }
+                    override fun onUpgrade(sqlDb: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+                })
+                .build()
+        )
+        try {
+            val legacyDb = helper.writableDatabase
+            AppDatabase.MIGRATION_15_16.migrate(legacyDb)
+            val tables = mutableSetOf<String>()
+            legacyDb.query("SELECT name FROM sqlite_master WHERE type='table'").use { c ->
+                while (c.moveToNext()) tables.add(c.getString(0))
+            }
+            assertTrue("conversation_feedback" in tables)
+            assertTrue("behaviour_examples" in tables)
+            assertTrue("behaviour_datasets" in tables)
+            assertTrue("behaviour_privacy_consent" in tables)
+            legacyDb.query("SELECT content FROM memories WHERE ownerId = 'uid_mig'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("Prefers concise answers", c.getString(0))
+            }
+            legacyDb.close()
+        } finally {
+            helper.close()
+            if (dbFile.exists()) dbFile.delete()
+        }
     }
 }

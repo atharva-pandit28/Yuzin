@@ -51,6 +51,13 @@ fun StateIndicatorBadge(
     val colors = LocalYuzinColors.current
     val errorAccent = MaterialTheme.colorScheme.error
     val (bgColor, borderColor, textColor, text, icon) = when {
+        speechState is SpeechRecognitionState.RequestingPermission -> Tuple5(
+            colors.surfaceElevated,
+            colors.primary.copy(alpha = 0.6f),
+            colors.primary,
+            "Mic permission…",
+            Icons.Default.Mic
+        )
         speechState is SpeechRecognitionState.Starting -> Tuple5(
             colors.surfaceElevated,
             colors.primary.copy(alpha = 0.6f),
@@ -64,6 +71,20 @@ fun StateIndicatorBadge(
             colors.secondary,
             "Processing speech…",
             Icons.Default.Psychology
+        )
+        speechState is SpeechRecognitionState.Success -> Tuple5(
+            colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
+            colors.primary,
+            colors.primary,
+            "Transcript received",
+            Icons.Default.Mic
+        )
+        speechState is SpeechRecognitionState.Cancelled -> Tuple5(
+            colors.surfaceElevated,
+            colors.outline,
+            colors.textSecondary,
+            "Voice cancelled",
+            null
         )
         state == OrbState.IDLE -> Tuple5(
             colors.surfaceElevated,

@@ -316,12 +316,16 @@ class YuzinVoicePipelineTest {
         service.cancelListening()
         drainMain()
 
-        assertEquals(SpeechRecognitionState.Idle, service.state.value)
+        assertEquals(SpeechRecognitionState.Cancelled, service.state.value)
         assertEquals(1, adapter.cancelCalls)
         assertEquals(1, adapter.destroyCalls)
 
         // Stale callback arriving after cancel must be completely ignored
         listener.onResults(bundleWithTranscript("half sentence"))
+        assertEquals(SpeechRecognitionState.Cancelled, service.state.value)
+
+        // Auto-resets cleanly back to Idle
+        drainMain(1300L)
         assertEquals(SpeechRecognitionState.Idle, service.state.value)
 
         service.shutdown()

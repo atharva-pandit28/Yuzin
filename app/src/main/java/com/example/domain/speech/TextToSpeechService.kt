@@ -124,6 +124,22 @@ class TextToSpeechService(
     private var initTimeoutRunnable: Runnable? = null
     private val initGeneration = AtomicLong(0L)
     private val utteranceCounter = AtomicLong(0L)
+    private val speakSessionGenerator = AtomicLong(0L)
+    @Volatile
+    private var activeSpeakSessionId: Long = 0L
+
+    private val _audioFocusState = MutableStateFlow("IDLE")
+    val audioFocusState: StateFlow<String> = _audioFocusState.asStateFlow()
+
+    private val _playbackTelemetry = MutableStateFlow(TtsPlaybackTelemetry())
+    val playbackTelemetry: StateFlow<TtsPlaybackTelemetry> = _playbackTelemetry.asStateFlow()
+
+    private var lastAutoSpokenKey: String? = null
+    private var lastAutoSpokenAtMs: Long = 0L
+
+    @Volatile
+    var lastSpeechEndedAtMs: Long = 0L
+        private set
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -131,9 +147,15 @@ class TextToSpeechService(
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                _audioFocusState.value = "LOST"
                 runOnMainImmediate {
                     _lastPlaybackStatus.value = "Speech paused by audio interruption"
-                    stopInternal(clearPending = true, notifyDone = true)
+                    stopInternal(clearPending = true, notifyDone = true, wasInterrupted = true)
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (_deviceIsSpeaking.value || neuralProvider.isSpeaking.value) {
+                    _audioFocusState.value = "SPEECH_TRANSIENT_FOCUS"
                 }
             }
         }
@@ -146,7 +168,7 @@ class TextToSpeechService(
                 runOnMainImmediate {
                     if (_deviceIsSpeaking.value || neuralProvider.isSpeaking.value) {
                         _lastPlaybackStatus.value = "Headset disconnected — speech stopped"
-                        stopInternal(clearPending = true, notifyDone = true)
+                        stopInternal(clearPending = true, notifyDone = true, wasInterrupted = true)
                     }
                 }
             }
@@ -154,6 +176,9 @@ class TextToSpeechService(
     }
 
     data class UtteranceCallbacks(
+        val sessionId: Long = 0L,
+        val isFirstChunk: Boolean = true,
+        val isFinalChunk: Boolean = true,
         val onStart: (() -> Unit)? = null,
         val onDone: (() -> Unit)? = null,
         val onError: ((String) -> Unit)? = null,
@@ -162,6 +187,19 @@ class TextToSpeechService(
         var started: Boolean = false
     )
 
+    private data class ActiveChunkSession(
+        val sessionId: Long,
+        val remainingChunks: ArrayDeque<String>,
+        val targetLocale: Locale,
+        val speed: Float,
+        val pitch: Float,
+        val totalChunks: Int,
+        val onStart: (() -> Unit)?,
+        val onDone: (() -> Unit)?,
+        val onError: ((String) -> Unit)?
+    )
+
+    private var activeChunkSession: ActiveChunkSession? = null
     private val utteranceCallbacks = ConcurrentHashMap<String, UtteranceCallbacks>()
 
     // Device TTS state
@@ -201,6 +239,7 @@ class TextToSpeechService(
         val voiceName: String,
         val voiceGender: String,
         val languageCode: String,
+        val dedupeKey: String? = null,
         val onStart: (() -> Unit)?,
         val onDone: (() -> Unit)?,
         val onError: ((String) -> Unit)?
@@ -578,56 +617,89 @@ class TextToSpeechService(
             override fun onStart(utteranceId: String?) {
                 runOnMainImmediate {
                     val cb = utteranceId?.let { utteranceCallbacks[it] } ?: return@runOnMainImmediate
+                    if (cb.sessionId != activeSpeakSessionId) return@runOnMainImmediate
                     cb.started = true
                     cb.startWatchdog?.let { mainHandler.removeCallbacks(it) }
                     _deviceIsSpeaking.value = true
                     _lastPlaybackStatus.value = "Yuzin is speaking (${_audioOutputRoute.value})..."
-                    cb.onStart?.invoke()
+                    if (cb.isFirstChunk) {
+                        cb.onStart?.invoke()
+                    }
                 }
             }
 
             override fun onDone(utteranceId: String?) {
                 runOnMainImmediate {
-                    val cb = utteranceId?.let { utteranceCallbacks.remove(it) }
-                    cb?.startWatchdog?.let { mainHandler.removeCallbacks(it) }
-                    cb?.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    val cb = utteranceId?.let { utteranceCallbacks.remove(it) } ?: return@runOnMainImmediate
+                    cb.startWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    cb.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    if (cb.sessionId != activeSpeakSessionId) return@runOnMainImmediate
+
+                    val session = activeChunkSession
+                    if (!cb.isFinalChunk && session != null && session.sessionId == cb.sessionId && session.remainingChunks.isNotEmpty()) {
+                        dispatchNextDeviceChunk(session)
+                        return@runOnMainImmediate
+                    }
+
+                    activeChunkSession = null
                     _deviceIsSpeaking.value = false
                     _lastPlaybackStatus.value = "Finished speaking"
+                    _playbackTelemetry.value = _playbackTelemetry.value.copy(
+                        wasInterrupted = false,
+                        lastOutcome = "COMPLETED"
+                    )
                     abandonAudioFocus()
-                    cb?.onDone?.invoke()
+                    cb.onDone?.invoke()
                 }
             }
 
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
                 runOnMainImmediate {
-                    val cb = utteranceId?.let { utteranceCallbacks.remove(it) }
-                    cb?.startWatchdog?.let { mainHandler.removeCallbacks(it) }
-                    cb?.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    val cb = utteranceId?.let { utteranceCallbacks.remove(it) } ?: return@runOnMainImmediate
+                    cb.startWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    cb.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    if (cb.sessionId != activeSpeakSessionId) return@runOnMainImmediate
+
+                    activeChunkSession = null
                     _deviceIsSpeaking.value = false
                     _lastPlaybackStatus.value = if (interrupted) "Speech interrupted" else "Speech stopped"
+                    _playbackTelemetry.value = _playbackTelemetry.value.copy(
+                        wasInterrupted = interrupted,
+                        lastOutcome = if (interrupted) "INTERRUPTED" else "STOPPED"
+                    )
                     abandonAudioFocus()
-                    cb?.onDone?.invoke()
+                    cb.onDone?.invoke()
                 }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
                 runOnMainImmediate {
-                    val cb = utteranceId?.let { utteranceCallbacks.remove(it) }
-                    cb?.startWatchdog?.let { mainHandler.removeCallbacks(it) }
-                    cb?.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    val cb = utteranceId?.let { utteranceCallbacks.remove(it) } ?: return@runOnMainImmediate
+                    cb.startWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    cb.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    if (cb.sessionId != activeSpeakSessionId) return@runOnMainImmediate
+
+                    activeChunkSession = null
                     _deviceIsSpeaking.value = false
                     _lastPlaybackStatus.value = "Playback error"
+                    _playbackTelemetry.value = _playbackTelemetry.value.copy(
+                        wasInterrupted = false,
+                        lastOutcome = "ERROR"
+                    )
                     abandonAudioFocus()
-                    cb?.onError?.invoke("Playback error")
+                    cb.onError?.invoke("Playback error")
                 }
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
                 runOnMainImmediate {
-                    val cb = utteranceId?.let { utteranceCallbacks.remove(it) }
-                    cb?.startWatchdog?.let { mainHandler.removeCallbacks(it) }
-                    cb?.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    val cb = utteranceId?.let { utteranceCallbacks.remove(it) } ?: return@runOnMainImmediate
+                    cb.startWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    cb.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    if (cb.sessionId != activeSpeakSessionId) return@runOnMainImmediate
+
+                    activeChunkSession = null
                     _deviceIsSpeaking.value = false
                     val errorMsg = when (errorCode) {
                         TextToSpeech.ERROR_SYNTHESIS -> "Speech synthesis error"
@@ -643,8 +715,12 @@ class TextToSpeechService(
                     if (errorCode == TextToSpeech.ERROR_NOT_INSTALLED_YET) {
                         _statusNotice.value = "Voice data not yet installed. Download voice data in Android TTS settings."
                     }
+                    _playbackTelemetry.value = _playbackTelemetry.value.copy(
+                        wasInterrupted = false,
+                        lastOutcome = "ERROR_$errorCode"
+                    )
                     abandonAudioFocus()
-                    cb?.onError?.invoke(errorMsg)
+                    cb.onError?.invoke(errorMsg)
                 }
             }
         })
@@ -724,11 +800,17 @@ class TextToSpeechService(
         text = text.replace(Regex("""\[Research Notice:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
         text = text.replace(Regex("""\[Verification Caveat:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
         text = text.replace(Regex("""\[Note:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
+        // Strip citation indices / academic markers like [1], [2, 3], [Source 1], [Doc 2], 【1】
+        text = text.replace(Regex("""\[\s*(?:(?:source|ref|citation|doc)\s*)?\d+(?:\s*,\s*\d+)*\s*]""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""【[^】]+】"""), "")
         text = text.replace(Regex("""```[\s\S]*?```"""), " Code snippet omitted. ")
         text = text.replace(Regex("""`([^`]+)`"""), "$1")
         text = text.replace(Regex("""\[([^\]]+)\]\((https?://[^\)]+)\)"""), "$1")
+        text = text.replace(Regex("""~~([^~]+)~~"""), "$1")
         text = text.replace(Regex("""\*{1,3}([^*]+)\*{1,3}"""), "$1")
         text = text.replace(Regex("""_{1,3}([^_]+)_{1,3}"""), "$1")
+        text = text.replace(Regex("""(?m)^>\s*"""), "")
+        text = text.replace(Regex("""(?m)^[-*_]{3,}\s*$"""), "")
         text = text.replace(Regex("""(?m)^#{1,6}\s*(.+)$""")) { m ->
             val line = m.groupValues[1].trim()
             if (line.endsWith(".") || line.endsWith(":") || line.endsWith("?") || line.endsWith("!")) line else "$line."
@@ -736,15 +818,22 @@ class TextToSpeechService(
         text = text.replace(Regex("""(?m)^\s*[\*\-\•]\s+"""), "")
         text = text.replace(Regex("""(?m)^\s*\d+\.\s+"""), "")
         text = text.replace(Regex("""https?://\S+"""), "")
+        text = text.replace(Regex("""\bwww\.\S+""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""\s*\|\s*"""), ", ")
         text = text.replace(Regex("[\uD83C-\uDBFF\uDC00-\uDFFF]+"), "")
 
         // Expand common written symbols and abbreviations for spoken naturalness
         text = text.replace(Regex("""\be\.g\.?,?\s*""", RegexOption.IGNORE_CASE), "for example, ")
         text = text.replace(Regex("""\bi\.e\.?,?\s*""", RegexOption.IGNORE_CASE), "that is, ")
+        text = text.replace(Regex("""\bvs\.?\b""", RegexOption.IGNORE_CASE), "versus")
+        text = text.replace(Regex("""\bapprox\.?\b""", RegexOption.IGNORE_CASE), "approximately")
+        text = text.replace(Regex("""\betc\.?\b""", RegexOption.IGNORE_CASE), "etcetera")
         text = text.replace("°C", " degrees Celsius")
         text = text.replace("°F", " degrees Fahrenheit")
         text = text.replace(Regex("""(\d)\s*%"""), "$1 percent")
+        text = text.replace(Regex("""₹\s*(\d+(?:[.,]\d+)?)"""), "$1 rupees")
         text = text.replace(Regex("""\s+&\s+"""), " and ")
+        text = text.replace("km/h", "kilometers per hour")
         text = text.replace("km/s", "kilometers per second")
 
         // Preserve natural pauses at line breaks rather than smashing lines together
@@ -773,6 +862,7 @@ class TextToSpeechService(
         voiceGender: String = "Neutral",
         languageCode: String = "English",
         forceEngineMode: TtsEngineMode? = null,
+        dedupeKey: String? = null,
         onStart: (() -> Unit)? = null,
         onDone: (() -> Unit)? = null,
         onError: ((String) -> Unit)? = null
@@ -785,6 +875,18 @@ class TextToSpeechService(
         }
 
         runOnMainImmediate {
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (dedupeKey != null &&
+                dedupeKey == lastAutoSpokenKey &&
+                (nowMs - lastAutoSpokenAtMs) in 0L..4000L
+            ) {
+                return@runOnMainImmediate
+            }
+            if (dedupeKey != null) {
+                lastAutoSpokenKey = dedupeKey
+                lastAutoSpokenAtMs = nowMs
+            }
+
             // Synchronously halt any previous playback BEFORE starting the new utterance
             stopInternal(clearPending = true, notifyDone = false)
 
@@ -802,11 +904,21 @@ class TextToSpeechService(
                         onStart = {
                             _statusNotice.value = null
                             _lastPlaybackStatus.value = "Playing Neural2 audio"
+                            _playbackTelemetry.value = TtsPlaybackTelemetry(
+                                lastLocale = languageCode,
+                                chunkCount = 1,
+                                wasInterrupted = false,
+                                lastOutcome = "SPEAKING"
+                            )
                             onStart?.invoke()
                         },
                         onDone = {
                             _statusNotice.value = null
                             _lastPlaybackStatus.value = "Playback finished"
+                            _playbackTelemetry.value = _playbackTelemetry.value.copy(
+                                wasInterrupted = false,
+                                lastOutcome = "COMPLETED"
+                            )
                             onDone?.invoke()
                         },
                         onError = { err ->
@@ -877,6 +989,12 @@ class TextToSpeechService(
                 val msg = "No compatible speech voice data installed on this device."
                 _lastPlaybackStatus.value = msg
                 _statusNotice.value = "$msg Open Android TTS settings to download voice data."
+                _playbackTelemetry.value = TtsPlaybackTelemetry(
+                    lastLocale = targetLocale.toLanguageTag(),
+                    chunkCount = 0,
+                    wasInterrupted = false,
+                    lastOutcome = "LANG_UNAVAILABLE"
+                )
                 onError?.invoke(msg)
                 return
             }
@@ -911,85 +1029,133 @@ class TextToSpeechService(
             tts?.setSpeechRate(finalSpeed)
             tts?.setPitch(finalPitch)
 
-            val utteranceId = "yuzin_${utteranceCounter.incrementAndGet()}"
-            val params = Bundle().apply {
-                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
-                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
-            }
+            val chunks = splitIntoNaturalSpeechChunks(speechText, maxChunkChars = 320)
+                .ifEmpty { listOf(speechText) }
+            val sessionId = speakSessionGenerator.incrementAndGet()
+            activeSpeakSessionId = sessionId
 
-            val wordCount = speechText.split(" ").size.coerceAtLeast(1)
-            val expectedDurationMs = (wordCount * 850L) + 15000L
-
-            val startWatchdog = Runnable {
-                val cb = utteranceCallbacks[utteranceId]
-                if (cb != null && !cb.started && tts?.isSpeaking() != true) {
-                    utteranceCallbacks.remove(utteranceId)
-                    cb.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
-                    _deviceIsSpeaking.value = false
-                    abandonAudioFocus()
-                    val msg = "Speech engine did not start audio playback."
-                    _lastPlaybackStatus.value = msg
-                    cb.onError?.invoke(msg)
-                }
-            }
-
-            val completionWatchdog = Runnable {
-                val cb = utteranceCallbacks.remove(utteranceId)
-                if (cb != null) {
-                    cb.startWatchdog?.let { mainHandler.removeCallbacks(it) }
-                    _deviceIsSpeaking.value = false
-                    _lastPlaybackStatus.value = "Playback completed"
-                    abandonAudioFocus()
-                    cb.onDone?.invoke()
-                }
-            }
-
-            utteranceCallbacks[utteranceId] = UtteranceCallbacks(
+            val session = ActiveChunkSession(
+                sessionId = sessionId,
+                remainingChunks = ArrayDeque(chunks),
+                targetLocale = targetLocale,
+                speed = finalSpeed,
+                pitch = finalPitch,
+                totalChunks = chunks.size,
                 onStart = onStart,
                 onDone = onDone,
-                onError = onError,
-                startWatchdog = startWatchdog,
-                completionWatchdog = completionWatchdog
+                onError = onError
             )
-
-            val result = tts?.speak(speechText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-            if (result == TextToSpeech.SUCCESS) {
-                _deviceIsSpeaking.value = true
-                _lastPlaybackStatus.value = "Speaking (${_audioOutputRoute.value}): \"${speechText.take(40)}...\""
-                mainHandler.postDelayed(startWatchdog, 4500L)
-                mainHandler.postDelayed(completionWatchdog, expectedDurationMs)
-            } else {
-                // Retry once with engine default voice for the target locale
-                var recovered = false
-                try {
-                    tts?.setLanguage(targetLocale)
-                    val retryResult = tts?.speak(speechText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-                    if (retryResult == TextToSpeech.SUCCESS) {
-                        recovered = true
-                        _deviceIsSpeaking.value = true
-                        _lastPlaybackStatus.value = "Speaking: \"${speechText.take(40)}...\""
-                        mainHandler.postDelayed(startWatchdog, 4500L)
-                        mainHandler.postDelayed(completionWatchdog, expectedDurationMs)
-                    }
-                } catch (_: Exception) {}
-
-                if (!recovered) {
-                    val cb = utteranceCallbacks.remove(utteranceId)
-                    cb?.startWatchdog?.let { mainHandler.removeCallbacks(it) }
-                    cb?.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
-                    _deviceIsSpeaking.value = false
-                    abandonAudioFocus()
-                    val failMsg = "Device TTS returned error code $result"
-                    _lastPlaybackStatus.value = failMsg
-                    onError?.invoke(failMsg)
-                }
-            }
+            activeChunkSession = session
+            _playbackTelemetry.value = TtsPlaybackTelemetry(
+                lastLocale = targetLocale.toLanguageTag(),
+                chunkCount = chunks.size,
+                wasInterrupted = false,
+                lastOutcome = "SPEAKING"
+            )
+            dispatchNextDeviceChunk(session, isFirstChunk = true)
         } catch (e: Exception) {
+            activeChunkSession = null
             _deviceIsSpeaking.value = false
             abandonAudioFocus()
             val failMsg = "Device TTS exception: ${e.message}"
             _lastPlaybackStatus.value = failMsg
+            _playbackTelemetry.value = _playbackTelemetry.value.copy(lastOutcome = "EXCEPTION")
             onError?.invoke(failMsg)
+        }
+    }
+
+    private fun dispatchNextDeviceChunk(session: ActiveChunkSession, isFirstChunk: Boolean = false) {
+        if (session.sessionId != activeSpeakSessionId || session.remainingChunks.isEmpty()) {
+            return
+        }
+        val chunkText = session.remainingChunks.removeFirst()
+        val isFinalChunk = session.remainingChunks.isEmpty()
+        val utteranceId = "yuzin_${utteranceCounter.incrementAndGet()}"
+        val params = Bundle().apply {
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+        }
+
+        val wordCount = chunkText.split(" ").size.coerceAtLeast(1)
+        val expectedDurationMs = (wordCount * 850L) + 15000L
+
+        val startWatchdog = Runnable {
+            val cb = utteranceCallbacks[utteranceId]
+            if (cb != null && cb.sessionId == activeSpeakSessionId && !cb.started && tts?.isSpeaking() != true) {
+                utteranceCallbacks.remove(utteranceId)
+                cb.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                activeChunkSession = null
+                _deviceIsSpeaking.value = false
+                abandonAudioFocus()
+                val msg = "Speech engine did not start audio playback."
+                _lastPlaybackStatus.value = msg
+                _playbackTelemetry.value = _playbackTelemetry.value.copy(lastOutcome = "START_TIMEOUT")
+                cb.onError?.invoke(msg)
+            }
+        }
+
+        val completionWatchdog = Runnable {
+            val cb = utteranceCallbacks.remove(utteranceId)
+            if (cb != null && cb.sessionId == activeSpeakSessionId) {
+                cb.startWatchdog?.let { mainHandler.removeCallbacks(it) }
+                if (!cb.isFinalChunk && session.remainingChunks.isNotEmpty()) {
+                    dispatchNextDeviceChunk(session, isFirstChunk = false)
+                } else {
+                    activeChunkSession = null
+                    _deviceIsSpeaking.value = false
+                    _lastPlaybackStatus.value = "Playback completed"
+                    _playbackTelemetry.value = _playbackTelemetry.value.copy(lastOutcome = "COMPLETED")
+                    abandonAudioFocus()
+                    cb.onDone?.invoke()
+                }
+            }
+        }
+
+        utteranceCallbacks[utteranceId] = UtteranceCallbacks(
+            sessionId = session.sessionId,
+            isFirstChunk = isFirstChunk,
+            isFinalChunk = isFinalChunk,
+            onStart = session.onStart,
+            onDone = session.onDone,
+            onError = session.onError,
+            startWatchdog = startWatchdog,
+            completionWatchdog = completionWatchdog
+        )
+
+        val queueMode = if (isFirstChunk) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val result = tts?.speak(chunkText, queueMode, params, utteranceId)
+        if (result == TextToSpeech.SUCCESS) {
+            _deviceIsSpeaking.value = true
+            _lastPlaybackStatus.value = "Speaking (${_audioOutputRoute.value}): \"${chunkText.take(40)}...\""
+            mainHandler.postDelayed(startWatchdog, 4500L)
+            mainHandler.postDelayed(completionWatchdog, expectedDurationMs)
+        } else {
+            // Retry once with engine default voice for the target locale
+            var recovered = false
+            try {
+                tts?.setLanguage(session.targetLocale)
+                val retryResult = tts?.speak(chunkText, queueMode, params, utteranceId)
+                if (retryResult == TextToSpeech.SUCCESS) {
+                    recovered = true
+                    _deviceIsSpeaking.value = true
+                    _lastPlaybackStatus.value = "Speaking: \"${chunkText.take(40)}...\""
+                    mainHandler.postDelayed(startWatchdog, 4500L)
+                    mainHandler.postDelayed(completionWatchdog, expectedDurationMs)
+                }
+            } catch (_: Exception) {}
+
+            if (!recovered) {
+                val cb = utteranceCallbacks.remove(utteranceId)
+                cb?.startWatchdog?.let { mainHandler.removeCallbacks(it) }
+                cb?.completionWatchdog?.let { mainHandler.removeCallbacks(it) }
+                activeChunkSession = null
+                _deviceIsSpeaking.value = false
+                abandonAudioFocus()
+                val failMsg = "Device TTS returned error code $result"
+                _lastPlaybackStatus.value = failMsg
+                _playbackTelemetry.value = _playbackTelemetry.value.copy(lastOutcome = "ERROR_$result")
+                session.onError?.invoke(failMsg)
+            }
         }
     }
 
@@ -1079,7 +1245,7 @@ class TextToSpeechService(
 
     private fun requestAudioFocus() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(SPEECH_AUDIO_ATTRIBUTES)
                     .setOnAudioFocusChangeListener(focusChangeListener)
@@ -1094,11 +1260,19 @@ class TextToSpeechService(
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
             }
+            _audioFocusState.value = if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                "SPEECH_TRANSIENT_FOCUS"
+            } else {
+                "FOCUS_DENIED"
+            }
         } catch (_: Exception) {}
     }
 
     private fun abandonAudioFocus() {
         try {
+            if (_audioFocusState.value == "SPEECH_TRANSIENT_FOCUS" || _deviceIsSpeaking.value) {
+                lastSpeechEndedAtMs = android.os.SystemClock.elapsedRealtime()
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 audioFocusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
                 audioFocusRequest = null
@@ -1106,16 +1280,21 @@ class TextToSpeechService(
                 @Suppress("DEPRECATION")
                 audioManager?.abandonAudioFocus(focusChangeListener)
             }
+            if (_audioFocusState.value != "IDLE") {
+                _audioFocusState.value = "ABANDONED"
+            }
         } catch (_: Exception) {}
     }
 
     fun stop() {
         runOnMainImmediate {
-            stopInternal(clearPending = true, notifyDone = true)
+            stopInternal(clearPending = true, notifyDone = true, wasInterrupted = true)
         }
     }
 
-    private fun stopInternal(clearPending: Boolean, notifyDone: Boolean) {
+    private fun stopInternal(clearPending: Boolean, notifyDone: Boolean, wasInterrupted: Boolean = false) {
+        activeSpeakSessionId = speakSessionGenerator.incrementAndGet()
+        activeChunkSession = null
         if (clearPending) {
             pendingSpeechItem = null
         }
@@ -1123,6 +1302,15 @@ class TextToSpeechService(
             neuralProvider.stop()
             tts?.stop()
         } catch (_: Exception) {}
+        if (_deviceIsSpeaking.value || neuralProvider.isSpeaking.value) {
+            lastSpeechEndedAtMs = android.os.SystemClock.elapsedRealtime()
+            if (wasInterrupted) {
+                _playbackTelemetry.value = _playbackTelemetry.value.copy(
+                    wasInterrupted = true,
+                    lastOutcome = "INTERRUPTED"
+                )
+            }
+        }
         _deviceIsSpeaking.value = false
         abandonAudioFocus()
 

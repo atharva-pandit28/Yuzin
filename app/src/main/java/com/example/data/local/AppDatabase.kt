@@ -8,6 +8,10 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.ActionHistoryItem
 import com.example.data.model.ActiveTimer
+import com.example.data.model.BehaviourConsentEntity
+import com.example.data.model.BehaviourDatasetEntity
+import com.example.data.model.BehaviourExampleEntity
+import com.example.data.model.ConversationFeedbackEntity
 import com.example.data.model.ConversationMessage
 import com.example.data.model.ConversationSession
 import com.example.data.model.KnowledgeChunkEntity
@@ -50,9 +54,13 @@ import com.example.data.model.UserTask
         KnowledgeDocumentEntity::class,
         KnowledgeChunkEntity::class,
         KnowledgeIngestionJobEntity::class,
-        LiveInfoSourceEntity::class
+        LiveInfoSourceEntity::class,
+        ConversationFeedbackEntity::class,
+        BehaviourExampleEntity::class,
+        BehaviourDatasetEntity::class,
+        BehaviourConsentEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -68,6 +76,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun accountSyncDao(): AccountSyncDao
     abstract fun trainingLabDao(): TrainingLabDao
     abstract fun knowledgeStudioDao(): KnowledgeStudioDao
+    abstract fun behaviourTrainingDao(): BehaviourTrainingDao
 
     companion object {
         @Volatile
@@ -650,6 +659,102 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS conversation_feedback (
+                        feedbackId TEXT PRIMARY KEY NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        sessionId TEXT NOT NULL,
+                        messageId INTEGER NOT NULL,
+                        messageTimestamp INTEGER NOT NULL,
+                        userPromptRedacted TEXT NOT NULL,
+                        assistantReplyRedacted TEXT NOT NULL,
+                        rating TEXT NOT NULL,
+                        reasonCodesJson TEXT NOT NULL,
+                        userCorrectionRedacted TEXT NOT NULL,
+                        writtenNoteRedacted TEXT NOT NULL,
+                        language TEXT NOT NULL,
+                        taskCategory TEXT NOT NULL,
+                        optedInForTraining INTEGER NOT NULL,
+                        promotedExampleId TEXT,
+                        createdAt INTEGER NOT NULL
+                    )""".trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_conversation_feedback_ownerId_createdAt ON conversation_feedback(ownerId, createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_conversation_feedback_ownerId_messageId ON conversation_feedback(ownerId, messageId)")
+
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS behaviour_examples (
+                        exampleId TEXT PRIMARY KEY NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        datasetId TEXT NOT NULL,
+                        datasetVersion TEXT NOT NULL,
+                        sourceFeedbackId TEXT,
+                        conversationContextJson TEXT NOT NULL,
+                        userInstruction TEXT NOT NULL,
+                        assistantResponse TEXT NOT NULL,
+                        preferredCorrectedResponse TEXT NOT NULL,
+                        language TEXT NOT NULL,
+                        behaviourCategory TEXT NOT NULL,
+                        taskCategory TEXT NOT NULL,
+                        expectedCharacteristicsJson TEXT NOT NULL,
+                        qualityNotes TEXT NOT NULL,
+                        qualityScore REAL NOT NULL,
+                        duplicateOfExampleId TEXT,
+                        duplicateSimilarity REAL NOT NULL,
+                        provenance TEXT NOT NULL,
+                        license TEXT NOT NULL,
+                        privacyClassification TEXT NOT NULL,
+                        explicitConsentConfirmed INTEGER NOT NULL,
+                        piiDetected INTEGER NOT NULL,
+                        piiRedacted INTEGER NOT NULL,
+                        reviewStatus TEXT NOT NULL,
+                        reviewNotes TEXT NOT NULL,
+                        exportEligible INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )""".trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_behaviour_examples_ownerId_reviewStatus ON behaviour_examples(ownerId, reviewStatus)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_behaviour_examples_ownerId_datasetId ON behaviour_examples(ownerId, datasetId)")
+
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS behaviour_datasets (
+                        datasetId TEXT PRIMARY KEY NOT NULL,
+                        ownerId TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        version TEXT NOT NULL,
+                        targetMethod TEXT NOT NULL,
+                        languageScope TEXT NOT NULL,
+                        domainMixingValidated INTEGER NOT NULL,
+                        lifecycleStatus TEXT NOT NULL,
+                        exampleCount INTEGER NOT NULL,
+                        approvedCount INTEGER NOT NULL,
+                        piiBlockedCount INTEGER NOT NULL,
+                        provenance TEXT NOT NULL,
+                        license TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )""".trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_behaviour_datasets_ownerId_updatedAt ON behaviour_datasets(ownerId, updatedAt)")
+
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS behaviour_privacy_consent (
+                        ownerId TEXT PRIMARY KEY NOT NULL,
+                        allowFeedbackCollection INTEGER NOT NULL,
+                        allowPrivateConversationTrainingOptIn INTEGER NOT NULL,
+                        autoRedactPiiOnCreate INTEGER NOT NULL,
+                        allowMultiTurnContextExamples INTEGER NOT NULL,
+                        allowCloudUploadOnFuturePhase29 INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )""".trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -671,7 +776,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
-                        MIGRATION_14_15
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
                     .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()

@@ -68,6 +68,7 @@ fun VoiceLanguageScreen(
     val availableVoices by viewModel.ttsService.availableVoices.collectAsState()
     val speechState by viewModel.speechState.collectAsState()
     val isSpeaking by viewModel.isSpeaking.collectAsState()
+    val inspectBeforeSend by viewModel.inspectTranscriptBeforeSend.collectAsState()
     val messages by viewModel.messages.collectAsState()
     val wakeStatus by WakePhraseManager.status.collectAsState()
     val scrollState = rememberScrollState()
@@ -225,6 +226,7 @@ fun VoiceLanguageScreen(
                                     viewModel.toggleVoiceInput()
                                 } else {
                                     hasRequestedMic = true
+                                    viewModel.onMicrophonePermissionRequested()
                                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 }
                             },
@@ -259,6 +261,32 @@ fun VoiceLanguageScreen(
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = "Stop Speaking", modifier = Modifier.size(16.dp))
                         }
+                    }
+
+                    HorizontalDivider(
+                        color = colors.outline.copy(alpha = 0.4f),
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Inspect transcript before sending", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(
+                                if (inspectBeforeSend) "ON — Places recognized speech in the composer to review or edit"
+                                else "OFF — Tap-to-talk sends recognized speech automatically",
+                                color = colors.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = inspectBeforeSend,
+                            onCheckedChange = { viewModel.setInspectTranscriptBeforeSend(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = colors.primary),
+                            modifier = Modifier.testTag("review_voice_transcript_switch")
+                        )
                     }
                 }
             }

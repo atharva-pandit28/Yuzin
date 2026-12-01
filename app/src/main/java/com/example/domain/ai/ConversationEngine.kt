@@ -79,6 +79,40 @@ class ConversationEngine(
     @Volatile
     var onKnowledgeIntelligenceTurn: ((RetrievalDiagnosticsSummary?, KnowledgeReasoningReport?, KnowledgeGapReport?) -> Unit)? = null
 
+    @Volatile
+    var approvedBehaviourExamplesProvider: (suspend (ownerId: String) -> List<com.example.domain.training.behaviour.BehaviourExampleRecord>)? = null
+
+    private suspend fun prepareBehaviourGuidanceDirective(
+        ownerId: String,
+        userMessage: String,
+        resolvedLang: String,
+        gear: ConversationGear,
+        classification: TaskClassification,
+        dialogueContext: DialogueContext,
+        isDistress: Boolean,
+        profile: UserProfile
+    ): String {
+        val approved = try {
+            approvedBehaviourExamplesProvider?.invoke(ownerId).orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val spokenOnly = profile.voiceConversationEnabled || profile.autoSpeakResponse || !classification.allowStructuredMarkdown
+        return com.example.domain.training.behaviour.PersonalityBehaviourFramework
+            .selectRelevantBehaviourDirectivesAndExamples(
+                approvedExamples = approved,
+                ownerId = ownerId,
+                userMessage = userMessage,
+                effectiveLanguage = resolvedLang,
+                gear = gear,
+                taskCategory = classification.category,
+                dialogueContext = dialogueContext,
+                isDistress = isDistress,
+                spokenOnlyMode = spokenOnly
+            )
+            .promptDirective
+    }
+
     private data class PreparedKnowledgeRagBundle(
         val understanding: QueryUnderstandingResult,
         val matches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch>,
@@ -157,7 +191,8 @@ class ConversationEngine(
         dialogueContext: DialogueContext? = null,
         reasoningAssessment: ReasoningAssessment? = null,
         knowledgeLibraryMatches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
-        knowledgeReasoningReport: KnowledgeReasoningReport? = null
+        knowledgeReasoningReport: KnowledgeReasoningReport? = null,
+        behaviourGuidanceDirective: String = ""
     ): String {
         return PersonalityPromptBuilder.buildSystemPrompt(
             profile = profile,
@@ -172,7 +207,8 @@ class ConversationEngine(
             dialogueContext = dialogueContext,
             reasoningAssessment = reasoningAssessment,
             knowledgeLibraryMatches = knowledgeLibraryMatches,
-            knowledgeReasoningReport = knowledgeReasoningReport
+            knowledgeReasoningReport = knowledgeReasoningReport,
+            behaviourGuidanceDirective = behaviourGuidanceDirective
         )
     }
 
@@ -317,6 +353,16 @@ class ConversationEngine(
             isDistress = isDistress
         )
         val libraryMatches = ragBundle.matches
+        val behaviourDirective = prepareBehaviourGuidanceDirective(
+            ownerId = ownerId,
+            userMessage = userMessage,
+            resolvedLang = resolvedLang,
+            gear = effectiveGear,
+            classification = classification,
+            dialogueContext = resolvedDialogueContext,
+            isDistress = isDistress,
+            profile = profile
+        )
 
         val systemPrompt = buildSystemPrompt(
             profile = profile,
@@ -331,7 +377,8 @@ class ConversationEngine(
             dialogueContext = resolvedDialogueContext,
             reasoningAssessment = reasoningAssessment,
             knowledgeLibraryMatches = libraryMatches,
-            knowledgeReasoningReport = ragBundle.reasoningReport
+            knowledgeReasoningReport = ragBundle.reasoningReport,
+            behaviourGuidanceDirective = behaviourDirective
         )
 
         val rawHistoryPairs = recentMessages.takeLast(12).map {
@@ -589,6 +636,16 @@ class ConversationEngine(
             isDistress = isDistress
         )
         val libraryMatches = ragBundle.matches
+        val behaviourDirective = prepareBehaviourGuidanceDirective(
+            ownerId = ownerId,
+            userMessage = userMessage,
+            resolvedLang = resolvedLang,
+            gear = effectiveGear,
+            classification = classification,
+            dialogueContext = resolvedDialogueContext,
+            isDistress = isDistress,
+            profile = profile
+        )
 
         val systemPrompt = buildSystemPrompt(
             profile = profile,
@@ -603,7 +660,8 @@ class ConversationEngine(
             dialogueContext = resolvedDialogueContext,
             reasoningAssessment = reasoningAssessment,
             knowledgeLibraryMatches = libraryMatches,
-            knowledgeReasoningReport = ragBundle.reasoningReport
+            knowledgeReasoningReport = ragBundle.reasoningReport,
+            behaviourGuidanceDirective = behaviourDirective
         )
 
         val rawHistoryPairs = recentMessages.takeLast(12).map {
