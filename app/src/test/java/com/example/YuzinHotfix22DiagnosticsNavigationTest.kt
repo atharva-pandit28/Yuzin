@@ -7,11 +7,13 @@ import android.os.Looper
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -27,7 +29,7 @@ import com.example.domain.ai.GeminiDiagnosticResult
 import com.example.domain.ai.ModelGenerationProfile
 import com.example.domain.proactive.ProactiveManager
 import com.example.ui.screens.DiagnosticsScreen
-import com.example.ui.screens.PrivacyScreen
+import com.example.ui.screens.settings.AdvancedStudioScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.TestButtonPhase
 import com.example.ui.viewmodel.YuzinViewModel
@@ -166,16 +168,17 @@ class YuzinHotfix22DiagnosticsNavigationTest {
     }
 
     @Test
-    fun `01 Settings screen displays AI Connectivity & Diagnostics entry immediately at top without scrolling`() {
+    fun `01 AdvancedStudioScreen displays AI Connectivity & Diagnostics entry cleanly`() {
         val vm = newViewModel()
         var openedDiagnostics = false
 
         composeRule.setContent {
             MyApplicationTheme(themeMode = "DARK") {
-                PrivacyScreen(
+                AdvancedStudioScreen(
                     viewModel = vm,
                     onBack = {},
-                    onNavigateToDiagnostics = { openedDiagnostics = true }
+                    onNavigateToDiagnostics = { openedDiagnostics = true },
+                    onNavigateToTrainingLab = {}
                 )
             }
         }
@@ -191,7 +194,7 @@ class YuzinHotfix22DiagnosticsNavigationTest {
     }
 
     @Test
-    fun `02 YuzinApp full navigation from Chat settings button to Settings to DiagnosticsScreen and back`() = runBlocking<Unit> {
+    fun `02 YuzinApp full navigation from Chat settings button to Settings to Advanced Studio to DiagnosticsScreen and back`() = runBlocking<Unit> {
         repository.saveUserProfile(UserProfile(ownerId = "local_user", isOnboardingCompleted = true, themeMode = "DARK"))
         val vm = newViewModel()
         awaitCondition { vm.userProfile.value.isOnboardingCompleted }
@@ -203,15 +206,19 @@ class YuzinHotfix22DiagnosticsNavigationTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Open Settings from Chat top-bar gear icon
+        // 1. Open Settings Hub from Chat top-bar gear icon
         composeRule.onNodeWithTag("settings_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_screen_title").assertIsDisplayed()
 
-        // 2. Verify top-level AI Connectivity & Diagnostics entry is immediately visible in Settings and tap it
+        // 2. Open Advanced Studio -> AI Connectivity & Diagnostics
+        composeRule.onNodeWithTag("settings_hub_list").performScrollToNode(hasTestTag("settings_item_advanced_studio"))
+        composeRule.onNodeWithTag("settings_item_advanced_studio").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_ai_diagnostics_entry").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        // 3. Dedicated Diagnostics screen opens in Guest mode with Back button returning to Settings
+        // 3. Dedicated Diagnostics screen opens in Guest mode with Back button returning to Advanced Studio -> Settings
         composeRule.onNodeWithTag("diagnostics_screen_title")
             .assertIsDisplayed()
             .assertTextContains("AI Connectivity & Diagnostics", substring = true)
@@ -220,8 +227,12 @@ class YuzinHotfix22DiagnosticsNavigationTest {
 
         composeRule.onNodeWithTag("diagnostics_back_btn").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Settings & Privacy").assertIsDisplayed()
+        composeRule.onNodeWithTag("advanced_studio_screen_title").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_ai_diagnostics_entry").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("advanced_studio_back_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_screen_title").assertIsDisplayed()
     }
 
     @Test

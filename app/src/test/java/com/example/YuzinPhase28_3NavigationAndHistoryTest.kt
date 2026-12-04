@@ -8,12 +8,14 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.navigation.compose.rememberNavController
@@ -694,8 +696,11 @@ class YuzinPhase28_3NavigationAndHistoryTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chat_text_input").assertIsDisplayed()
 
-        // 2. Navigate Chat -> Settings -> Diagnostics -> Back -> Settings -> Back -> Chat
+        // 2. Navigate Chat -> Settings -> Advanced Studio -> Diagnostics -> Back -> Advanced Studio -> Back -> Settings -> Back -> Chat
         composeRule.onNodeWithTag("settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_hub_list").performScrollToNode(hasTestTag("settings_item_advanced_studio"))
+        composeRule.onNodeWithTag("settings_item_advanced_studio").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_ai_diagnostics_entry").performClick()
         composeRule.waitForIdle()
@@ -703,7 +708,11 @@ class YuzinPhase28_3NavigationAndHistoryTest {
 
         composeRule.runOnUiThread { backDispatcher?.onBackPressed() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Settings & Privacy").assertIsDisplayed()
+        composeRule.onNodeWithTag("advanced_studio_screen_title").assertIsDisplayed()
+
+        composeRule.runOnUiThread { backDispatcher?.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_screen_title").assertIsDisplayed()
 
         composeRule.runOnUiThread { backDispatcher?.onBackPressed() }
         composeRule.waitForIdle()

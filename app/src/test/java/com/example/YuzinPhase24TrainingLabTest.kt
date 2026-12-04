@@ -18,8 +18,8 @@ import com.example.data.local.AppDatabase
 import com.example.data.model.AuthState
 import com.example.domain.proactive.ProactiveManager
 import com.example.domain.training.*
-import com.example.ui.screens.PrivacyScreen
 import com.example.ui.screens.TrainingLabScreen
+import com.example.ui.screens.settings.AdvancedStudioScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.YuzinViewModel
 import com.example.util.AppCheckRuntimeStatus
@@ -470,15 +470,16 @@ class YuzinPhase24TrainingLabTest {
     }
 
     @Test
-    fun `08 PrivacyScreen exposes AI Training Lab entry and TrainingLabScreen renders all tabs & guest state`() {
+    fun `08 AdvancedStudioScreen exposes AI Training Lab entry cleanly`() {
         val vm = YuzinViewModel(app).also { createdViewModels.add(it) }
         var navigatedToTrainingLab = false
 
         composeRule.setContent {
             MyApplicationTheme(themeMode = "DARK") {
-                PrivacyScreen(
+                AdvancedStudioScreen(
                     viewModel = vm,
                     onBack = {},
+                    onNavigateToDiagnostics = {},
                     onNavigateToTrainingLab = { navigatedToTrainingLab = true }
                 )
             }

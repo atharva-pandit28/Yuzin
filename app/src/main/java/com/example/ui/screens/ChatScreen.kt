@@ -69,6 +69,7 @@ fun ChatScreen(
     onNavigateToActions: () -> Unit = {},
     onNavigateToSignIn: () -> Unit = {},
     onNavigateToDiagnostics: () -> Unit = onNavigateToPrivacy,
+    onNavigateToSettings: () -> Unit = onNavigateToPrivacy,
     isVoiceOverlayHostedExternally: Boolean = false
 ) {
     // Low-frequency / structural screen state; high-frequency audioLevel, liveTranscript, and
@@ -236,7 +237,7 @@ fun ChatScreen(
                     Toast.makeText(context, "Theme: $nextTheme", Toast.LENGTH_SHORT).show()
                 },
                 onOpenSignIn = onNavigateToSignIn,
-                onOpenSettings = onNavigateToPrivacy,
+                onOpenSettings = onNavigateToSettings,
                 onOpenDiagnostics = onNavigateToDiagnostics,
                 onToggleVoiceMode = {
                     val next = !profile.voiceConversationEnabled
@@ -432,7 +433,7 @@ fun ChatScreen(
             onNavigateToActions = onNavigateToActions,
             onNavigateToVoice = onNavigateToVoice,
             onOpenVoiceOverlay = { viewModel.openVoiceOverlay() },
-            onNavigateToSettings = onNavigateToPrivacy,
+            onNavigateToSettings = onNavigateToSettings,
             onDismiss = { showQuickToolsSheet = false }
         )
     }

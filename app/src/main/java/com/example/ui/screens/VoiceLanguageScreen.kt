@@ -109,16 +109,31 @@ fun VoiceLanguageScreen(
     }
 
     Scaffold(
-        containerColor = colors.background,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 title = {
-                    Text("Voice & Quick Activation", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text(
+                        text = "Voice & Language",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("voice_screen_title")
+                    )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.minimumInteractiveComponentSize()) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("voice_back_btn")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             )
@@ -127,15 +142,16 @@ fun VoiceLanguageScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .windowInsetsPadding(WindowInsets.navigationBars),
             contentAlignment = Alignment.TopCenter
         ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 840.dp)
+                .widthIn(max = 760.dp)
                 .fillMaxWidth()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = YuzinTheme.spacing.md, vertical = YuzinTheme.spacing.sm)
         ) {
             // Section 0: Voice Conversation Mode & Quick Controls
             Text(
@@ -623,7 +639,8 @@ fun VoiceLanguageScreen(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = colors.primary.copy(alpha = 0.2f),
                                     selectedLabelColor = colors.primary
-                                )
+                                ),
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             )
                         }
                     }
@@ -722,6 +739,12 @@ fun VoiceLanguageScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text("Primary Language Cadence", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(
+                        "Full support for English, Hindi & Hinglish; best-effort responses in additional languages based on device voice packs.",
+                        color = colors.textMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     val languages = listOf("English", "Hindi", "Hinglish", "Spanish", "French", "Japanese", "German")
                     FlowRow(
@@ -738,7 +761,9 @@ fun VoiceLanguageScreen(
                                     selectedContainerColor = colors.primary.copy(alpha = 0.2f),
                                     selectedLabelColor = colors.primary
                                 ),
-                                modifier = Modifier.testTag("lang_chip_${lang.lowercase()}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("lang_chip_${lang.lowercase()}")
                             )
                         }
                     }
@@ -761,7 +786,8 @@ fun VoiceLanguageScreen(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = colors.primary.copy(alpha = 0.2f),
                                     selectedLabelColor = colors.primary
-                                )
+                                ),
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             )
                         }
                     }
@@ -787,7 +813,9 @@ fun VoiceLanguageScreen(
                                 selectedContainerColor = colors.primary.copy(alpha = 0.2f),
                                 selectedLabelColor = colors.primary
                             ),
-                            modifier = Modifier.testTag("voice_picker_auto")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("voice_picker_auto")
                         )
                         availableVoices.take(8).forEach { voice ->
                             val isSelected = userProfile.voiceName == voice.id
@@ -799,7 +827,9 @@ fun VoiceLanguageScreen(
                                     selectedContainerColor = colors.primary.copy(alpha = 0.2f),
                                     selectedLabelColor = colors.primary
                                 ),
-                                modifier = Modifier.testTag("voice_picker_${voice.id}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("voice_picker_${voice.id}")
                             )
                         }
                     }
@@ -858,7 +888,9 @@ fun VoiceLanguageScreen(
                                     selectedContainerColor = colors.primary.copy(alpha = 0.2f),
                                     selectedLabelColor = colors.primary
                                 ),
-                                modifier = Modifier.testTag("tts_engine_mode_${mode.name.lowercase()}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("tts_engine_mode_${mode.name.lowercase()}")
                             )
                         }
                     }

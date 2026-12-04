@@ -283,22 +283,22 @@ class YuzinPhase28_3_1RemediationTest {
         composeRule.onNodeWithText("Scrollable message marker #1 for resize verification").assertIsDisplayed()
         assertEquals("s_resize_keep", vm.currentSessionId.value)
 
-        // 2. Navigate to Settings in Compact, resize Compact -> Medium -> Expanded -> Compact: route stays PRIVACY
+        // 2. Navigate to Settings in Compact, resize Compact -> Medium -> Expanded -> Compact: route stays SETTINGS
         composeRule.onNodeWithTag("settings_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Settings & Privacy").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_screen_title").assertIsDisplayed()
 
         composeRule.runOnUiThread { containerWidthDp = 700.dp }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Settings & Privacy").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_screen_title").assertIsDisplayed()
 
         composeRule.runOnUiThread { containerWidthDp = 1000.dp }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Settings & Privacy").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_screen_title").assertIsDisplayed()
 
         composeRule.runOnUiThread { containerWidthDp = 411.dp }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Settings & Privacy").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_screen_title").assertIsDisplayed()
         assertEquals("s_resize_keep", vm.currentSessionId.value)
     }
 
@@ -382,13 +382,13 @@ class YuzinPhase28_3_1RemediationTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("rail_settings_btn").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Settings & Privacy").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_screen_title").assertIsDisplayed()
 
         // Trigger Android savedInstanceState restoration
         restorationTester.emulateSavedInstanceStateRestore()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Settings & Privacy").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_screen_title").assertIsDisplayed()
         composeRule.onAllNodesWithTag("permanent_navigation_drawer").assertCountEquals(0)
         composeRule.onNodeWithTag("adaptive_navigation_rail").assertIsDisplayed()
         assertEquals("s_restore", vm.currentSessionId.value)

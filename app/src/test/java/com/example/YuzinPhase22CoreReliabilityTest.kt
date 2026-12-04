@@ -68,9 +68,10 @@ import com.example.domain.wake.WakeServiceStatus
 import com.example.ui.screens.AccountAndSyncSection
 import com.example.ui.screens.ActionsScreen
 import com.example.ui.screens.ChatScreen
-import com.example.ui.screens.PrivacyScreen
+import com.example.ui.screens.DiagnosticsScreen
 import com.example.ui.screens.SignInScreenContent
 import com.example.ui.screens.VoiceLanguageScreen
+import com.example.ui.screens.settings.SettingsAccountScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.ButtonTestStatus
 import com.example.ui.viewmodel.TestButtonPhase
@@ -1833,11 +1834,11 @@ class YuzinPhase22CoreReliabilityTest {
     }
 
     @Test
-    fun `75 PrivacyScreen renders all 8 diagnostic check cards plus Live Gemini and Voice probe buttons`() {
+    fun `75 DiagnosticsScreen renders all 8 diagnostic check cards plus Live Gemini and Voice probe buttons`() {
         val vm = newViewModel()
         composeRule.setContent {
             MyApplicationTheme(themeMode = "DARK") {
-                PrivacyScreen(viewModel = vm, onBack = {}, onNavigateToSignIn = {})
+                DiagnosticsScreen(viewModel = vm, onBack = {}, onNavigateToSignIn = {})
             }
         }
         composeRule.waitForIdle()
@@ -1859,7 +1860,7 @@ class YuzinPhase22CoreReliabilityTest {
     }
 
     @Test
-    fun `76 PrivacyScreen clicking Test Live Gemini runs probe and displays honest diagnostic result`() = runBlocking<Unit> {
+    fun `76 DiagnosticsScreen clicking Test Live Gemini runs probe and displays honest diagnostic result`() = runBlocking<Unit> {
         val vm = newViewModel()
         val fake = FakeStreamingGeminiService(
             probeResult = GeminiDiagnosticResult(
@@ -1873,7 +1874,7 @@ class YuzinPhase22CoreReliabilityTest {
 
         composeRule.setContent {
             MyApplicationTheme(themeMode = "DARK") {
-                PrivacyScreen(viewModel = vm, onBack = {}, onNavigateToSignIn = {})
+                DiagnosticsScreen(viewModel = vm, onBack = {}, onNavigateToSignIn = {})
             }
         }
         composeRule.waitForIdle()
@@ -1911,12 +1912,12 @@ class YuzinPhase22CoreReliabilityTest {
     }
 
     @Test
-    fun `78 PrivacyScreen passes open_dedicated_signin_btn callback cleanly`() {
+    fun `78 SettingsAccountScreen passes open_dedicated_signin_btn callback cleanly`() {
         val vm = newViewModel()
         var signInOpened = false
         composeRule.setContent {
             MyApplicationTheme(themeMode = "DARK") {
-                PrivacyScreen(viewModel = vm, onBack = {}, onNavigateToSignIn = { signInOpened = true })
+                SettingsAccountScreen(viewModel = vm, onBack = {}, onNavigateToSignIn = { signInOpened = true })
             }
         }
         composeRule.waitForIdle()

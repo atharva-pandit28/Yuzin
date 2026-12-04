@@ -31,7 +31,7 @@ import com.example.domain.proactive.ReminderReceiver
 import com.example.domain.speech.SpeechRecognitionState
 import com.example.domain.wake.WakePhraseManager
 import com.example.domain.wake.WakeServiceStatus
-import com.example.ui.screens.PrivacyScreen
+import com.example.ui.screens.DiagnosticsScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.YuzinViewModel
 import com.example.util.AppCheckStatusTracker
@@ -208,13 +208,13 @@ class YuzinPhase16AcceptanceAndDiagnosticsTest {
 
     @Test
     @Config(sdk = [36], qualifiers = "w411dp-h891dp")
-    fun `privacy screen renders safe diagnostics card and copy button exports redacted report`() = runBlocking<Unit> {
+    fun `diagnostics screen renders safe diagnostics card and copy button exports redacted report`() = runBlocking<Unit> {
         val vm = createVm()
         delay(150)
 
         composeRule.setContent {
             MyApplicationTheme(themeMode = "LIGHT") {
-                PrivacyScreen(viewModel = vm, onBack = {})
+                DiagnosticsScreen(viewModel = vm, onBack = {})
             }
         }
 

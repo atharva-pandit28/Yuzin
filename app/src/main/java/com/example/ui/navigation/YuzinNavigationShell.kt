@@ -72,6 +72,12 @@ import com.example.ui.screens.PrivacyScreen
 import com.example.ui.screens.SignInScreen
 import com.example.ui.screens.TrainingLabScreen
 import com.example.ui.screens.VoiceLanguageScreen
+import com.example.ui.screens.settings.AboutYuzinScreen
+import com.example.ui.screens.settings.AdvancedStudioScreen
+import com.example.ui.screens.settings.AppearanceSettingsScreen
+import com.example.ui.screens.settings.NotificationsSettingsScreen
+import com.example.ui.screens.settings.SettingsAccountScreen
+import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.voice.VoiceModeOverlay
 import com.example.ui.theme.YuzinMotion
 import com.example.ui.theme.YuzinTheme
@@ -86,14 +92,20 @@ enum class YuzinDestination(val route: String) {
     MEMORIES("memories"),
     PERSONALITY("personality"),
     VOICE("voice"),
+    SETTINGS("settings"),
+    SETTINGS_ACCOUNT("settings_account"),
+    APPEARANCE("appearance"),
     PRIVACY("privacy"),
+    NOTIFICATIONS("notifications"),
+    ADVANCED_STUDIO("advanced_studio"),
+    ABOUT("about"),
     DIAGNOSTICS("diagnostics"),
     TRAINING_LAB("training_lab"),
     HISTORY("history"),
     SIGN_IN("sign_in");
 
     fun isTopLevelCompanionDestination(): Boolean =
-        this == CHAT || this == ACTIONS || this == MEMORIES || this == VOICE || this == PERSONALITY || this == PRIVACY
+        this == CHAT || this == ACTIONS || this == MEMORIES || this == VOICE || this == PERSONALITY || this == SETTINGS || this == PRIVACY
 }
 
 @Composable
@@ -242,7 +254,7 @@ fun YuzinNavigationShell(
                     onDismissOnNav?.invoke()
                 },
                 onOpenSettings = {
-                    navigateTo(YuzinDestination.PRIVACY)
+                    navigateTo(YuzinDestination.SETTINGS)
                     onDismissOnNav?.invoke()
                 },
                 onCloseDrawer = onClose,
@@ -406,7 +418,58 @@ private fun YuzinNavHost(
                 onNavigateToActions = { onNavigateTo(YuzinDestination.ACTIONS) },
                 onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) },
                 onNavigateToDiagnostics = { onNavigateTo(YuzinDestination.DIAGNOSTICS) },
+                onNavigateToSettings = { onNavigateTo(YuzinDestination.SETTINGS) },
                 isVoiceOverlayHostedExternally = true
+            )
+        }
+        composable(YuzinDestination.SETTINGS.route) {
+            SettingsScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onNavigateToAccount = { onNavigateTo(YuzinDestination.SETTINGS_ACCOUNT) },
+                onNavigateToAppearance = { onNavigateTo(YuzinDestination.APPEARANCE) },
+                onNavigateToVoice = { onNavigateTo(YuzinDestination.VOICE) },
+                onNavigateToPersonality = { onNavigateTo(YuzinDestination.PERSONALITY) },
+                onNavigateToMemories = { onNavigateTo(YuzinDestination.MEMORIES) },
+                onNavigateToPrivacy = { onNavigateTo(YuzinDestination.PRIVACY) },
+                onNavigateToNotifications = { onNavigateTo(YuzinDestination.NOTIFICATIONS) },
+                onNavigateToAdvancedStudio = { onNavigateTo(YuzinDestination.ADVANCED_STUDIO) },
+                onNavigateToAbout = { onNavigateTo(YuzinDestination.ABOUT) }
+            )
+        }
+        composable(YuzinDestination.SETTINGS_ACCOUNT.route) {
+            SettingsAccountScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) }
+            )
+        }
+        composable(YuzinDestination.APPEARANCE.route) {
+            AppearanceSettingsScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack
+            )
+        }
+        composable(YuzinDestination.NOTIFICATIONS.route) {
+            NotificationsSettingsScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onNavigateToActions = { onNavigateTo(YuzinDestination.ACTIONS) }
+            )
+        }
+        composable(YuzinDestination.ADVANCED_STUDIO.route) {
+            AdvancedStudioScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onNavigateToDiagnostics = { onNavigateTo(YuzinDestination.DIAGNOSTICS) },
+                onNavigateToTrainingLab = { onNavigateTo(YuzinDestination.TRAINING_LAB) }
+            )
+        }
+        composable(YuzinDestination.ABOUT.route) {
+            AboutYuzinScreen(
+                onBack = onNavigateBack,
+                onNavigateToPrivacy = { onNavigateTo(YuzinDestination.PRIVACY) },
+                onNavigateToAdvancedStudio = { onNavigateTo(YuzinDestination.ADVANCED_STUDIO) }
             )
         }
         composable(YuzinDestination.ACTIONS.route) {
@@ -424,7 +487,8 @@ private fun YuzinNavHost(
         composable(YuzinDestination.PERSONALITY.route) {
             PersonalityScreen(
                 viewModel = viewModel,
-                onBack = onNavigateBack
+                onBack = onNavigateBack,
+                onNavigateToVoice = { onNavigateTo(YuzinDestination.VOICE) }
             )
         }
         composable(YuzinDestination.VOICE.route) {
@@ -438,8 +502,8 @@ private fun YuzinNavHost(
                 viewModel = viewModel,
                 onBack = onNavigateBack,
                 onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) },
-                onNavigateToDiagnostics = { onNavigateTo(YuzinDestination.DIAGNOSTICS) },
-                onNavigateToTrainingLab = { onNavigateTo(YuzinDestination.TRAINING_LAB) }
+                onNavigateToAccount = { onNavigateTo(YuzinDestination.SETTINGS_ACCOUNT) },
+                onNavigateToMemories = { onNavigateTo(YuzinDestination.MEMORIES) }
             )
         }
         composable(YuzinDestination.DIAGNOSTICS.route) {
@@ -548,8 +612,14 @@ private fun YuzinAdaptiveNavigationRail(
         )
         Spacer(modifier = Modifier.weight(1f))
         NavigationRailItem(
-            selected = currentDestination == YuzinDestination.PRIVACY,
-            onClick = { onNavigateTo(YuzinDestination.PRIVACY) },
+            selected = currentDestination == YuzinDestination.SETTINGS ||
+                currentDestination == YuzinDestination.SETTINGS_ACCOUNT ||
+                currentDestination == YuzinDestination.APPEARANCE ||
+                currentDestination == YuzinDestination.PRIVACY ||
+                currentDestination == YuzinDestination.NOTIFICATIONS ||
+                currentDestination == YuzinDestination.ADVANCED_STUDIO ||
+                currentDestination == YuzinDestination.ABOUT,
+            onClick = { onNavigateTo(YuzinDestination.SETTINGS) },
             icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
             label = { Text("Settings", style = MaterialTheme.typography.labelSmall) },
             colors = navigationRailColors(),
