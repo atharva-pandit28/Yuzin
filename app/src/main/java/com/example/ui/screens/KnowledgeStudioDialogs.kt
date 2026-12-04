@@ -353,7 +353,7 @@ fun ExportKnowledgeCorpusDialog(
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 "${latestBundle.format.label} • ${latestBundle.recordCount} lines from ${latestBundle.documentCount} docs",
-                                color = YuzinSuccess,
+                                color = YuzinTheme.colors.success,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp
                             )

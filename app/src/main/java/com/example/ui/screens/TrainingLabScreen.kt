@@ -182,7 +182,7 @@ fun TrainingLabScreen(
                 )
 
                 knowledgeState.lastBanner?.let { kbMsg ->
-                    val kbTint = if (knowledgeState.isLastBannerError) StateError else YuzinSuccess
+                    val kbTint = if (knowledgeState.isLastBannerError) YuzinTheme.colors.error else YuzinTheme.colors.success
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = kbTint.copy(alpha = 0.12f),
@@ -210,7 +210,7 @@ fun TrainingLabScreen(
                 }
 
                 behaviourState.lastBanner?.let { bhMsg ->
-                    val bhTint = if (behaviourState.isLastBannerError) StateError else YuzinSuccess
+                    val bhTint = if (behaviourState.isLastBannerError) YuzinTheme.colors.error else YuzinTheme.colors.success
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = bhTint.copy(alpha = 0.12f),
@@ -511,18 +511,18 @@ private fun TrainingLabStateBanners(
     if (!state.isNetworkOnline) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = YuzinWarning.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, YuzinWarning.copy(alpha = 0.45f)),
+            color = YuzinTheme.colors.warningContainer,
+            border = BorderStroke(1.dp, YuzinTheme.colors.warning.copy(alpha = 0.45f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("training_lab_offline_banner")
         ) {
             Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.CloudOff, contentDescription = null, tint = YuzinWarning)
+                Icon(Icons.Default.CloudOff, contentDescription = null, tint = YuzinTheme.colors.warning)
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = "Offline mode: local registry metadata works; cloud probes & remote sync are paused.",
-                    color = colors.textPrimary,
+                    color = YuzinTheme.colors.onWarningContainer,
                     fontSize = 12.sp,
                     modifier = Modifier.weight(1f)
                 )
@@ -568,7 +568,7 @@ private fun TrainingLabStateBanners(
     }
 
     state.lastOperationBanner?.let { bannerText ->
-        val tint = if (state.isLastOperationError) StateError else YuzinSuccess
+        val tint = if (state.isLastOperationError) YuzinTheme.colors.error else YuzinTheme.colors.success
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = tint.copy(alpha = 0.12f),
@@ -608,11 +608,11 @@ private fun TrainingLabErrorStateCard(
     onSignIn: () -> Unit,
     onRetry: () -> Unit
 ) {
-    val colors = LocalYuzinColors.current
+    val semantic = YuzinTheme.colors
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = StateError.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, StateError),
+        color = semantic.errorContainer,
+        border = BorderStroke(1.dp, semantic.error),
         modifier = Modifier
             .fillMaxWidth()
             .testTag(if (isPermissionDenied) "training_lab_permission_denied_card" else "training_lab_error_card")
@@ -620,12 +620,12 @@ private fun TrainingLabErrorStateCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = if (isPermissionDenied) "Authorization Required" else "Training Lab State Error",
-                color = StateError,
+                color = semantic.error,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp
             )
             Spacer(modifier = Modifier.height(4.dp))
-            Text(text = message, color = colors.textPrimary, fontSize = 12.sp)
+            Text(text = message, color = semantic.onErrorContainer, fontSize = 12.sp)
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isPermissionDenied) {
@@ -641,8 +641,9 @@ private fun TrainingLabErrorStateCard(
     }
 }
 
+@Composable
 private fun roleBadgeColor(role: TrainingRole) = when (role) {
-    TrainingRole.LAB_ADMIN -> YuzinSuccess
-    TrainingRole.USER_OWNER -> DarkPrimary
-    TrainingRole.GUEST_READ_ONLY -> YuzinWarning
+    TrainingRole.LAB_ADMIN -> YuzinTheme.colors.success
+    TrainingRole.USER_OWNER -> MaterialTheme.colorScheme.primary
+    TrainingRole.GUEST_READ_ONLY -> YuzinTheme.colors.warning
 }

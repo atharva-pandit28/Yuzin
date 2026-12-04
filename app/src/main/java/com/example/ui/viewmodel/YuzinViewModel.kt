@@ -205,6 +205,22 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentSessionId = MutableStateFlow<String>("")
     val currentSessionId: StateFlow<String> = _currentSessionId.asStateFlow()
 
+    private val conversationPrefsStore = com.example.data.local.ConversationPreferencesStore.getInstance(application)
+
+    internal val historyCoordinator = com.example.ui.history.ConversationHistoryCoordinator(
+        repository = repository,
+        preferencesStore = conversationPrefsStore,
+        currentSessionIdFlow = _currentSessionId.asStateFlow(),
+        scope = viewModelScope,
+        nowMillisProvider = { clockMillisProvider() }
+    )
+
+    val historyUiState: StateFlow<com.example.ui.history.ConversationHistoryUiState> =
+        historyCoordinator.historyUiState
+
+    val isExpandedDrawerVisible: StateFlow<Boolean> =
+        historyCoordinator.isExpandedDrawerVisible
+
     // Sessions list
     val allSessions: StateFlow<List<ConversationSession>> = repository.allSessions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -423,12 +439,30 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _isVoiceOverlayVisible = MutableStateFlow(false)
+    val isVoiceOverlayVisible: StateFlow<Boolean> = _isVoiceOverlayVisible.asStateFlow()
+
+    fun openVoiceOverlay() {
+        _isVoiceOverlayVisible.value = true
+    }
+
+    fun closeVoiceOverlay() {
+        _isVoiceOverlayVisible.value = false
+        val currentSpeech = speechState.value
+        if (currentSpeech is SpeechRecognitionState.RequestingPermission ||
+            currentSpeech is SpeechRecognitionState.Starting ||
+            currentSpeech is SpeechRecognitionState.Listening
+        ) {
+            cancelVoiceInput()
+        }
+    }
+
     // Audio level
     val audioLevel = speechState.map {
         if (it is SpeechRecognitionState.Listening) it.rmsDb else 0f
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
 
-    // Orb State (calculated)
+    // Orb State (8-state visual pipeline)
     val orbState: StateFlow<OrbState> = combine(
         speechState,
         _isThinking,
@@ -436,11 +470,13 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         _errorMessage
     ) { speech, thinking, speaking, error ->
         when {
+            speech is SpeechRecognitionState.RequestingPermission -> OrbState.REQUESTING_PERMISSION
+            speech is SpeechRecognitionState.Starting -> OrbState.INITIALIZING
             speech is SpeechRecognitionState.Listening -> OrbState.LISTENING
-            speech is SpeechRecognitionState.Starting ||
-                speech is SpeechRecognitionState.Processing ||
-                thinking -> OrbState.THINKING
+            speech is SpeechRecognitionState.Processing || thinking -> OrbState.PROCESSING
             speaking -> OrbState.SPEAKING
+            speech is SpeechRecognitionState.Cancelled -> OrbState.CANCELLED
+            speech is SpeechRecognitionState.Error -> OrbState.ERROR
             error != null &&
                 !error.contains("catch that", true) &&
                 !error.contains("hear any speech", true) &&
@@ -1689,8 +1725,9 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setThemeMode(mode: String) {
+        val normalized = com.example.ui.theme.YuzinThemeMode.fromStored(mode).name
         val current = userProfile.value
-        updateProfile(current.copy(themeMode = mode))
+        updateProfile(current.copy(themeMode = normalized))
     }
 
     fun setAiNickname(nickname: String) {
@@ -2052,27 +2089,96 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun resetVisibleChatTransientState() {
+        val activeJob = activeAiChatJob
+        if (activeJob != null) {
+            activeAiChatJob = null
+            activeJob.cancel()
+        }
+        _isThinking.value = false
+        _streamingAssistantText.value = null
+        _recognizedTranscriptPreview.value = ""
+        _liveTranscript.value = ""
+        _composerText.value = ""
+        _errorMessage.value = null
+    }
+
+    fun updateHistorySearch(query: String) {
+        historyCoordinator.updateSearchQuery(query)
+    }
+
+    fun clearHistorySearch() {
+        historyCoordinator.clearSearch()
+    }
+
+    fun renameSession(sessionId: String, newTitle: String) {
+        viewModelScope.launch {
+            repository.renameSession(sessionId, newTitle)
+        }
+    }
+
+    fun togglePinSession(sessionId: String) {
+        viewModelScope.launch {
+            historyCoordinator.togglePin(sessionId)
+        }
+    }
+
+    fun setExpandedDrawerVisible(visible: Boolean) {
+        viewModelScope.launch {
+            historyCoordinator.setExpandedDrawerVisible(visible)
+        }
+    }
+
     fun startNewChat(title: String = "New Conversation") {
         viewModelScope.launch {
-            val newId = repository.createNewSession(title)
-            _currentSessionId.value = newId
+            sessionInitMutex.withLock {
+                val currentId = _currentSessionId.value
+                if (currentId.isNotBlank()) {
+                    val existing = repository.getSessionByIdSync(currentId)
+                    val hasMessages = repository.hasMessagesInSession(currentId)
+                    val isDefaultTitle = existing?.title == title ||
+                        existing?.title == "First Conversation" ||
+                        existing?.title == "New Conversation"
+                    if (existing != null &&
+                        !existing.isDeleted &&
+                        existing.ownerId == repository.activeOwnerId &&
+                        !hasMessages &&
+                        isDefaultTitle
+                    ) {
+                        resetVisibleChatTransientState()
+                        return@withLock
+                    }
+                }
+                resetVisibleChatTransientState()
+                val newId = repository.createNewSession(title)
+                _currentSessionId.value = newId
+            }
         }
     }
 
     fun selectSession(sessionId: String) {
+        if (sessionId.isBlank()) return
+        if (_currentSessionId.value != sessionId) {
+            resetVisibleChatTransientState()
+        }
         _currentSessionId.value = sessionId
     }
 
     fun deleteSession(sessionId: String) {
         viewModelScope.launch {
-            repository.deleteSession(sessionId)
-            if (_currentSessionId.value == sessionId) {
-                val remaining = repository.allSessions.first()
-                if (remaining.isNotEmpty()) {
-                    _currentSessionId.value = remaining.first().sessionId
-                } else {
-                    val newId = repository.createNewSession()
-                    _currentSessionId.value = newId
+            sessionInitMutex.withLock {
+                val wasActive = _currentSessionId.value == sessionId
+                repository.deleteSession(sessionId)
+                historyCoordinator.onSessionDeleted(sessionId)
+                if (wasActive) {
+                    resetVisibleChatTransientState()
+                    val remaining = repository.allSessions.first()
+                    if (remaining.isNotEmpty()) {
+                        _currentSessionId.value = remaining.first().sessionId
+                    } else {
+                        val newId = repository.createNewSession()
+                        _currentSessionId.value = newId
+                    }
                 }
             }
         }
@@ -2102,6 +2208,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     outgoingTimers
                 )
                 repository.clearAllData()
+                historyCoordinator.onOwnerDataCleared(owner)
                 conversationEngine.costAndCacheEngine.invalidateOwner(owner)
                 _aiUsageSnapshot.value = conversationEngine.costAndCacheEngine.resetOwnerUsageStats(owner)
                 val newId = repository.createNewSession()

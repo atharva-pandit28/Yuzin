@@ -226,11 +226,12 @@ private fun KnowledgeDocumentCard(
     val colors = LocalYuzinColors.current
     var expanded by remember { mutableStateOf(false) }
     val hasBlocking = doc.validationIssues.any { it.severity == QualitySeverity.BLOCKING }
+    val semantic = YuzinTheme.colors
     val statusColor = when (doc.approvalStatus) {
-        KnowledgeApprovalStatus.APPROVED -> YuzinSuccess
-        KnowledgeApprovalStatus.PENDING_APPROVAL -> YuzinWarning
-        KnowledgeApprovalStatus.REJECTED -> StateError
-        KnowledgeApprovalStatus.ARCHIVED -> DarkTextMuted
+        KnowledgeApprovalStatus.APPROVED -> semantic.success
+        KnowledgeApprovalStatus.PENDING_APPROVAL -> semantic.warning
+        KnowledgeApprovalStatus.REJECTED -> semantic.error
+        KnowledgeApprovalStatus.ARCHIVED -> semantic.textMuted
     }
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
 
@@ -278,14 +279,14 @@ private fun KnowledgeDocumentCard(
             if (doc.duplicateOfDocId != null) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = YuzinWarning.copy(alpha = 0.14f),
+                    color = YuzinTheme.colors.warningContainer,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("knowledge_duplicate_badge_${doc.docId}")
                 ) {
                     Text(
                         "Duplicate/Overlap (${(doc.duplicateSimilarity * 100).toInt()}%) with doc ${doc.duplicateOfDocId}",
-                        color = YuzinWarning,
+                        color = YuzinTheme.colors.warning,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -297,8 +298,8 @@ private fun KnowledgeDocumentCard(
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     doc.validationIssues.forEach { issue ->
                         val c = when (issue.severity) {
-                            QualitySeverity.BLOCKING -> StateError
-                            QualitySeverity.WARNING -> YuzinWarning
+                            QualitySeverity.BLOCKING -> YuzinTheme.colors.error
+                            QualitySeverity.WARNING -> YuzinTheme.colors.warning
                             QualitySeverity.INFO -> colors.textSecondary
                         }
                         Text("• [${issue.severity.name}] ${issue.message}", color = c, fontSize = 11.sp)
@@ -370,7 +371,7 @@ private fun KnowledgeDocumentCard(
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .testTag("knowledge_delete_btn_${doc.docId}")
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Securely Delete Document", tint = StateError)
+                        Icon(Icons.Default.Delete, contentDescription = "Securely Delete Document", tint = YuzinTheme.colors.error)
                     }
                 }
             }
@@ -422,11 +423,12 @@ fun KnowledgeIngestionAndFeedsSection(
         )
     } else {
         state.jobs.forEach { job ->
+            val semantic = YuzinTheme.colors
             val jobColor = when (job.status) {
-                PipelineJobStatus.COMPLETED -> YuzinSuccess
-                PipelineJobStatus.RUNNING, PipelineJobStatus.QUEUED -> DarkPrimary
-                PipelineJobStatus.CANCELLED -> YuzinWarning
-                PipelineJobStatus.FAILED -> StateError
+                PipelineJobStatus.COMPLETED -> semantic.success
+                PipelineJobStatus.RUNNING, PipelineJobStatus.QUEUED -> semantic.primary
+                PipelineJobStatus.CANCELLED -> semantic.warning
+                PipelineJobStatus.FAILED -> semantic.error
             }
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -458,7 +460,7 @@ fun KnowledgeIngestionAndFeedsSection(
                         color = jobColor
                     )
                     job.errorMessage?.let { err ->
-                        Text(err, color = StateError, fontSize = 11.sp)
+                        Text(err, color = YuzinTheme.colors.error, fontSize = 11.sp)
                     }
                     if (canWrite) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -528,8 +530,8 @@ fun KnowledgeIngestionAndFeedsSection(
     } else {
         state.liveSources.forEach { src ->
             val srcColor = when (src.status) {
-                LiveFeedStatus.NOT_CONNECTED, LiveFeedStatus.PAUSED -> YuzinWarning
-                LiveFeedStatus.RATE_LIMITED, LiveFeedStatus.ERROR -> StateError
+                LiveFeedStatus.NOT_CONNECTED, LiveFeedStatus.PAUSED -> YuzinTheme.colors.warning
+                LiveFeedStatus.RATE_LIMITED, LiveFeedStatus.ERROR -> YuzinTheme.colors.error
             }
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -577,7 +579,7 @@ fun KnowledgeIngestionAndFeedsSection(
                                 onClick = { onDeleteLiveSource(src.sourceId) },
                                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             ) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete Live Source", tint = StateError)
+                                Icon(Icons.Default.Delete, contentDescription = "Delete Live Source", tint = YuzinTheme.colors.error)
                             }
                         }
                     }

@@ -31,9 +31,7 @@ import com.example.domain.training.behaviour.BehaviourTrainingUiState
 import com.example.domain.training.behaviour.FeedbackRating
 import com.example.domain.training.behaviour.UnconfiguredBehaviourTrainingProvider
 import com.example.ui.theme.LocalYuzinColors
-import com.example.ui.theme.StateError
-import com.example.ui.theme.YuzinSuccess
-import com.example.ui.theme.YuzinWarning
+import com.example.ui.theme.YuzinTheme
 
 enum class BehaviourSubSection(val id: String, val label: String) {
     OVERVIEW("overview", "Overview"),
@@ -81,8 +79,8 @@ fun BehaviourTrainingSection(
         if (state.isGuestMode) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = YuzinWarning.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, YuzinWarning.copy(alpha = 0.45f)),
+                color = YuzinTheme.colors.warningContainer,
+                border = BorderStroke(1.dp, YuzinTheme.colors.warning.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("behaviour_guest_banner")
@@ -91,7 +89,7 @@ fun BehaviourTrainingSection(
                     modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Lock, contentDescription = null, tint = YuzinWarning)
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = YuzinTheme.colors.warning)
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -304,7 +302,7 @@ private fun BehaviourFeedbackCard(
                 Text("No conversation feedback recorded yet. Use thumbs-up / thumbs-down on any assistant reply in Chat.", color = colors.textSecondary, fontSize = 12.sp)
             } else {
                 state.feedbackList.forEach { fb ->
-                    val badgeColor = if (fb.rating == FeedbackRating.POSITIVE) YuzinSuccess else StateError
+                    val badgeColor = if (fb.rating == FeedbackRating.POSITIVE) YuzinTheme.colors.success else YuzinTheme.colors.error
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = colors.surfaceVariant,
@@ -329,10 +327,10 @@ private fun BehaviourFeedbackCard(
                             }
                             Text("Prompt: ${fb.userPromptRedacted.take(120)}", color = colors.textPrimary, fontSize = 12.sp)
                             if (fb.reasons.isNotEmpty()) {
-                                Text("Tags: ${fb.reasons.joinToString { it.label }}", color = YuzinWarning, fontSize = 11.sp)
+                                Text("Tags: ${fb.reasons.joinToString { it.label }}", color = YuzinTheme.colors.warning, fontSize = 11.sp)
                             }
                             if (fb.userCorrectionRedacted.isNotBlank()) {
-                                Text("Preferred Correction: ${fb.userCorrectionRedacted.take(140)}", color = YuzinSuccess, fontSize = 11.sp)
+                                Text("Preferred Correction: ${fb.userCorrectionRedacted.take(140)}", color = YuzinTheme.colors.success, fontSize = 11.sp)
                             }
                             if (fb.promotedExampleId != null) {
                                 Text("Promoted to Example (${fb.promotedExampleId})", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -465,9 +463,9 @@ private fun BehaviourExamplesCard(
             } else {
                 filtered.forEach { ex ->
                     val statusColor = when (ex.reviewStatus) {
-                        BehaviourReviewStatus.APPROVED -> YuzinSuccess
-                        BehaviourReviewStatus.REJECTED -> StateError
-                        BehaviourReviewStatus.PENDING_REVIEW -> YuzinWarning
+                        BehaviourReviewStatus.APPROVED -> YuzinTheme.colors.success
+                        BehaviourReviewStatus.REJECTED -> YuzinTheme.colors.error
+                        BehaviourReviewStatus.PENDING_REVIEW -> YuzinTheme.colors.warning
                     }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -485,10 +483,10 @@ private fun BehaviourExamplesCard(
                             Text("User: ${ex.userInstruction}", color = colors.textPrimary, fontSize = 12.sp)
                             Text("Preferred: ${ex.preferredCorrectedResponse.ifBlank { ex.assistantResponse }}", color = colors.textSecondary, fontSize = 12.sp)
                             if (ex.duplicateOfExampleId != null) {
-                                Text("Near-duplicate warning (${(ex.duplicateSimilarity * 100).toInt()}% vs ${ex.duplicateOfExampleId})", color = YuzinWarning, fontSize = 11.sp)
+                                Text("Near-duplicate warning (${(ex.duplicateSimilarity * 100).toInt()}% vs ${ex.duplicateOfExampleId})", color = YuzinTheme.colors.warning, fontSize = 11.sp)
                             }
                             if (ex.piiRedacted) {
-                                Text("PII redacted before storage", color = YuzinSuccess, fontSize = 11.sp)
+                                Text("PII redacted before storage", color = YuzinTheme.colors.success, fontSize = 11.sp)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(
@@ -626,7 +624,7 @@ private fun BehaviourCurationCard(
             )
             if (health.recommendations.isNotEmpty()) {
                 health.recommendations.forEach { rec ->
-                    Text("• $rec", color = YuzinWarning, fontSize = 11.sp)
+                    Text("• $rec", color = YuzinTheme.colors.warning, fontSize = 11.sp)
                 }
             }
             state.datasets.forEach { ds ->

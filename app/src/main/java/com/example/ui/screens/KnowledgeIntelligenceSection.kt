@@ -43,10 +43,11 @@ fun KnowledgeIntelligenceSection(
         mutableStateOf(intel.retrievalConfig.enableMultilingualExpansion)
     }
 
+    val semantic = YuzinTheme.colors
     val embeddingColor = when (intel.embeddingStatus) {
-        EmbeddingProviderStatus.AVAILABLE_VERIFIED -> YuzinSuccess
-        EmbeddingProviderStatus.EMBEDDING_PROVIDER_NOT_CONFIGURED -> YuzinWarning
-        EmbeddingProviderStatus.UNAVAILABLE -> StateError
+        EmbeddingProviderStatus.AVAILABLE_VERIFIED -> semantic.success
+        EmbeddingProviderStatus.EMBEDDING_PROVIDER_NOT_CONFIGURED -> semantic.warning
+        EmbeddingProviderStatus.UNAVAILABLE -> semantic.error
     }
 
     // 1. Embedding & Retrieval Readiness Card
@@ -120,7 +121,7 @@ fun KnowledgeIntelligenceSection(
                     fontSize = 14.sp
                 )
                 if (!canWrite) {
-                    StatusChip("Read-Only Guest", YuzinWarning)
+                    StatusChip("Read-Only Guest", semantic.warning)
                 }
             }
             Text("Top-K Passages Returned", color = colors.textSecondary, fontSize = 11.sp)
@@ -314,11 +315,11 @@ fun KnowledgeIntelligenceSection(
                 }
                 reasoning?.let { r ->
                     val suffColor = when (r.sufficiency) {
-                        EvidenceSufficiency.SUFFICIENT_MULTI_DOC -> YuzinSuccess
-                        EvidenceSufficiency.SUFFICIENT_SINGLE_DOC -> colors.primary
-                        EvidenceSufficiency.PARTIAL_OR_CAVEATED -> YuzinWarning
+                        EvidenceSufficiency.SUFFICIENT_MULTI_DOC -> semantic.success
+                        EvidenceSufficiency.SUFFICIENT_SINGLE_DOC -> semantic.primary
+                        EvidenceSufficiency.PARTIAL_OR_CAVEATED -> semantic.warning
                         EvidenceSufficiency.CONFLICTING_SOURCES,
-                        EvidenceSufficiency.INSUFFICIENT_OR_EMPTY -> StateError
+                        EvidenceSufficiency.INSUFFICIENT_OR_EMPTY -> semantic.error
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -338,7 +339,7 @@ fun KnowledgeIntelligenceSection(
                         r.contradictions.take(3).forEach { c ->
                             Text(
                                 "Conflict (${c.contradictionType}): ${c.sourceA} vs ${c.sourceB} — ${c.topicHint}",
-                                color = StateError,
+                                color = semantic.error,
                                 fontSize = 11.sp
                             )
                         }
@@ -346,7 +347,7 @@ fun KnowledgeIntelligenceSection(
                     if (r.outdatedWarnings.isNotEmpty()) {
                         Text(
                             "Freshness notice: ${r.outdatedWarnings.joinToString("; ")}",
-                            color = YuzinWarning,
+                            color = semantic.warning,
                             fontSize = 11.sp
                         )
                     }
@@ -430,7 +431,7 @@ fun KnowledgeIntelligenceSection(
                                     fontSize = 12.sp,
                                     modifier = Modifier.weight(1f)
                                 )
-                                StatusChip(gap.gapType.label, YuzinWarning)
+                                StatusChip(gap.gapType.label, semantic.warning)
                             }
                             Text(gap.summary, color = colors.textSecondary, fontSize = 11.sp)
                             if (gap.affectedDomains.isNotEmpty()) {
@@ -491,7 +492,7 @@ fun KnowledgeIntelligenceSection(
                             fontSize = 10.sp
                         )
                     }
-                    StatusChip(adapter.status.label, YuzinWarning)
+                    StatusChip(adapter.status.label, semantic.warning)
                 }
             }
         }

@@ -6,14 +6,22 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -21,13 +29,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.domain.speech.SpeechRecognitionState
-import com.example.ui.theme.*
+import com.example.ui.theme.YuzinComponentShapes
+import com.example.ui.theme.YuzinMotion
+import com.example.ui.theme.YuzinTheme
 
 @Composable
 fun StateIndicatorBadge(
@@ -48,93 +58,98 @@ fun StateIndicatorBadge(
         else -> "Attention"
     }
 
-    val colors = LocalYuzinColors.current
-    val errorAccent = MaterialTheme.colorScheme.error
+    val semantic = YuzinTheme.colors
+    val reducedMotion = YuzinTheme.motion.reducedMotion
+
     val (bgColor, borderColor, textColor, text, icon) = when {
-        speechState is SpeechRecognitionState.RequestingPermission -> Tuple5(
-            colors.surfaceElevated,
-            colors.primary.copy(alpha = 0.6f),
-            colors.primary,
-            "Mic permission…",
-            Icons.Default.Mic
+        state == OrbState.REQUESTING_PERMISSION || speechState is SpeechRecognitionState.RequestingPermission -> Tuple5(
+            semantic.surfaceElevated,
+            semantic.warning.copy(alpha = 0.65f),
+            semantic.warning,
+            "Requesting mic permission…",
+            Icons.Rounded.Security
         )
-        speechState is SpeechRecognitionState.Starting -> Tuple5(
-            colors.surfaceElevated,
-            colors.primary.copy(alpha = 0.6f),
-            colors.primary,
+        state == OrbState.INITIALIZING || speechState is SpeechRecognitionState.Starting -> Tuple5(
+            semantic.surfaceElevated,
+            semantic.primary.copy(alpha = 0.6f),
+            semantic.primary,
             "Connecting mic…",
-            Icons.Default.Mic
+            Icons.Rounded.HourglassTop
         )
         speechState is SpeechRecognitionState.Processing -> Tuple5(
-            colors.secondary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
-            colors.secondary,
-            colors.secondary,
+            semantic.voiceProcessingContainer,
+            semantic.voiceProcessing,
+            semantic.voiceProcessing,
             "Processing speech…",
-            Icons.Default.Psychology
+            Icons.Rounded.Psychology
         )
         speechState is SpeechRecognitionState.Success -> Tuple5(
-            colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
-            colors.primary,
-            colors.primary,
+            semantic.voiceSpeakingContainer,
+            semantic.primary,
+            semantic.primary,
             "Transcript received",
-            Icons.Default.Mic
+            Icons.Rounded.Mic
         )
-        speechState is SpeechRecognitionState.Cancelled -> Tuple5(
-            colors.surfaceElevated,
-            colors.outline,
-            colors.textSecondary,
+        state == OrbState.CANCELLED || speechState is SpeechRecognitionState.Cancelled -> Tuple5(
+            semantic.surfaceElevated,
+            semantic.border,
+            semantic.textSecondary,
             "Voice cancelled",
-            null
+            Icons.Rounded.Close
         )
         state == OrbState.IDLE -> Tuple5(
-            colors.surfaceElevated,
-            colors.outline,
-            colors.textSecondary,
-            "Idle",
+            semantic.surfaceElevated,
+            semantic.border,
+            semantic.textSecondary,
+            "Ready to listen",
             null
         )
         state == OrbState.LISTENING -> Tuple5(
-            colors.secondary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
-            colors.secondary,
-            colors.secondary,
+            semantic.voiceListeningContainer,
+            semantic.voiceListening,
+            semantic.voiceListening,
             "Listening…",
-            Icons.Default.Mic
+            Icons.Rounded.Mic
         )
-        state == OrbState.THINKING -> Tuple5(
-            colors.tertiary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
-            colors.tertiary,
-            colors.tertiary,
+        state == OrbState.PROCESSING -> Tuple5(
+            semantic.voiceProcessingContainer,
+            semantic.voiceProcessing,
+            semantic.voiceProcessing,
             "Thinking…",
-            Icons.Default.Psychology
+            Icons.Rounded.Psychology
         )
         state == OrbState.SPEAKING -> Tuple5(
-            colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f),
-            colors.primary,
-            colors.primary,
+            semantic.voiceSpeakingContainer,
+            semantic.voiceSpeaking,
+            semantic.voiceSpeaking,
             "Speaking…",
-            Icons.Default.GraphicEq
+            Icons.Rounded.GraphicEq
         )
         else -> Tuple5(
-            errorAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
-            errorAccent,
-            errorAccent,
+            semantic.errorContainer,
+            semantic.error,
+            semantic.onErrorContainer,
             errorLabel,
-            Icons.Default.Warning
+            Icons.Rounded.WarningAmber
         )
     }
 
     AnimatedContent(
         targetState = Triple(state, speechState, errorLabel),
-        transitionSpec = { fadeIn() togetherWith fadeOut() },
+        transitionSpec = {
+            fadeIn(YuzinMotion.standardTween(reducedMotion)) togetherWith
+                fadeOut(YuzinMotion.standardTween(reducedMotion))
+        },
         label = "state_badge",
         modifier = modifier
     ) { _ ->
         Row(
             modifier = Modifier
                 .testTag("state_indicator_badge")
-                .clip(RoundedCornerShape(20.dp))
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .clip(YuzinComponentShapes.Pill)
                 .background(bgColor)
-                .border(1.dp, borderColor, RoundedCornerShape(20.dp))
+                .border(1.dp, borderColor, YuzinComponentShapes.Pill)
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
@@ -160,9 +175,7 @@ fun StateIndicatorBadge(
             Text(
                 text = text,
                 color = textColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.5.sp
+                style = MaterialTheme.typography.labelMedium
             )
         }
     }

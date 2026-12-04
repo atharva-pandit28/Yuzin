@@ -31,8 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.AuthState
 import com.example.data.model.SyncStatusSummary
 import com.example.ui.theme.LocalYuzinColors
-import com.example.ui.theme.StateError
-import com.example.ui.theme.YuzinSuccess
+import com.example.ui.theme.YuzinTheme
 import com.example.ui.viewmodel.YuzinViewModel
 
 private tailrec fun Context.findSignInActivity(): Activity? = when (this) {
@@ -274,8 +273,8 @@ fun SignInScreenContent(
                                 if (!authError.isNullOrBlank()) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = StateError.copy(alpha = 0.14f),
-                                        border = BorderStroke(1.dp, StateError.copy(alpha = 0.45f)),
+                                        color = YuzinTheme.colors.errorContainer,
+                                        border = BorderStroke(1.dp, YuzinTheme.colors.error.copy(alpha = 0.45f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -285,13 +284,13 @@ fun SignInScreenContent(
                                             Icon(
                                                 imageVector = Icons.Default.WarningAmber,
                                                 contentDescription = null,
-                                                tint = StateError,
+                                                tint = YuzinTheme.colors.error,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(
                                                 text = authError,
-                                                color = StateError,
+                                                color = YuzinTheme.colors.onErrorContainer,
                                                 fontSize = 12.sp,
                                                 lineHeight = 17.sp,
                                                 modifier = Modifier.testTag("signin_error_text")
@@ -309,15 +308,15 @@ fun SignInScreenContent(
                                         .testTag("signin_google_button"),
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = colors.primary,
-                                        contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
                                     )
                                 ) {
                                     if (isSigningIn) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp),
                                             strokeWidth = 2.dp,
-                                            color = if (colors.isDark) Color(0xFF001F29) else Color.White
+                                            color = MaterialTheme.colorScheme.onPrimary
                                         )
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Text(
@@ -375,13 +374,13 @@ fun SignInScreenContent(
                                         modifier = Modifier
                                             .size(44.dp)
                                             .clip(CircleShape)
-                                            .background(YuzinSuccess.copy(alpha = 0.16f)),
+                                            .background(YuzinTheme.colors.successContainer),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.VerifiedUser,
                                             contentDescription = "Verified Google account",
-                                            tint = YuzinSuccess
+                                            tint = YuzinTheme.colors.success
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
@@ -420,8 +419,8 @@ fun SignInScreenContent(
                                             .testTag("signin_sync_now_button"),
                                         shape = RoundedCornerShape(10.dp),
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = colors.primary,
-                                            contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
                                         )
                                     ) {
                                         Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))

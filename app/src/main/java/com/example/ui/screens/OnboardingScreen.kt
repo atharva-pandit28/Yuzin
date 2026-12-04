@@ -320,9 +320,9 @@ fun OnboardingScreen(
                                         else -> ""
                                     },
                                     color = when (previewStatus.phase) {
-                                        TestButtonPhase.ERROR -> StateWarning
-                                        TestButtonPhase.DONE -> StateSuccess
-                                        else -> colors.primary
+                                        TestButtonPhase.ERROR -> YuzinTheme.colors.warning
+                                        TestButtonPhase.DONE -> YuzinTheme.colors.success
+                                        else -> MaterialTheme.colorScheme.primary
                                     },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
@@ -554,8 +554,8 @@ fun OnboardingScreen(
                         .height(54.dp)
                         .testTag("onboarding_continue_button"),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     shape = RoundedCornerShape(27.dp)
                 ) {

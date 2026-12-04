@@ -256,15 +256,15 @@ fun SafeDiagnosticsPanel(
                     .testTag("diagnostics_test_gemini_btn"),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             ) {
                 if (liveProbeStatus.phase == TestButtonPhase.REQUESTING) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = if (colors.isDark) Color(0xFF001F29) else Color.White
+                        color = MaterialTheme.colorScheme.onPrimary
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("PROBING LIVE GEMINI…", fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -319,9 +319,9 @@ fun SafeDiagnosticsPanel(
                 Text(
                     text = "Mic Recognition Test: ${micRecognitionProbeStatus.message}",
                     color = when (micRecognitionProbeStatus.phase) {
-                        TestButtonPhase.DONE -> YuzinSuccess
-                        TestButtonPhase.ERROR -> StateError
-                        else -> colors.primary
+                        TestButtonPhase.DONE -> YuzinTheme.colors.success
+                        TestButtonPhase.ERROR -> YuzinTheme.colors.error
+                        else -> MaterialTheme.colorScheme.primary
                     },
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
@@ -338,15 +338,16 @@ fun SafeDiagnosticsPanel(
                 val isSuccess = (liveProbeStatus.phase == TestButtonPhase.DONE) ||
                     (liveProbeStatus.phase == TestButtonPhase.IDLE && activeDiag?.isLiveVerified == true)
                 val isRequesting = liveProbeStatus.phase == TestButtonPhase.REQUESTING
+                val semantic = YuzinTheme.colors
                 val accentColor = when {
-                    isRequesting -> colors.primary
-                    isSuccess -> YuzinSuccess
+                    isRequesting -> semantic.primary
+                    isSuccess -> semantic.success
                     activeDiag?.code in setOf(
                         AiDiagnosticCode.APP_CHECK_FAILURE,
                         AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE,
                         AiDiagnosticCode.FIREBASE_NOT_INITIALIZED
-                    ) -> StateError
-                    else -> YuzinWarning
+                    ) -> semantic.error
+                    else -> semantic.warning
                 }
                 val categoryLabel = when {
                     isRequesting -> "Probing Firebase AI Logic"
@@ -427,7 +428,7 @@ fun SafeDiagnosticsPanel(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "Voice Test: ${voiceProbeStatus.message}",
-                    color = if (voiceProbeStatus.phase == TestButtonPhase.ERROR) StateError else colors.textSecondary,
+                    color = if (voiceProbeStatus.phase == TestButtonPhase.ERROR) YuzinTheme.colors.error else colors.textSecondary,
                     fontSize = 11.sp
                 )
             }
@@ -445,10 +446,10 @@ fun SafeDiagnosticsPanel(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     diagnostics.checks.forEach { check ->
                         val badgeColor = when (check.status) {
-                            DiagnosticCheckStatus.HEALTHY -> YuzinSuccess
-                            DiagnosticCheckStatus.WARNING -> YuzinWarning
-                            DiagnosticCheckStatus.ACTION_REQUIRED -> StateError
-                            DiagnosticCheckStatus.INFO -> colors.primary
+                            DiagnosticCheckStatus.HEALTHY -> YuzinTheme.colors.success
+                            DiagnosticCheckStatus.WARNING -> YuzinTheme.colors.warning
+                            DiagnosticCheckStatus.ACTION_REQUIRED -> YuzinTheme.colors.error
+                            DiagnosticCheckStatus.INFO -> MaterialTheme.colorScheme.primary
                         }
                         Surface(
                             shape = RoundedCornerShape(8.dp),

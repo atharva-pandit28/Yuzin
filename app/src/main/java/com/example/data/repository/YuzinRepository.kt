@@ -152,6 +152,21 @@ class YuzinRepository(private val database: AppDatabase) {
         }
     }
 
+    fun searchSessions(query: String): Flow<List<ConversationSession>> {
+        val trimmed = query.trim()
+        return if (trimmed.isBlank()) {
+            allSessions
+        } else {
+            val escaped = trimmed
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            _activeOwnerIdFlow.flatMapLatest { owner ->
+                conversationDao.searchSessionsForOwner(owner, escaped)
+            }
+        }
+    }
+
     suspend fun getUserProfileSync(): UserProfile {
         return withContext(Dispatchers.IO) {
             val existing = profileDao.getUserProfileSync()
@@ -392,6 +407,43 @@ class YuzinRepository(private val database: AppDatabase) {
             conversationDao.insertSession(session)
             notifyLocalMutation(ownerId)
             id
+        }
+    }
+
+    suspend fun getSessionByIdSync(sessionId: String): ConversationSession? {
+        return withContext(Dispatchers.IO) {
+            conversationDao.getSessionById(sessionId)
+        }
+    }
+
+    suspend fun renameSession(sessionId: String, newTitle: String): Boolean {
+        val cleaned = newTitle
+            .replace("\n", " ")
+            .replace("\r", " ")
+            .trim()
+            .take(120)
+        if (cleaned.isBlank()) return false
+        return withContext(Dispatchers.IO) {
+            val existing = conversationDao.getSessionById(sessionId) ?: return@withContext false
+            if (existing.isDeleted || existing.ownerId != activeOwnerId) return@withContext false
+            if (existing.title == cleaned) return@withContext true
+            val syncState = pendingSyncStatusFor(existing.ownerId)
+            conversationDao.insertSession(
+                existing.copy(
+                    title = cleaned,
+                    syncStatus = syncState,
+                    updatedByDeviceId = currentDeviceId
+                )
+            )
+            notifyLocalMutation(existing.ownerId)
+            true
+        }
+    }
+
+    suspend fun hasMessagesInSession(sessionId: String): Boolean {
+        return withContext(Dispatchers.IO) {
+            conversationDao.getMessagesForSessionSync(sessionId)
+                .any { it.ownerId == activeOwnerId && !it.isDeleted }
         }
     }
 

@@ -24,9 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.*
 import com.example.ui.theme.LocalYuzinColors
-import com.example.ui.theme.StateError
-import com.example.ui.theme.YuzinSuccess
-import com.example.ui.theme.YuzinWarning
+import com.example.ui.theme.YuzinTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -158,7 +156,7 @@ fun AccountAndSyncSection(
                         if (!authError.isNullOrBlank()) {
                             Text(
                                 text = authError,
-                                color = StateError,
+                                color = YuzinTheme.colors.error,
                                 fontSize = 12.sp,
                                 modifier = Modifier.testTag("auth_error_text")
                             )
@@ -173,15 +171,15 @@ fun AccountAndSyncSection(
                                 .testTag("account_google_signin_btn"),
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.primary,
-                                contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             )
                         ) {
                             if (isSigningIn) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = if (colors.isDark) Color(0xFF001F29) else Color.White
+                                    color = MaterialTheme.colorScheme.onPrimary
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Signing in with Google…", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -277,14 +275,14 @@ fun AccountAndSyncSection(
                                 )
                                 Text(
                                     text = "Pending local changes: ${syncSummary.pendingChangesCount}",
-                                    color = if (syncSummary.pendingChangesCount > 0) YuzinWarning else colors.textSecondary,
+                                    color = if (syncSummary.pendingChangesCount > 0) YuzinTheme.colors.warning else colors.textSecondary,
                                     fontSize = 11.sp,
                                     fontWeight = if (syncSummary.pendingChangesCount > 0) FontWeight.SemiBold else FontWeight.Normal
                                 )
                                 if (!syncSummary.lastErrorMessage.isNullOrBlank()) {
                                     Text(
                                         text = syncSummary.lastErrorMessage,
-                                        color = if (syncSummary.state == CloudSyncState.OFFLINE) YuzinWarning else StateError,
+                                        color = if (syncSummary.state == CloudSyncState.OFFLINE) YuzinTheme.colors.warning else YuzinTheme.colors.error,
                                         fontSize = 11.sp
                                     )
                                 }
@@ -305,8 +303,8 @@ fun AccountAndSyncSection(
                                     .testTag("sync_now_btn"),
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.primary,
-                                    contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
                                 )
                             ) {
                                 Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -336,8 +334,8 @@ fun AccountAndSyncSection(
                         if (conflicts.isNotEmpty()) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = YuzinWarning.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, YuzinWarning.copy(alpha = 0.6f)),
+                                color = YuzinTheme.colors.warningContainer,
+                                border = BorderStroke(1.dp, YuzinTheme.colors.warning.copy(alpha = 0.6f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("sync_conflicts_card")
@@ -349,7 +347,7 @@ fun AccountAndSyncSection(
                                     Icon(
                                         imageVector = Icons.Default.WarningAmber,
                                         contentDescription = "Sync conflicts",
-                                        tint = YuzinWarning,
+                                        tint = YuzinTheme.colors.warning,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
@@ -476,8 +474,8 @@ fun AccountAndSyncSection(
                                     .heightIn(min = 48.dp)
                                     .testTag("delete_account_btn"),
                                 shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StateError),
-                                border = BorderStroke(1.dp, StateError.copy(alpha = 0.5f))
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = YuzinTheme.colors.error),
+                                border = BorderStroke(1.dp, YuzinTheme.colors.error.copy(alpha = 0.5f))
                             ) {
                                 Icon(Icons.Default.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -496,18 +494,18 @@ fun SyncBadgeChip(
     syncSummary: SyncStatusSummary,
     isNetworkOnline: Boolean
 ) {
-    val colors = LocalYuzinColors.current
+    val semantic = YuzinTheme.colors
     val (bgColor, fgColor, label) = when {
         !isNetworkOnline || syncSummary.state == CloudSyncState.OFFLINE ->
-            Triple(YuzinWarning.copy(alpha = 0.18f), YuzinWarning, "Offline")
+            Triple(semantic.warningContainer, semantic.warning, "Offline")
         syncSummary.state == CloudSyncState.SYNCING ->
-            Triple(colors.primary.copy(alpha = 0.16f), colors.primary, "Syncing…")
+            Triple(semantic.selectedContainer, semantic.primary, "Syncing…")
         syncSummary.state == CloudSyncState.SYNC_ERROR ->
-            Triple(StateError.copy(alpha = 0.16f), StateError, "Sync Error")
+            Triple(semantic.errorContainer, semantic.error, "Sync Error")
         syncSummary.state == CloudSyncState.SYNCED ->
-            Triple(YuzinSuccess.copy(alpha = 0.16f), YuzinSuccess, "Synced")
+            Triple(semantic.successContainer, semantic.success, "Synced")
         else ->
-            Triple(colors.surfaceVariant, colors.textMuted, "Local")
+            Triple(semantic.surfaceVariant, semantic.textMuted, "Local")
     }
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -600,8 +598,8 @@ fun GuestMigrationDialog(
                 if (summary.hasProfileConflict) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = YuzinWarning.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, YuzinWarning.copy(alpha = 0.45f)),
+                        color = YuzinTheme.colors.warningContainer,
+                        border = BorderStroke(1.dp, YuzinTheme.colors.warning.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -610,7 +608,7 @@ fun GuestMigrationDialog(
                         ) {
                             Text(
                                 text = "Profile Difference Detected",
-                                color = YuzinWarning,
+                                color = YuzinTheme.colors.warning,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -623,7 +621,7 @@ fun GuestMigrationDialog(
                 if (!summary.lastError.isNullOrBlank()) {
                     Text(
                         text = summary.lastError,
-                        color = StateError,
+                        color = YuzinTheme.colors.error,
                         fontSize = 11.sp
                     )
                 }
@@ -647,8 +645,8 @@ fun GuestMigrationDialog(
                             .heightIn(min = 48.dp)
                             .testTag("migrate_keep_cloud_profile_btn"),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         )
                     ) {
                         Text(
@@ -868,9 +866,9 @@ fun AccountDeletionDialog(
         containerColor = colors.surface,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.DeleteForever, contentDescription = null, tint = StateError)
+                Icon(Icons.Default.DeleteForever, contentDescription = null, tint = YuzinTheme.colors.error)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Delete Account & Cloud Data?", color = StateError, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("Delete Account & Cloud Data?", color = YuzinTheme.colors.error, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
         },
         text = {
@@ -878,7 +876,7 @@ fun AccountDeletionDialog(
                 when (deletionState) {
                     is AccountDeletionState.InProgress -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = StateError)
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = YuzinTheme.colors.error)
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(deletionState.stage, color = colors.textPrimary, fontSize = 13.sp)
                         }
@@ -894,21 +892,21 @@ fun AccountDeletionDialog(
                     is AccountDeletionState.PartialFailure -> {
                         Text(
                             text = "Some cloud items (${deletionState.remainingCloudCollections.joinToString()}) could not be deleted: ${deletionState.errorMessage}",
-                            color = StateError,
+                            color = YuzinTheme.colors.error,
                             fontSize = 12.sp
                         )
                     }
                     is AccountDeletionState.Failed -> {
                         Text(
                             text = deletionState.errorMessage,
-                            color = StateError,
+                            color = YuzinTheme.colors.error,
                             fontSize = 12.sp
                         )
                     }
                     is AccountDeletionState.Completed -> {
                         Text(
                             text = "Your account and all synced cloud records have been permanently removed.",
-                            color = YuzinSuccess,
+                            color = YuzinTheme.colors.success,
                             fontSize = 13.sp
                         )
                     }
@@ -944,7 +942,10 @@ fun AccountDeletionDialog(
                     Button(
                         onClick = onConfirmDelete,
                         enabled = deletionState is AccountDeletionState.Failed || confirmChecked,
-                        colors = ButtonDefaults.buttonColors(containerColor = StateError, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
                         modifier = Modifier.testTag("confirm_delete_account_btn")
                     ) {
                         Text(if (deletionState is AccountDeletionState.Failed) "Retry Delete" else "Delete Permanently")
@@ -953,7 +954,10 @@ fun AccountDeletionDialog(
                 is AccountDeletionState.RequiresRecentLogin -> {
                     Button(
                         onClick = onReauthenticateAndRetry,
-                        colors = ButtonDefaults.buttonColors(containerColor = StateError, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
                         modifier = Modifier.testTag("reauth_delete_account_btn")
                     ) {
                         Text("Verify Google & Delete")
@@ -962,7 +966,10 @@ fun AccountDeletionDialog(
                 is AccountDeletionState.PartialFailure -> {
                     Button(
                         onClick = onConfirmDelete,
-                        colors = ButtonDefaults.buttonColors(containerColor = StateError, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
                         modifier = Modifier.testTag("retry_partial_delete_btn")
                     ) {
                         Text("Retry Cloud Cleanup")

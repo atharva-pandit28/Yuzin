@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF6200EE</color>
-    <color name="purple_700">#FF3700B3</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
+    <color name="yuzin_light_canvas">#FFF8FAFC</color>
+    <color name="yuzin_light_surface">#FFFFFFFF</color>
+    <color name="yuzin_light_primary">#FF4F46E5</color>
+    <color name="yuzin_light_secondary">#FF0D9488</color>
+    <color name="yuzin_dark_canvas">#FF0B0F17</color>
+    <color name="yuzin_dark_surface">#FF131A26</color>
+    <color name="yuzin_dark_primary">#FF818CF8</color>
+    <color name="yuzin_dark_secondary">#FF2DD4BF</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

@@ -572,6 +572,29 @@ class YuzinPhase27BehaviourTrainingTest {
         assertTrue(streamCompleted!!.response.structuredKnowledgeCitations.isNotEmpty())
     }
 
+    private fun drainMain(advanceMs: Long = 0L) {
+        if (advanceMs > 0L) {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(advanceMs))
+        } else {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    private fun waitForCondition(
+        timeoutMs: Long = 6000L,
+        message: () -> String = { "Condition timed out after ${timeoutMs}ms" },
+        condition: () -> Boolean
+    ) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            drainMain(50L)
+            if (condition()) return
+            Thread.sleep(20L)
+        }
+        drainMain(50L)
+        assertTrue(message(), condition())
+    }
+
     @Test
     fun `10 TrainingLabScreen Behaviour tab shows Guest restrictions and enables signed-in export and review`() {
         val vm = YuzinViewModel(app).also { createdViewModels.add(it) }
@@ -595,34 +618,52 @@ class YuzinPhase27BehaviourTrainingTest {
         composeRule.onNodeWithTag("create_behaviour_example_btn").performScrollTo().assertIsNotEnabled()
 
         // Sign in -> controls unlock cleanly
-        runBlocking {
-            val authField = vm.authManager.javaClass.getDeclaredField("_authState").apply { isAccessible = true }
-            @Suppress("UNCHECKED_CAST")
-            val flow = authField.get(vm.authManager) as MutableStateFlow<AuthState>
-            flow.value = AuthState.SignedIn("uid_ui_bh", "ui_bh@example.com", "UI Tester")
-            vm.createBehaviourExample(
-                userInstruction = "Explain HTTP status 404 concisely",
-                assistantResponse = "404 means not found.",
-                preferredCorrectedResponse = "HTTP 404 Not Found means the server reached your request, but no resource exists at that URL.",
-                languageHint = "English",
-                behaviourCategory = BehaviourCategory.SHORT_DIRECT_ANSWER
-            )
-            delay(150L)
+        val authField = vm.authManager.javaClass.getDeclaredField("_authState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val flow = authField.get(vm.authManager) as MutableStateFlow<AuthState>
+        flow.value = AuthState.SignedIn("uid_ui_bh", "ui_bh@example.com", "UI Tester")
+        waitForCondition { !vm.behaviourTrainingState.value.isGuestMode && vm.behaviourTrainingState.value.activeOwnerId == "uid_ui_bh" }
+
+        vm.createBehaviourExample(
+            userInstruction = "Explain HTTP status 404 concisely",
+            assistantResponse = "404 means not found.",
+            preferredCorrectedResponse = "HTTP 404 Not Found means the server reached your request, but no resource exists at that URL.",
+            languageHint = "English",
+            behaviourCategory = BehaviourCategory.SHORT_DIRECT_ANSWER
+        )
+        waitForCondition(
+            message = {
+                val st = vm.behaviourTrainingState.value
+                "Timed out waiting for created example: count=${st.examples.size}, guest=${st.isGuestMode}, owner=${st.activeOwnerId}, banner=${st.lastBanner}"
+            }
+        ) {
+            vm.behaviourTrainingState.value.examples.isNotEmpty()
         }
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("create_behaviour_example_btn").performScrollTo().assertIsEnabled()
         val exampleId = vm.behaviourTrainingState.value.examples.first().exampleId
         composeRule.onNodeWithTag("approve_example_$exampleId").performScrollTo().performClick()
-        composeRule.waitUntil(timeoutMillis = 3000L) {
+        waitForCondition(
+            message = {
+                val st = vm.behaviourTrainingState.value
+                "Timed out waiting for approvedCount==1: approved=${st.healthReport.approvedCount}, statuses=${st.examples.map { it.exampleId to it.reviewStatus }}, banner=${st.lastBanner}, err=${st.isLastBannerError}"
+            }
+        ) {
             vm.behaviourTrainingState.value.healthReport.approvedCount == 1
         }
+        composeRule.waitForIdle()
 
         // Export subtab -> generate JSONL & verify preview
         composeRule.onNodeWithTag("behaviour_subtab_export").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("export_behaviour_jsonl_btn").performScrollTo().performClick()
-        composeRule.waitUntil(timeoutMillis = 3000L) {
+        waitForCondition(
+            message = {
+                val st = vm.behaviourTrainingState.value
+                "Timed out waiting for export preview: bundle=${st.latestExportBundle?.recordCount}, banner=${st.lastBanner}"
+            }
+        ) {
             composeRule.onAllNodesWithText("1 exported", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("behaviour_export_preview").performScrollTo().assertIsDisplayed()
@@ -631,8 +672,9 @@ class YuzinPhase27BehaviourTrainingTest {
     @Test
     fun `11 ChatScreen assistant bubble displays feedback buttons and stores structured negative feedback locally`() {
         val vm = YuzinViewModel(app).also { createdViewModels.add(it) }
-        val assistantMsgId = runBlocking {
-            val sid = vm.currentSessionId.first { it.isNotBlank() }
+        waitForCondition { vm.currentSessionId.value.isNotBlank() }
+        val sid = vm.currentSessionId.value
+        runBlocking {
             db.conversationDao().insertMessage(
                 ConversationMessage(
                     sessionId = sid,
@@ -652,10 +694,13 @@ class YuzinPhase27BehaviourTrainingTest {
                     isLiveGemini = true
                 )
             )
-            delay(120L)
-            vm.messages.first { msgs -> msgs.any { it.sender == "yuzin" } }
-                .first { it.sender == "yuzin" }.id
         }
+        waitForCondition(
+            message = { "Timed out waiting for inserted yuzin message in sid=$sid (msgs=${vm.messages.value.size})" }
+        ) {
+            vm.messages.value.any { it.sender == "yuzin" }
+        }
+        val assistantMsgId = vm.messages.value.first { it.sender == "yuzin" }.id
 
         composeRule.setContent {
             MyApplicationTheme(themeMode = "DARK") {
@@ -679,7 +724,12 @@ class YuzinPhase27BehaviourTrainingTest {
         composeRule.onNodeWithTag("feedback_note_input").performTextInput("Needs a real-world analogy")
         composeRule.onNodeWithTag("feedback_submit_btn").performClick()
 
-        composeRule.waitUntil(timeoutMillis = 3000L) {
+        waitForCondition(
+            message = {
+                val st = vm.behaviourTrainingState.value
+                "Timed out waiting for feedback for msg=$assistantMsgId: count=${st.feedbackList.size}, banner=${st.lastBanner}, err=${st.isLastBannerError}"
+            }
+        ) {
             vm.behaviourTrainingState.value.feedbackList.any { it.messageId == assistantMsgId }
         }
         val recorded = vm.behaviourTrainingState.value.feedbackList.first { it.messageId == assistantMsgId }

@@ -130,6 +130,26 @@ interface ConversationDao {
     @Query("SELECT * FROM conversation_sessions WHERE ownerId = :ownerId AND isDeleted = 0 ORDER BY lastUpdated DESC")
     fun getSessionsForOwner(ownerId: String): Flow<List<ConversationSession>>
 
+    @Query(
+        """
+        SELECT DISTINCT s.* FROM conversation_sessions s
+        WHERE s.ownerId = :ownerId AND s.isDeleted = 0
+          AND (
+            s.title LIKE '%' || :escapedQuery || '%' ESCAPE '\' COLLATE NOCASE
+            OR s.summary LIKE '%' || :escapedQuery || '%' ESCAPE '\' COLLATE NOCASE
+            OR EXISTS (
+                SELECT 1 FROM conversation_messages m
+                WHERE m.sessionId = s.sessionId
+                  AND m.ownerId = :ownerId
+                  AND m.isDeleted = 0
+                  AND m.text LIKE '%' || :escapedQuery || '%' ESCAPE '\' COLLATE NOCASE
+            )
+          )
+        ORDER BY s.lastUpdated DESC
+        """
+    )
+    fun searchSessionsForOwner(ownerId: String, escapedQuery: String): Flow<List<ConversationSession>>
+
     @Query("SELECT * FROM conversation_sessions WHERE ownerId = :ownerId AND isDeleted = 0 ORDER BY lastUpdated DESC")
     suspend fun getSessionsForOwnerSync(ownerId: String): List<ConversationSession>
 

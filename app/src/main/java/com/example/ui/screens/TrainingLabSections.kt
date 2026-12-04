@@ -462,7 +462,7 @@ fun TrainingLabJobsSection(
                                 .heightIn(min = 48.dp)
                                 .testTag("training_cancel_job_btn_${job.jobId}")
                         ) {
-                            Text("Cancel Job", color = StateError, fontSize = 12.sp)
+                            Text("Cancel Job", color = YuzinTheme.colors.error, fontSize = 12.sp)
                         }
                     }
                 }
@@ -522,32 +522,36 @@ internal fun EmptyLabStateCard(title: String, subtitle: String, tag: String) {
     }
 }
 
+@Composable
 internal fun checkStatusColor(status: TrainingLabCheckStatus) = when (status) {
-    TrainingLabCheckStatus.CONNECTED -> YuzinSuccess
-    TrainingLabCheckStatus.NOT_CONFIGURED, TrainingLabCheckStatus.DEGRADED -> YuzinWarning
-    TrainingLabCheckStatus.DISCONNECTED, TrainingLabCheckStatus.UNAUTHORIZED, TrainingLabCheckStatus.ERROR -> StateError
+    TrainingLabCheckStatus.CONNECTED -> YuzinTheme.colors.success
+    TrainingLabCheckStatus.NOT_CONFIGURED, TrainingLabCheckStatus.DEGRADED -> YuzinTheme.colors.warning
+    TrainingLabCheckStatus.DISCONNECTED, TrainingLabCheckStatus.UNAUTHORIZED, TrainingLabCheckStatus.ERROR -> YuzinTheme.colors.error
 }
 
+@Composable
 private fun datasetStatusColor(status: DatasetLifecycleStatus) = when (status) {
-    DatasetLifecycleStatus.APPROVED -> YuzinSuccess
-    DatasetLifecycleStatus.VALIDATED, DatasetLifecycleStatus.VALIDATING, DatasetLifecycleStatus.IMPORTED -> DarkPrimary
-    DatasetLifecycleStatus.REJECTED -> StateError
-    DatasetLifecycleStatus.ARCHIVED -> DarkTextMuted
+    DatasetLifecycleStatus.APPROVED -> YuzinTheme.colors.success
+    DatasetLifecycleStatus.VALIDATED, DatasetLifecycleStatus.VALIDATING, DatasetLifecycleStatus.IMPORTED -> MaterialTheme.colorScheme.primary
+    DatasetLifecycleStatus.REJECTED -> YuzinTheme.colors.error
+    DatasetLifecycleStatus.ARCHIVED -> YuzinTheme.colors.textMuted
 }
 
+@Composable
 private fun modelStatusColor(status: ModelLifecycleStatus) = when (status) {
-    ModelLifecycleStatus.DEPLOYED, ModelLifecycleStatus.READY -> YuzinSuccess
-    ModelLifecycleStatus.TRAINING, ModelLifecycleStatus.EVALUATING, ModelLifecycleStatus.VALIDATING -> DarkPrimary
-    ModelLifecycleStatus.FAILED -> StateError
-    ModelLifecycleStatus.REGISTERED -> YuzinWarning
-    ModelLifecycleStatus.ARCHIVED -> DarkTextMuted
+    ModelLifecycleStatus.DEPLOYED, ModelLifecycleStatus.READY -> YuzinTheme.colors.success
+    ModelLifecycleStatus.TRAINING, ModelLifecycleStatus.EVALUATING, ModelLifecycleStatus.VALIDATING -> MaterialTheme.colorScheme.primary
+    ModelLifecycleStatus.FAILED -> YuzinTheme.colors.error
+    ModelLifecycleStatus.REGISTERED -> YuzinTheme.colors.warning
+    ModelLifecycleStatus.ARCHIVED -> YuzinTheme.colors.textMuted
 }
 
+@Composable
 private fun jobStatusColor(status: TrainingJobStatus) = when (status) {
-    TrainingJobStatus.COMPLETED -> YuzinSuccess
-    TrainingJobStatus.RUNNING, TrainingJobStatus.EVALUATING, TrainingJobStatus.QUEUED, TrainingJobStatus.PROVISIONING_GPU -> DarkPrimary
-    TrainingJobStatus.WORKER_NOT_CONFIGURED, TrainingJobStatus.AWAITING_CONFIRMATION, TrainingJobStatus.DRAFT -> YuzinWarning
-    TrainingJobStatus.FAILED, TrainingJobStatus.CANCELLED -> StateError
+    TrainingJobStatus.COMPLETED -> YuzinTheme.colors.success
+    TrainingJobStatus.RUNNING, TrainingJobStatus.EVALUATING, TrainingJobStatus.QUEUED, TrainingJobStatus.PROVISIONING_GPU -> MaterialTheme.colorScheme.primary
+    TrainingJobStatus.WORKER_NOT_CONFIGURED, TrainingJobStatus.AWAITING_CONFIRMATION, TrainingJobStatus.DRAFT -> YuzinTheme.colors.warning
+    TrainingJobStatus.FAILED, TrainingJobStatus.CANCELLED -> YuzinTheme.colors.error
 }
 
 internal fun formatBytes(bytes: Long): String {

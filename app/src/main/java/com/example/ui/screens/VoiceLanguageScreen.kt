@@ -434,8 +434,8 @@ fun VoiceLanguageScreen(
                         modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("stop_listening_now_btn"),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = StateError.copy(alpha = 0.85f),
-                            contentColor = Color.White
+                            containerColor = YuzinTheme.colors.error,
+                            contentColor = MaterialTheme.colorScheme.onError
                         )
                     ) {
                         Icon(Icons.Default.MicOff, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -884,8 +884,8 @@ fun VoiceLanguageScreen(
                         modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("test_voice_btn"),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         )
                     ) {
                         Icon(if (isSpeaking) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))

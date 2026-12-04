@@ -224,7 +224,7 @@ fun TrainingLabEvaluationsSection(
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = colors.surface,
-            border = BorderStroke(1.dp, YuzinSuccess.copy(alpha = 0.5f)),
+            border = BorderStroke(1.dp, YuzinTheme.colors.success.copy(alpha = 0.5f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("training_eval_result_card")
@@ -233,7 +233,7 @@ fun TrainingLabEvaluationsSection(
                 Text(eval.benchmarkName, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Text(
                     text = "Precision@3: ${"%.2f".format(Locale.US, eval.retrievalPrecisionAt3 ?: 0.0)} • Median Latency: ${eval.latencyP50Ms ?: 0} ms",
-                    color = YuzinSuccess,
+                    color = YuzinTheme.colors.success,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp
                 )
@@ -295,7 +295,7 @@ fun TrainingLabGovernanceSection(
                 Text("Cost Governance & Privacy Policy", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 StatusChip(
                     if (policy.trainingExecutionEnabled) "GPU Enabled" else "Execution Disabled",
-                    if (policy.trainingExecutionEnabled) YuzinWarning else YuzinSuccess
+                    if (policy.trainingExecutionEnabled) YuzinTheme.colors.warning else YuzinTheme.colors.success
                 )
             }
             Text("Monthly Budget Cap: \$${"%.2f".format(Locale.US, policy.monthlyBudgetUsd)} • Per-Job Limit: \$${"%.2f".format(Locale.US, policy.perJobSpendLimitUsd)}", color = colors.textSecondary, fontSize = 12.sp)
@@ -338,7 +338,7 @@ fun TrainingLabGovernanceSection(
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("${ev.action} (${ev.targetType})", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        StatusChip(ev.outcome.name, if (ev.outcome == AuditOutcome.ALLOWED) YuzinSuccess else StateError)
+                        StatusChip(ev.outcome.name, if (ev.outcome == AuditOutcome.ALLOWED) YuzinTheme.colors.success else YuzinTheme.colors.error)
                     }
                     Text(ev.reason, color = colors.textSecondary, fontSize = 11.sp)
                 }
@@ -569,7 +569,7 @@ fun CreateTrainingJobDialog(
                         "Dataset: ${selectedDataset?.name ?: ""} v${selectedDataset?.version ?: ""}"
                     },
                     fontSize = 12.sp,
-                    color = if (approvedDatasets.isEmpty()) StateError else YuzinSuccess
+                    color = if (approvedDatasets.isEmpty()) YuzinTheme.colors.error else YuzinTheme.colors.success
                 )
                 Text("Method", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                 listOf(FineTuningMethod.QLORA, FineTuningMethod.LORA, FineTuningMethod.SFT, FineTuningMethod.EVALUATION_ONLY).forEach { m ->

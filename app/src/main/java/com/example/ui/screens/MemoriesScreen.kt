@@ -130,7 +130,7 @@ fun MemoriesScreen(
                         Icon(
                             Icons.Default.DeleteSweep,
                             contentDescription = "Clear Memories",
-                            tint = StateError
+                            tint = YuzinTheme.colors.error
                         )
                     }
                 }
@@ -175,7 +175,7 @@ fun MemoriesScreen(
                             "Stored strictly on device • Passwords & secrets blacklisted"
                         else
                             "Memory paused: Yuzin will not record or recall context",
-                        color = if (userProfile.memoryEnabled) colors.textSecondary else StateError,
+                        color = if (userProfile.memoryEnabled) colors.textSecondary else YuzinTheme.colors.error,
                         fontSize = 11.sp
                     )
                 }
@@ -365,7 +365,7 @@ fun MemoriesScreen(
             containerColor = colors.surface,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Warning, contentDescription = null, tint = StateError)
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = YuzinTheme.colors.error)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Clear All Memories?", color = colors.textPrimary, fontWeight = FontWeight.Bold)
                 }
@@ -383,7 +383,10 @@ fun MemoriesScreen(
                         viewModel.clearAllMemories()
                         showClearConfirm = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = StateError, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
                 ) {
                     Text("Delete Everything", fontWeight = FontWeight.Bold)
                 }
@@ -412,7 +415,7 @@ private fun LayeredMemoryCard(
     val layerColor = when (item.memoryLayer) {
         MemoryLayer.PROJECT -> colors.primary
         MemoryLayer.SEMANTIC -> colors.secondary
-        MemoryLayer.EPISODIC -> StateSuccess
+        MemoryLayer.EPISODIC -> YuzinTheme.colors.success
         MemoryLayer.INTERACTION -> colors.tertiary
         MemoryLayer.SHORT_TERM -> colors.textSecondary
     }
@@ -717,8 +720,8 @@ private fun AddEditMemoryDialog(
                 },
                 enabled = content.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = if (colors.isDark) Color(0xFF001F29) else Color.White
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             ) {
                 Text("Save Memory", fontWeight = FontWeight.Bold)

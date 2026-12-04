@@ -112,16 +112,17 @@ fun PrivacyScreen(
                 !isNetworkOnline -> "Offline"
                 else -> "Run Probe"
             }
+            val semantic = YuzinTheme.colors
             val diagBadgeColor = when {
-                latestDiagnostic?.isLiveVerified == true -> YuzinSuccess
+                latestDiagnostic?.isLiveVerified == true -> semantic.success
                 latestDiagnostic?.code in setOf(
                     com.example.domain.ai.AiDiagnosticCode.APP_CHECK_FAILURE,
                     com.example.domain.ai.AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE,
                     com.example.domain.ai.AiDiagnosticCode.FIREBASE_NOT_INITIALIZED
-                ) -> StateError
-                latestDiagnostic != null && latestDiagnostic?.code != com.example.domain.ai.AiDiagnosticCode.OFFLINE_LOCAL_MODE -> YuzinWarning
-                !isNetworkOnline -> YuzinWarning
-                else -> colors.primary
+                ) -> semantic.error
+                latestDiagnostic != null && latestDiagnostic?.code != com.example.domain.ai.AiDiagnosticCode.OFFLINE_LOCAL_MODE -> semantic.warning
+                !isNetworkOnline -> semantic.warning
+                else -> semantic.primary
             }
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -322,7 +323,7 @@ fun PrivacyScreen(
                                 text = label,
                                 fontSize = 11.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.textSecondary,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else colors.textSecondary,
                                 modifier = Modifier.padding(vertical = 10.dp),
                                 textAlign = TextAlign.Center
                             )
@@ -464,7 +465,10 @@ fun PrivacyScreen(
                 onClick = { showPurgeConfirm = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("purge_data_btn"),
                 shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = StateError.copy(alpha = 0.85f), contentColor = Color.White)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                )
             ) {
                 Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(8.dp))
@@ -491,9 +495,12 @@ fun PrivacyScreen(
                             showPurgeConfirm = false
                             Toast.makeText(context, "Local data cleared", Toast.LENGTH_SHORT).show()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = StateError)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
                     ) {
-                        Text("Erase Local Data", color = Color.White)
+                        Text("Erase Local Data")
                     }
                 },
                 dismissButton = {
@@ -597,7 +604,7 @@ private fun AiBudgetAndTelemetrySection(
                             text = shortLabel,
                             fontSize = 11.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) (if (colors.isDark) Color(0xFF001F29) else Color.White) else colors.textSecondary,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else colors.textSecondary,
                             modifier = Modifier.padding(vertical = 10.dp),
                             textAlign = TextAlign.Center
                         )
@@ -613,7 +620,7 @@ private fun AiBudgetAndTelemetrySection(
                     .fillMaxWidth()
                     .height(6.dp)
                     .clip(RoundedCornerShape(3.dp)),
-                color = if (usage.isHardBudgetExceeded) StateError else colors.primary,
+                color = if (usage.isHardBudgetExceeded) YuzinTheme.colors.error else MaterialTheme.colorScheme.primary,
                 trackColor = colors.surfaceVariant
             )
 
