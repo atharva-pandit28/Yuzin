@@ -1,25 +1,19 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,8 +31,10 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TipsAndUpdates
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -61,7 +57,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -70,11 +65,12 @@ import com.example.data.model.AuthState
 import com.example.data.model.MemoryCertainty
 import com.example.data.model.MemoryItem
 import com.example.data.model.MemoryLayer
+import com.example.domain.memory.MemoryEngineState
+import com.example.domain.memory.MemoryLifecycleMetadata
 import com.example.ui.components.YuzinBadge
 import com.example.ui.components.YuzinBannerSeverity
 import com.example.ui.components.YuzinBoundedDialog
 import com.example.ui.components.YuzinDestructiveButton
-import com.example.ui.components.YuzinPrimaryButton
 import com.example.ui.components.YuzinStatusBanner
 import com.example.ui.components.YuzinSurfaceCard
 import com.example.ui.theme.YuzinComponentShapes
@@ -94,20 +90,28 @@ fun MemoriesScreen(
     val memories by viewModel.memories.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val memoryStatus by viewModel.memoryIntelligenceStatus.collectAsStateWithLifecycle()
+    val pendingCandidates by viewModel.pendingMemoryCandidates.collectAsStateWithLifecycle()
+    val conflicts by viewModel.memoryConflicts.collectAsStateWithLifecycle()
+    val metadataMap by viewModel.memoryLifecycleMetadata.collectAsStateWithLifecycle()
+    val rejectionNotice by viewModel.lastMemoryRejectionNotice.collectAsStateWithLifecycle()
     val semantic = YuzinTheme.colors
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedLayerFilter by remember { mutableStateOf("ALL") }
 
+    var detailMemory by remember { mutableStateOf<MemoryItem?>(null) }
     var memoryToEdit by remember { mutableStateOf<MemoryItem?>(null) }
     var memoryToDelete by remember { mutableStateOf<MemoryItem?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
     val layerOptions = listOf(
         "ALL" to "All Memories",
         MemoryLayer.PROJECT.name to "Projects & Goals",
         MemoryLayer.SEMANTIC.name to "Facts & Interests",
+        MemoryLayer.PROCEDURAL.name to "Procedural Rules",
         MemoryLayer.EPISODIC.name to "Milestones & Past",
         MemoryLayer.INTERACTION.name to "Style & Language"
     )
@@ -148,8 +152,11 @@ fun MemoriesScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.SemiBold
                         )
+                        val pendingSuffix = if (pendingCandidates.isNotEmpty() || conflicts.isNotEmpty()) {
+                            " • ${pendingCandidates.size} pending"
+                        } else ""
                         Text(
-                            text = "$totalCount memories ($confirmedCount confirmed • $inferredCount inferred)",
+                            text = "$totalCount memories ($confirmedCount confirmed • $inferredCount inferred$pendingSuffix)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -171,6 +178,18 @@ fun MemoriesScreen(
                 },
                 actions = {
                     IconButton(
+                        onClick = { showSettingsDialog = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("memory_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Memory Controls & Retention",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
                         onClick = { showAddDialog = true },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -184,7 +203,7 @@ fun MemoriesScreen(
                     }
                     IconButton(
                         onClick = { showClearConfirm = true },
-                        enabled = totalCount > 0,
+                        enabled = totalCount > 0 || pendingCandidates.isNotEmpty(),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("clear_memories_button")
@@ -192,7 +211,7 @@ fun MemoriesScreen(
                         Icon(
                             imageVector = Icons.Rounded.DeleteSweep,
                             contentDescription = "Clear All Memories",
-                            tint = if (totalCount > 0) semantic.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (totalCount > 0 || pendingCandidates.isNotEmpty()) semantic.error else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -216,15 +235,28 @@ fun MemoriesScreen(
                     .padding(horizontal = horizontalPad, vertical = YuzinTheme.spacing.sm),
                 verticalArrangement = Arrangement.spacedBy(YuzinTheme.spacing.sm)
             ) {
-                // Account Owner Isolation Indicator
                 YuzinStatusBanner(
                     title = "Account Scope: $ownerScopeLabel",
-                    message = "Saved memories belong strictly to this profile and are never shared across accounts.",
-                    severity = YuzinBannerSeverity.INFO,
+                    message = "${memoryStatus.engineState.label} • ${memoryStatus.retrievalMode.label} • Retention: ${memoryStatus.settings.defaultRetentionPolicy.label}. Strictly scoped to this account.",
+                    severity = when (memoryStatus.engineState) {
+                        MemoryEngineState.DISABLED -> YuzinBannerSeverity.WARNING
+                        MemoryEngineState.FAILED, MemoryEngineState.UNAVAILABLE -> YuzinBannerSeverity.ERROR
+                        else -> YuzinBannerSeverity.INFO
+                    },
                     modifier = Modifier.testTag("memories_owner_banner")
                 )
 
-                // Saved Memories vs Conversation History Explainer + Pause Switch
+                rejectionNotice?.let { notice ->
+                    YuzinStatusBanner(
+                        title = "Sensitive Memory Filtered",
+                        message = notice,
+                        severity = YuzinBannerSeverity.WARNING,
+                        actionLabel = "Dismiss",
+                        onActionClick = { viewModel.dismissMemoryRejectionNotice() },
+                        modifier = Modifier.testTag("memory_rejection_banner")
+                    )
+                }
+
                 YuzinSurfaceCard(modifier = Modifier.testTag("memories_scope_explainer")) {
                     Row(
                         modifier = Modifier
@@ -256,7 +288,7 @@ fun MemoriesScreen(
                             }
                             Text(
                                 text = if (userProfile.memoryEnabled) {
-                                    "Saved memories are short facts recalled in future chats — separate from full Conversation History transcripts. Sensitive secrets remain filtered."
+                                    "Saved memories stay separate from Conversation History and Knowledge documents. Inferred suggestions require your approval."
                                 } else {
                                     "Paused: Yuzin will not save new memories or recall saved facts until resumed."
                                 },
@@ -274,13 +306,12 @@ fun MemoriesScreen(
                     }
                 }
 
-                // Search Bar
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     placeholder = {
                         Text(
-                            text = "Search memories, projects, habits…",
+                            text = "Search memories, projects, workflows…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -320,7 +351,6 @@ fun MemoriesScreen(
                     singleLine = true
                 )
 
-                // Layer Filter Chips
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -355,8 +385,7 @@ fun MemoriesScreen(
                     }
                 }
 
-                // Memory List or Empty State
-                if (filteredMemories.isEmpty()) {
+                if (filteredMemories.isEmpty() && pendingCandidates.isEmpty() && conflicts.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -380,7 +409,7 @@ fun MemoriesScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Yuzin saves key preferences as you chat, or you can add one manually with + above.",
+                                text = "Yuzin suggests key preferences as you chat, or you can add one manually with + above.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -395,9 +424,45 @@ fun MemoriesScreen(
                             .testTag("memories_list"),
                         contentPadding = PaddingValues(bottom = YuzinTheme.spacing.lg)
                     ) {
+                        if (conflicts.isNotEmpty()) {
+                            item(key = "header_conflicts") {
+                                Text(
+                                    text = "Conflicts Needing Resolution (${conflicts.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = semantic.warning
+                                )
+                            }
+                            items(conflicts, key = { "conf_${it.conflictId}" }) { conflict ->
+                                MemoryConflictReviewCard(
+                                    conflict = conflict,
+                                    onKeepExisting = { viewModel.resolveMemoryConflict(conflict.conflictId, "KEEP_EXISTING") },
+                                    onUseNew = { viewModel.resolveMemoryConflict(conflict.conflictId, "USE_NEW") }
+                                )
+                            }
+                        }
+
+                        if (pendingCandidates.isNotEmpty()) {
+                            item(key = "header_candidates") {
+                                Text(
+                                    text = "Pending Memory Suggestions (${pendingCandidates.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            items(pendingCandidates, key = { "cand_${it.candidateId}" }) { candidate ->
+                                PendingCandidateReviewCard(
+                                    candidate = candidate,
+                                    onApprove = { edited -> viewModel.approveMemoryCandidate(candidate.candidateId, editedContent = edited) },
+                                    onReject = { viewModel.rejectMemoryCandidate(candidate.candidateId) }
+                                )
+                            }
+                        }
+
                         items(filteredMemories, key = { it.id }) { memory ->
                             LayeredMemoryCard(
                                 item = memory,
+                                metadata = metadataMap[memory.cloudId],
+                                onInspect = { detailMemory = memory },
                                 onEdit = { memoryToEdit = memory },
                                 onRequestDelete = { memoryToDelete = memory },
                                 onConfirm = { viewModel.confirmMemory(memory.id) }
@@ -407,6 +472,33 @@ fun MemoriesScreen(
                 }
             }
         }
+    }
+
+    if (showSettingsDialog) {
+        MemoryIntelligenceSettingsDialog(
+            settings = memoryStatus.settings,
+            onDismiss = { showSettingsDialog = false },
+            onToggleMemoryEnabled = { viewModel.setMemoryEnabled(it) },
+            onToggleAutoSuggest = { viewModel.setMemoryAutoSuggest(it) },
+            onToggleProcedural = { viewModel.setMemoryProceduralAllowed(it) },
+            onSelectDefaultRetention = { viewModel.setMemoryRetentionPolicy(it) }
+        )
+    }
+
+    detailMemory?.let { current ->
+        MemoryDetailInspectionDialog(
+            memory = current,
+            metadata = metadataMap[current.cloudId],
+            onDismiss = { detailMemory = null },
+            onTogglePin = { viewModel.togglePinMemory(current) },
+            onChangeRetention = { policy -> viewModel.updateMemoryRetention(current, policy) },
+            onMarkOutdated = {
+                viewModel.markMemoryOutdated(current)
+                detailMemory = null
+            },
+            onEdit = { memoryToEdit = current },
+            onDelete = { memoryToDelete = current }
+        )
     }
 
     if (showAddDialog) {
@@ -517,7 +609,7 @@ fun MemoriesScreen(
             }
         ) {
             Text(
-                text = "This permanently deletes all $totalCount saved memories across Projects, Facts, Milestones, and Style layers. Your Conversation History threads in the drawer remain separate.",
+                text = "This permanently deletes all $totalCount saved memories and ${pendingCandidates.size} pending suggestions across Projects, Facts, Procedural Rules, Milestones, and Style layers. Your Conversation History and Knowledge Studio library remain separate.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -528,6 +620,8 @@ fun MemoriesScreen(
 @Composable
 private fun LayeredMemoryCard(
     item: MemoryItem,
+    metadata: MemoryLifecycleMetadata?,
+    onInspect: () -> Unit,
     onEdit: () -> Unit,
     onRequestDelete: () -> Unit,
     onConfirm: () -> Unit
@@ -540,13 +634,16 @@ private fun LayeredMemoryCard(
     val layerColor = when (item.memoryLayer) {
         MemoryLayer.PROJECT -> MaterialTheme.colorScheme.primary
         MemoryLayer.SEMANTIC -> MaterialTheme.colorScheme.secondary
+        MemoryLayer.PROCEDURAL -> semantic.info
         MemoryLayer.EPISODIC -> semantic.success
         MemoryLayer.INTERACTION -> MaterialTheme.colorScheme.tertiary
         MemoryLayer.SHORT_TERM -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     YuzinSurfaceCard(
-        modifier = Modifier.testTag("memory_card_${item.id}")
+        modifier = Modifier
+            .testTag("memory_card_${item.id}")
+            .clickable(onClick = onInspect)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -564,6 +661,14 @@ private fun LayeredMemoryCard(
                     contentColor = layerColor
                 )
                 YuzinBadge(label = item.category)
+                if (metadata?.pinned == true) {
+                    YuzinBadge(
+                        label = "Pinned",
+                        icon = Icons.Rounded.PushPin,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
                 if (item.isConfirmed) {
                     YuzinBadge(
                         label = "Confirmed",
@@ -632,157 +737,21 @@ private fun LayeredMemoryCard(
             color = MaterialTheme.colorScheme.onSurface
         )
 
+        val metaSuffix = buildString {
+            if (metadata != null) {
+                append(" • ${metadata.retentionPolicy.label}")
+                if (metadata.lifecycleState.name != "ACTIVE") {
+                    append(" (${metadata.lifecycleState.label})")
+                }
+                if (metadata.version > 1) {
+                    append(" • v${metadata.version}")
+                }
+            }
+        }
         Text(
-            text = "Recorded $dateStr${if (item.sourceContext.isNotBlank()) " • ${item.sourceContext}" else ""}",
+            text = "Recorded $dateStr$metaSuffix${if (item.sourceContext.isNotBlank()) " • ${item.sourceContext}" else ""}",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AddEditMemoryDialog(
-    initialLayer: String,
-    initialCategory: String,
-    initialContent: String,
-    initialConfidence: String,
-    title: String,
-    onDismiss: () -> Unit,
-    onConfirm: (layer: String, category: String, content: String, confidence: String) -> Unit
-) {
-    var layer by remember { mutableStateOf(initialLayer) }
-    var category by remember { mutableStateOf(initialCategory) }
-    var content by remember { mutableStateOf(initialContent) }
-    var confidence by remember { mutableStateOf(initialConfidence) }
-
-    val layers = listOf(
-        MemoryLayer.PROJECT.name to "Project",
-        MemoryLayer.SEMANTIC.name to "Semantic",
-        MemoryLayer.EPISODIC.name to "Episodic",
-        MemoryLayer.INTERACTION.name to "Interaction"
-    )
-
-    val categories = when (layer) {
-        MemoryLayer.PROJECT.name -> listOf("Project", "Goal", "Architecture", "Decision", "Milestone")
-        MemoryLayer.INTERACTION.name -> listOf("Communication Style", "Language Preference", "Tone", "Brevity")
-        MemoryLayer.EPISODIC.name -> listOf("Milestone", "Past Conversation", "Life Event")
-        else -> listOf("Fact", "Preference", "Interest", "Habit", "Belief")
-    }
-
-    YuzinBoundedDialog(
-        onDismissRequest = onDismiss,
-        title = title,
-        confirmButton = {
-            YuzinPrimaryButton(
-                onClick = {
-                    if (content.isNotBlank()) {
-                        onConfirm(layer, category, content.trim(), confidence)
-                    }
-                },
-                enabled = content.isNotBlank(),
-                modifier = Modifier.testTag("save_memory_dialog_btn")
-            ) {
-                Text("Save Memory")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.minimumInteractiveComponentSize()
-            ) {
-                Text("Cancel")
-            }
-        }
-    ) {
-        Text(
-            text = "Memory Layer",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            layers.forEach { (layerKey, label) ->
-                FilterChip(
-                    selected = layer == layerKey,
-                    onClick = {
-                        layer = layerKey
-                        val nextCats = when (layerKey) {
-                            MemoryLayer.PROJECT.name -> listOf("Project", "Goal", "Architecture", "Decision", "Milestone")
-                            MemoryLayer.INTERACTION.name -> listOf("Communication Style", "Language Preference", "Tone", "Brevity")
-                            MemoryLayer.EPISODIC.name -> listOf("Milestone", "Past Conversation", "Life Event")
-                            else -> listOf("Fact", "Preference", "Interest", "Habit", "Belief")
-                        }
-                        if (category !in nextCats) {
-                            category = nextCats.first()
-                        }
-                    },
-                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                )
-            }
-        }
-
-        Text(
-            text = "Certainty Status",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = confidence.equals("Confirmed", true),
-                onClick = { confidence = MemoryCertainty.CONFIRMED.displayName },
-                label = { Text("Confirmed Fact", style = MaterialTheme.typography.labelSmall) },
-                modifier = Modifier.minimumInteractiveComponentSize()
-            )
-            FilterChip(
-                selected = confidence.equals("Inferred", true),
-                onClick = { confidence = MemoryCertainty.INFERRED.displayName },
-                label = { Text("Inferred Preference", style = MaterialTheme.typography.labelSmall) },
-                modifier = Modifier.minimumInteractiveComponentSize()
-            )
-        }
-
-        Text(
-            text = "Category",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            categories.forEach { cat ->
-                FilterChip(
-                    selected = category == cat,
-                    onClick = { category = cat },
-                    label = { Text(cat, style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = content,
-            onValueChange = { content = it },
-            placeholder = {
-                Text(
-                    text = "What should Yuzin remember? (e.g. Building an Android app in Jetpack Compose)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 110.dp)
-                .testTag("memory_content_input"),
-            shape = YuzinComponentShapes.Card,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-            )
         )
     }
 }

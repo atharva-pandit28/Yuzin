@@ -790,6 +790,12 @@ class YuzinRepository(private val database: AppDatabase) {
         }
     }
 
+    suspend fun updateTimer(timer: ActiveTimer) {
+        withContext(Dispatchers.IO) {
+            timerDao.updateTimer(timer)
+        }
+    }
+
     suspend fun updateTimerStatus(id: Long, status: String) {
         withContext(Dispatchers.IO) {
             timerDao.updateTimerStatus(id, status)

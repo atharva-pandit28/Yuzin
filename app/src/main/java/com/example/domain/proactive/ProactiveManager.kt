@@ -87,6 +87,13 @@ object ProactiveManager {
         _dueReminderEvents.tryEmit(reminderId)
     }
 
+    private val _dueTimerEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    val dueTimerEvents: SharedFlow<Long> = _dueTimerEvents.asSharedFlow()
+
+    fun emitDueTimerEvent(timerId: Long) {
+        _dueTimerEvents.tryEmit(timerId)
+    }
+
     // Deduplication tracker for notification delivery: reminderId -> lastDeliveredEpochMillis
     private val deliveredCache = ConcurrentHashMap<Long, Long>()
 
@@ -786,6 +793,20 @@ object ProactiveManager {
         return true
     }
 
+    fun canSpeakTimerAnnouncement(
+        context: Context,
+        profile: UserProfile,
+        spokenTimersEnabled: Boolean = true,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!spokenTimersEnabled) return false
+        if (!profile.spokenResponseEnabled) return false
+        if (profile.globalNotificationsPaused) return false
+        if (isCurrentlyInQuietHours(profile, nowMillis)) return false
+        if (isDoNotDisturbSuppressingSpeech(context)) return false
+        return true
+    }
+
     @JvmOverloads
     fun postReminderNotification(
         context: Context,
@@ -1291,15 +1312,17 @@ object ProactiveManager {
      * Reschedules all active reminders, running timers, and opt-in proactive briefings/check-ins
      * upon device reboot, time/timezone change, app update, or app startup recovery.
      */
+    @JvmOverloads
     suspend fun rescheduleAllActiveReminders(
         context: Context,
-        repository: YuzinRepository
+        repository: YuzinRepository,
+        nowMillis: Long = System.currentTimeMillis()
     ) = withContext(Dispatchers.IO) {
         val profile = repository.getUserProfileSync()
         val activeOwner = profile.ownerId.ifBlank { repository.activeOwnerId }
         val allOwnerReminders = repository.getRemindersRawSync(activeOwner)
         val active = repository.getActiveRemindersSync().filter { it.ownerId == activeOwner }
-        val now = System.currentTimeMillis()
+        val now = nowMillis
 
         // Cancel stale alarms for any reminder completed, cancelled, delivered remotely, or deleted
         allOwnerReminders
@@ -1346,14 +1369,44 @@ object ProactiveManager {
         }
 
         // Restore active timers across reboot / process death / timezone shifts
-        val runningTimers = repository.getRunningTimersSync().filter { it.ownerId == activeOwner }
-        for (timer in runningTimers) {
-            if (timer.endTimeEpochMillis > now) {
-                scheduleTimerAlarm(context, timer, now)
-            } else {
-                repository.updateTimerStatus(timer.id, "COMPLETED")
-                if (!profile.globalNotificationsPaused && hasNotificationPermission(context)) {
-                    postTimerNotification(context, timer.id, timer.label)
+        // Ensure PAUSED and CANCELLED timers stay cancelled/paused in AlarmManager
+        val ownerTimers = repository.getTimersForOwnerSync(activeOwner)
+        val stateStore = com.example.data.local.Phase28_7StateStore.getInstance(context)
+        for (timer in ownerTimers) {
+            when (timer.status.uppercase(Locale.ROOT)) {
+                "RUNNING" -> {
+                    if (timer.endTimeEpochMillis > now) {
+                        scheduleTimerAlarm(context, timer, now)
+                    } else {
+                        repository.updateTimerStatus(timer.id, "COMPLETED")
+                        if (!profile.globalNotificationsPaused && hasNotificationPermission(context)) {
+                            postTimerNotification(context, timer.id, timer.label)
+                        }
+                    }
+                }
+                "PAUSED" -> {
+                    // Do not schedule AlarmManager for paused timers; preserve paused remaining snapshot
+                    val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    val intent = Intent(context, ReminderReceiver::class.java).apply {
+                        action = ACTION_TRIGGER_TIMER
+                        putExtra(EXTRA_TIMER_ID, timer.id)
+                    }
+                    val pi = PendingIntent.getBroadcast(
+                        context,
+                        (timer.id.toInt() + TIMER_NOTIFICATION_OFFSET),
+                        intent,
+                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    if (pi != null) {
+                        am?.cancel(pi)
+                        pi.cancel()
+                    }
+                    val existingRec = stateStore.getTimerRecords(activeOwner)[timer.id]
+                    if (existingRec?.remainingWhenPausedMillis == null) {
+                        val fallbackRemaining = (timer.endTimeEpochMillis - timer.startedAtEpochMillis)
+                            .coerceIn(0L, timer.durationMillis)
+                        stateStore.saveTimerPaused(activeOwner, timer.id, fallbackRemaining, now)
+                    }
                 }
             }
         }

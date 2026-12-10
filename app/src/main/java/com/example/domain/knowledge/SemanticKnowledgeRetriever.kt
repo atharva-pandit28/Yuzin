@@ -70,7 +70,8 @@ object SemanticKnowledgeRetriever {
         val isApprovedAndPublished: Boolean = true,
         val documentTitle: String = sectionTitle,
         val ordinal: Int = 0,
-        val parentSummaryExcerpt: String? = null
+        val parentSummaryExcerpt: String? = null,
+        val collectionId: String = "general_library"
     ) {
         val searchTokens: Set<String> by lazy {
             (listOf(documentTitle, sectionTitle, domainTitle) + keywords + listOf(content.take(1200)))
@@ -429,10 +430,16 @@ object SemanticKnowledgeRetriever {
         ownerId: String = "local_user",
         languageCode: String = "English",
         limit: Int = 3,
-        preferredDomain: KnowledgeDomain? = null
+        preferredDomain: KnowledgeDomain? = null,
+        collectionId: String? = null
     ): List<LibraryRetrievalMatch> {
         val key = ownerId.ifBlank { "local_user" }
-        val chunks = libraryChunksByOwner[key].orEmpty()
+        val baseChunks = libraryChunksByOwner[key].orEmpty()
+        val chunks = if (!collectionId.isNullOrBlank() && collectionId != "All") {
+            baseChunks.filter { it.collectionId.equals(collectionId, ignoreCase = true) }
+        } else {
+            baseChunks
+        }
         if (chunks.isEmpty() || query.isBlank()) return emptyList()
         val cfg = com.example.domain.knowledge.rag.HybridRagEngine.getConfig().copy(topK = limit).normalized()
         return com.example.domain.knowledge.rag.HybridRagEngine.searchHybridSync(

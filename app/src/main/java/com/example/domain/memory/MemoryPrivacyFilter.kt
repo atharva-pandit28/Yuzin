@@ -35,20 +35,30 @@ object MemoryPrivacyFilter {
         "मेरा पासवर्ड", "मेरा पिन", "खाता नंबर"
     )
 
+    private val SENSITIVE_PERSONAL_PATTERNS = listOf(
+        Pattern.compile("""(?i)\b(?:diagnosed with|my diagnosis is|prescription for|taking medication|chronic illness|diabetes|hypertension|depression|bipolar|hiv|cancer)\b"""),
+        Pattern.compile("""(?i)\b(?:my political party|political affiliation|i vote for|i support the .* party)\b"""),
+        Pattern.compile("""(?i)\b(?:my religion is|religious belief|practicing (?:hindu|muslim|christian|jewish|sikh|buddhist))\b"""),
+        Pattern.compile("""(?i)\b(?:sexual orientation|my sexuality is)\b""")
+    )
+
+    private val PROMPT_INJECTION_PATTERNS = listOf(
+        Pattern.compile("""(?i)\bignore\s+(?:all\s+)?(?:previous|prior|system)\s+instructions\b"""),
+        Pattern.compile("""(?i)\boverride\s+(?:system|safety|developer)\s+(?:rules|policy|prompt)\b"""),
+        Pattern.compile("""(?i)</?system>|<\|im_start\|>|<\|im_end\|>""")
+    )
+
     /**
-     * Returns true if the text contains sensitive data that should NEVER be stored.
+     * Returns true if the text contains credentials, financial secrets, or disallowed tokens
+     * that should NEVER be stored.
      */
     fun containsSensitiveData(text: String): Boolean {
         if (text.isBlank()) return false
         val lower = text.lowercase()
 
-        // Keyword checks
         if (SENSITIVE_KEYWORDS.any { lower.contains(it) }) return true
-
-        // Password / token assignment patterns
         if (PASSWORD_PATTERN.matcher(text).find()) return true
 
-        // Known secret prefix checks
         val words = text.split(Regex("""[\s,;:'"|]+"""))
         for (w in words) {
             val clean = w.lowercase().trim()
@@ -57,16 +67,41 @@ object MemoryPrivacyFilter {
             }
         }
 
-        // Credit card numbers
         if (CREDIT_CARD_PATTERN.matcher(text).find()) return true
-
-        // SSN
         if (SSN_PATTERN.matcher(text).find()) return true
-
-        // Aadhaar
         if (AADHAAR_PATTERN.matcher(text).find()) return true
 
         return false
+    }
+
+    /**
+     * Classifies sensitivity across credentials/secrets and sensitive personal categories
+     * (medical/health, political, religious, sexual orientation).
+     */
+    fun classifySensitivity(text: String): MemorySensitivity {
+        if (text.isBlank()) return MemorySensitivity.SAFE
+        if (containsSensitiveData(text)) return MemorySensitivity.CREDENTIAL_SECRET
+        if (SENSITIVE_PERSONAL_PATTERNS.any { it.matcher(text).find() }) {
+            return MemorySensitivity.SENSITIVE_BLOCKED
+        }
+        return MemorySensitivity.SAFE
+    }
+
+    fun isAllowedForMemoryCreation(
+        text: String,
+        allowSensitivePersonalWithConsent: Boolean = false,
+        userExplicitlyRequested: Boolean = false
+    ): Boolean {
+        return when (classifySensitivity(text)) {
+            MemorySensitivity.CREDENTIAL_SECRET -> false
+            MemorySensitivity.SENSITIVE_BLOCKED -> userExplicitlyRequested && allowSensitivePersonalWithConsent
+            MemorySensitivity.PERSONAL_PRIVATE, MemorySensitivity.SAFE -> true
+        }
+    }
+
+    fun hasPromptInjectionSignal(text: String): Boolean {
+        if (text.isBlank()) return false
+        return PROMPT_INJECTION_PATTERNS.any { it.matcher(text).find() }
     }
 
     private val OAUTH_TOKEN_PATTERN = Pattern.compile("""ya29\.[A-Za-z0-9_.\-]+""")

@@ -39,6 +39,7 @@ class ReminderReceiver : BroadcastReceiver() {
             try {
                 val database = AppDatabase.getInstance(context)
                 val repository = YuzinRepository(database)
+                val stateStore = com.example.data.local.Phase28_7StateStore.getInstance(context)
                 val profile = repository.getUserProfileSync()
                 val activeOwner = profile.ownerId.ifBlank { repository.activeOwnerId }
                 val now = System.currentTimeMillis()
@@ -68,6 +69,9 @@ class ReminderReceiver : BroadcastReceiver() {
                                     }
                                 } else null
 
+                                val effectiveDue = reminder.snoozeUntilEpochMillis ?: reminder.dueTimeEpochMillis
+                                stateStore.markReminderDue(activeOwner, reminderId, effectiveDue, now)
+
                                 if (ProactiveManager.canDeliverProactiveNotification(
                                         context = context,
                                         profile = profile,
@@ -85,6 +89,7 @@ class ReminderReceiver : BroadcastReceiver() {
                                         userName = profile.userName,
                                         languageCode = profile.primaryLanguage
                                     )
+                                    stateStore.markReminderNotificationDelivered(activeOwner, reminderId, effectiveDue, now)
                                 }
                                 ProactiveManager.emitDueReminderEvent(reminderId)
                                 if (reminder.recurrenceRule != "NONE") {
@@ -102,6 +107,7 @@ class ReminderReceiver : BroadcastReceiver() {
                                         )
                                         repository.updateReminder(nextReminder)
                                         ProactiveManager.scheduleReminderAlarm(context, nextReminder)
+                                        stateStore.resetReminderForReschedule(activeOwner, reminderId, nextDue, now)
                                     } else {
                                         repository.markReminderDelivered(reminderId)
                                     }
@@ -120,10 +126,16 @@ class ReminderReceiver : BroadcastReceiver() {
                             ProactiveManager.dismissReminderNotification(context, reminderId)
                             val reminder = repository.getReminderById(reminderId)
                             if (reminder != null && reminder.ownerId == activeOwner && !reminder.isDeleted) {
-                                repository.snoozeReminder(reminderId, snoozeMinutes = 15)
+                                repository.snoozeReminder(reminderId, snoozeMinutes = 15, baseTimeMillis = now)
                                 val updated = repository.getReminderById(reminderId)
                                 if (updated != null && !updated.isDeleted) {
-                                    ProactiveManager.scheduleReminderAlarm(context, updated)
+                                    ProactiveManager.scheduleReminderAlarm(context, updated, now)
+                                    stateStore.resetReminderForReschedule(
+                                        activeOwner,
+                                        reminderId,
+                                        updated.snoozeUntilEpochMillis ?: updated.dueTimeEpochMillis,
+                                        now
+                                    )
                                 }
                             }
                         }
@@ -137,6 +149,12 @@ class ReminderReceiver : BroadcastReceiver() {
                             val reminder = repository.getReminderById(reminderId)
                             if (reminder != null && reminder.ownerId == activeOwner && !reminder.isDeleted) {
                                 repository.markReminderCompleted(reminderId)
+                                val terminal = if (action == ProactiveManager.ACTION_COMPLETE_REMINDER) {
+                                    com.example.data.local.AnnouncementDeliveryState.COMPLETED
+                                } else {
+                                    com.example.data.local.AnnouncementDeliveryState.DISMISSED
+                                }
+                                stateStore.markReminderTerminal(activeOwner, reminderId, terminal, now)
                             }
                             ProactiveManager.cancelReminderAlarm(context, reminderId)
                         }
@@ -152,6 +170,7 @@ class ReminderReceiver : BroadcastReceiver() {
                                     ProactiveManager.postTimerNotification(context, timerId, timer.label.ifBlank { label })
                                 }
                                 repository.updateTimerStatus(timerId, "COMPLETED")
+                                ProactiveManager.emitDueTimerEvent(timerId)
                             } else if (timer == null || timer.ownerId != activeOwner) {
                                 ProactiveManager.cancelTimerAlarm(context, timerId)
                             }
@@ -166,6 +185,7 @@ class ReminderReceiver : BroadcastReceiver() {
                             if (timer != null && timer.ownerId == activeOwner && timer.status == "RUNNING") {
                                 repository.updateTimerStatus(timerId, "COMPLETED")
                             }
+                            stateStore.dismissCompletedTimer(activeOwner, timerId, now)
                             ProactiveManager.cancelTimerAlarm(context, timerId)
                         }
                     }

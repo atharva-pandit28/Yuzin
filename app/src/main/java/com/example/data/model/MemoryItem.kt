@@ -16,15 +16,23 @@ enum class MemoryLayer(val displayName: String, val description: String) {
     EPISODIC("Episodic", "Important past events, milestones, and shared moments"),
     SEMANTIC("Semantic", "Stable user preferences, interests, and recurring topics"),
     PROJECT("Project", "Ongoing projects, goals, decisions, and architectures"),
+    PROCEDURAL("Procedural", "Workflows, coding conventions, and preferred response formats"),
     INTERACTION("Interaction", "Communication style, language, and response length");
 
     companion object {
         fun fromString(value: String): MemoryLayer {
             val trimmed = value.trim()
-            return entries.find {
+            entries.find {
                 it.name.equals(trimmed, ignoreCase = true) ||
-                it.displayName.equals(trimmed, ignoreCase = true)
-            } ?: SEMANTIC
+                    it.displayName.equals(trimmed, ignoreCase = true)
+            }?.let { return it }
+            return when (trimmed.lowercase()) {
+                "workflow", "rule", "convention", "format", "procedural" -> PROCEDURAL
+                "goal", "project" -> PROJECT
+                "milestone", "event", "episode" -> EPISODIC
+                "style", "language", "tone", "communication style" -> INTERACTION
+                else -> SEMANTIC
+            }
         }
     }
 }

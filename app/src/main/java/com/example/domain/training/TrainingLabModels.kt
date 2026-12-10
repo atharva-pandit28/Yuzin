@@ -10,6 +10,7 @@ enum class DatasetFormat(
 ) {
     PDF("pdf", "application/pdf", false),
     DOCX("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", false),
+    HTML("html", "text/html", true),
     TXT("txt", "text/plain", true),
     CSV("csv", "text/csv", true),
     JSON("json", "application/json", true),
@@ -19,8 +20,10 @@ enum class DatasetFormat(
     companion object {
         fun fromExtensionOrMime(extensionOrName: String, mimeType: String? = null): DatasetFormat? {
             val cleanExt = extensionOrName.substringAfterLast('.', extensionOrName).trim().lowercase()
+            if (cleanExt == "htm" || cleanExt == "xhtml") return HTML
             entries.firstOrNull { it.extension == cleanExt || it.name.lowercase() == cleanExt }?.let { return it }
-            val cleanMime = mimeType?.trim()?.lowercase().orEmpty()
+            val cleanMime = mimeType?.trim()?.lowercase()?.substringBefore(';')?.trim().orEmpty()
+            if (cleanMime == "application/xhtml+xml") return HTML
             return entries.firstOrNull { it.mimeType == cleanMime }
         }
     }

@@ -290,10 +290,22 @@ fun YuzinNavigationDrawerContent(
                 }
             }
 
+            val isSettingsSelected = currentDestination == YuzinDestination.SETTINGS ||
+                currentDestination == YuzinDestination.SETTINGS_ACCOUNT ||
+                currentDestination == YuzinDestination.APPEARANCE ||
+                currentDestination == YuzinDestination.PRIVACY ||
+                currentDestination == YuzinDestination.NOTIFICATIONS ||
+                currentDestination == YuzinDestination.ADVANCED_STUDIO ||
+                currentDestination == YuzinDestination.KNOWLEDGE_STUDIO ||
+                currentDestination == YuzinDestination.TRAINING_LAB ||
+                currentDestination == YuzinDestination.EVALUATIONS ||
+                currentDestination == YuzinDestination.DIAGNOSTICS ||
+                currentDestination == YuzinDestination.ABOUT
+
             Surface(
                 onClick = onOpenSettings,
                 shape = YuzinComponentShapes.Card,
-                color = if (currentDestination == YuzinDestination.PRIVACY) {
+                color = if (isSettingsSelected) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerLow
@@ -310,7 +322,7 @@ fun YuzinNavigationDrawerContent(
                     Icon(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "Settings",
-                        tint = if (currentDestination == YuzinDestination.PRIVACY) {
+                        tint = if (isSettingsSelected) {
                             MaterialTheme.colorScheme.onPrimaryContainer
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant

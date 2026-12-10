@@ -22,8 +22,8 @@ import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
- * Phase 25 Real Document Acquisition & Format-Specific Text Extractor.
- * Supports PDF, DOCX, TXT, Markdown, CSV, JSON, and JSONL from Android SAF URIs or raw byte streams.
+ * Phase 25/32 Document Acquisition & Format-Specific Text Extractor.
+ * Supports PDF, DOCX, HTML, TXT, Markdown, CSV, JSON, and JSONL from Android SAF URIs or raw byte streams.
  * Never fakes extraction success on empty, binary-corrupt, or image-only encrypted files.
  */
 object DocumentIngestionExtractor {
@@ -179,12 +179,13 @@ object DocumentIngestionExtractor {
                 format = null,
                 bytes = bytes,
                 code = "UNSUPPORTED_FORMAT",
-                message = "Unsupported or unrecognized file format for '$fileName'. Supported: PDF, DOCX, TXT, MD, CSV, JSON, JSONL."
+                message = "Unsupported or unrecognized file format for '$fileName'. Supported: PDF, DOCX, HTML, TXT, MD, CSV, JSON, JSONL."
             )
 
         return when (detected) {
             DatasetFormat.TXT -> extractPlainText(bytes, fileName, isMarkdown = false)
             DatasetFormat.MARKDOWN -> extractPlainText(bytes, fileName, isMarkdown = true)
+            DatasetFormat.HTML -> extractHtml(bytes, fileName)
             DatasetFormat.CSV -> extractCsv(bytes, fileName)
             DatasetFormat.JSON -> extractJson(bytes, fileName)
             DatasetFormat.JSONL -> extractJsonl(bytes, fileName)
@@ -206,7 +207,11 @@ object DocumentIngestionExtractor {
         } catch (_: Exception) {
             ""
         }
+        val sampleLower = sample.lowercase(Locale.ROOT)
         return when {
+            sampleLower.startsWith("<!doctype html") ||
+                sampleLower.startsWith("<html") ||
+                (sampleLower.contains("<head") && sampleLower.contains("<body")) -> DatasetFormat.HTML
             sample.startsWith("{") && sample.contains("\n{") -> DatasetFormat.JSONL
             sample.startsWith("{") || sample.startsWith("[") -> DatasetFormat.JSON
             sample.startsWith("# ") || sample.contains("\n## ") -> DatasetFormat.MARKDOWN
@@ -378,6 +383,137 @@ object DocumentIngestionExtractor {
             encodingUsed = encoding,
             warnings = warnings
         )
+    }
+
+    private fun extractHtml(bytes: ByteArray, fileName: String): DocumentExtractionResult {
+        val hash = computeSha256Hex(bytes)
+        val decodedPair = decodeTextValidated(bytes)
+            ?: return failure(
+                fileName = fileName,
+                format = DatasetFormat.HTML,
+                bytes = bytes,
+                code = "INVALID_ENCODING",
+                message = "HTML document is not valid UTF-8/UTF-16 text or contains binary corruption."
+            )
+        val (rawHtml, encoding) = decodedPair
+        if (rawHtml.isBlank()) {
+            return failure(fileName, DatasetFormat.HTML, bytes, "EMPTY_DOCUMENT", "HTML file is empty.")
+        }
+
+        val cappedHtml = rawHtml.take(MAX_EXTRACTED_CHARS * 2)
+        val extractedTitle = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(cappedHtml)?.groupValues?.getOrNull(1)?.let { decodeHtmlEntities(it).trim() }?.takeIf { it.isNotBlank() }
+        val extractedAuthor = Regex(
+            """<meta[^>]*name=["'](?:author|publisher)["'][^>]*content=["']([^"']{1,200})["'][^>]*>""",
+            setOf(RegexOption.IGNORE_CASE)
+        ).find(cappedHtml)?.groupValues?.getOrNull(1)?.let { decodeHtmlEntities(it).trim() }?.takeIf { it.isNotBlank() }
+        val extractedDate = Regex(
+            """<meta[^>]*name=["'](?:date|published|article:published_time)["'][^>]*content=["']([^"']{1,80})["'][^>]*>""",
+            setOf(RegexOption.IGNORE_CASE)
+        ).find(cappedHtml)?.groupValues?.getOrNull(1)?.let { decodeHtmlEntities(it).trim() }?.takeIf { it.isNotBlank() }
+
+        // Strip unsafe or boilerplate non-content tags completely before visible text extraction
+        var cleanedHtml = cappedHtml
+            .replace(Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL), " ")
+            .replace(Regex("""<script\b[^>]*>.*?</script>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+            .replace(Regex("""<style\b[^>]*>.*?</style>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+            .replace(Regex("""<noscript\b[^>]*>.*?</noscript>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+            .replace(Regex("""<iframe\b[^>]*>.*?</iframe>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+
+        // Convert structural blocks & table cells to clean markdown/text markers
+        cleanedHtml = cleanedHtml
+            .replace(Regex("""<h([1-6])\b[^>]*>(.*?)</h\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))) { m ->
+                "\n\n##HTML_HEADING## ${stripInlineTags(m.groupValues[2])}\n"
+            }
+            .replace(Regex("""<tr\b[^>]*>(.*?)</tr>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))) { m ->
+                val cells = Regex("""<t[hd]\b[^>]*>(.*?)</t[hd]>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .findAll(m.groupValues[1])
+                    .map { stripInlineTags(it.groupValues[1]) }
+                    .filter { it.isNotBlank() }
+                    .toList()
+                if (cells.isNotEmpty()) "\n${cells.joinToString(" | ")}\n" else "\n"
+            }
+            .replace(Regex("""<li\b[^>]*>""", RegexOption.IGNORE_CASE), "\n• ")
+            .replace(Regex("""<(?:p|div|section|article|blockquote|br|hr)\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</(?:p|div|section|article|blockquote|li|ul|ol|table)>""", RegexOption.IGNORE_CASE), "\n")
+
+        val strippedText = decodeHtmlEntities(
+            cleanedHtml.replace(Regex("""<[^>]+>"""), " ")
+        )
+        val lines = strippedText.lines()
+            .map { it.replace(Regex("""[ \t]+"""), " ").trim() }
+            .filter { it.isNotBlank() }
+
+        val sections = mutableListOf<ExtractedStructuredSection>()
+        var currentHeading = extractedTitle ?: fileName.substringBeforeLast('.').ifBlank { "HTML Document" }
+        val bodyBuf = StringBuilder()
+        for (line in lines) {
+            if (line.startsWith("##HTML_HEADING##")) {
+                if (bodyBuf.isNotBlank()) {
+                    sections.add(ExtractedStructuredSection(currentHeading, bodyBuf.toString().trim()))
+                    bodyBuf.clear()
+                }
+                val h = line.removePrefix("##HTML_HEADING##").trim()
+                if (h.isNotBlank()) currentHeading = h
+            } else {
+                bodyBuf.appendLine(line)
+            }
+        }
+        if (bodyBuf.isNotBlank()) {
+            sections.add(ExtractedStructuredSection(currentHeading, bodyBuf.toString().trim()))
+        }
+
+        val combined = sections.joinToString("\n\n") { "${it.heading}\n${it.body}" }
+            .trim()
+            .take(MAX_EXTRACTED_CHARS)
+        if (combined.isBlank()) {
+            return failure(
+                fileName = fileName,
+                format = DatasetFormat.HTML,
+                bytes = bytes,
+                code = "EMPTY_DOCUMENT",
+                message = "HTML contains no readable visible text after removing scripts and styling."
+            )
+        }
+        return DocumentExtractionResult(
+            success = true,
+            detectedFormat = DatasetFormat.HTML,
+            fileName = fileName,
+            fileSizeBytes = bytes.size.toLong(),
+            contentHashSha256 = hash,
+            rawExtractedText = combined,
+            sections = sections,
+            recordCount = sections.size.coerceAtLeast(1),
+            extractedTitle = extractedTitle ?: sections.firstOrNull()?.heading,
+            extractedAuthor = extractedAuthor,
+            extractedDate = extractedDate,
+            encodingUsed = encoding
+        )
+    }
+
+    private fun stripInlineTags(htmlFragment: String): String =
+        decodeHtmlEntities(htmlFragment.replace(Regex("""<[^>]+>"""), " "))
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    private fun decodeHtmlEntities(input: String): String {
+        var text = input
+            .replace("&nbsp;", " ", ignoreCase = true)
+            .replace("&amp;", "&", ignoreCase = true)
+            .replace("&lt;", "<", ignoreCase = true)
+            .replace("&gt;", ">", ignoreCase = true)
+            .replace("&quot;", "\"", ignoreCase = true)
+            .replace("&#39;", "'", ignoreCase = true)
+            .replace("&apos;", "'", ignoreCase = true)
+        text = Regex("""&#x([0-9a-fA-F]{1,6});""").replace(text) { m ->
+            val cp = m.groupValues[1].toIntOrNull(16)
+            if (cp != null && cp in 9..0x10FFFF) String(Character.toChars(cp)) else ""
+        }
+        text = Regex("""&#(\d{1,7});""").replace(text) { m ->
+            val cp = m.groupValues[1].toIntOrNull()
+            if (cp != null && cp in 9..0x10FFFF) String(Character.toChars(cp)) else ""
+        }
+        return text
     }
 
     private fun extractCsv(bytes: ByteArray, fileName: String): DocumentExtractionResult {

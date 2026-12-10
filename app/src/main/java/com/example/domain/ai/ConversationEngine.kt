@@ -245,7 +245,8 @@ class ConversationEngine(
         personality: PersonalityProfile,
         memories: List<MemoryItem>,
         recentMessages: List<ConversationMessage>,
-        researchMode: ResearchMode = ResearchMode.AUTO
+        researchMode: ResearchMode = ResearchMode.AUTO,
+        memoryMetadataByCloudId: Map<String, com.example.domain.memory.MemoryLifecycleMetadata> = emptyMap()
     ): AiResponse {
         val startedMs = System.currentTimeMillis()
         val ownerId = profile.ownerId.ifBlank { "local_user" }
@@ -334,7 +335,9 @@ class ConversationEngine(
             ContextualMemoryRetriever.retrieveRelevant(
                 userPrompt = userMessage,
                 allMemories = memories,
-                recentMessages = recentMessages
+                recentMessages = recentMessages,
+                metadataByCloudId = memoryMetadataByCloudId,
+                nowMillis = startedMs
             )
         } else {
             emptyList()
@@ -530,7 +533,8 @@ class ConversationEngine(
         personality: PersonalityProfile,
         memories: List<MemoryItem>,
         recentMessages: List<ConversationMessage>,
-        researchMode: ResearchMode = ResearchMode.AUTO
+        researchMode: ResearchMode = ResearchMode.AUTO,
+        memoryMetadataByCloudId: Map<String, com.example.domain.memory.MemoryLifecycleMetadata> = emptyMap()
     ): Flow<ConversationStreamEvent> = flow {
         val startedMs = System.currentTimeMillis()
         val ownerId = profile.ownerId.ifBlank { "local_user" }
@@ -618,7 +622,9 @@ class ConversationEngine(
             ContextualMemoryRetriever.retrieveRelevant(
                 userPrompt = userMessage,
                 allMemories = memories,
-                recentMessages = recentMessages
+                recentMessages = recentMessages,
+                metadataByCloudId = memoryMetadataByCloudId,
+                nowMillis = startedMs
             )
         } else {
             emptyList()

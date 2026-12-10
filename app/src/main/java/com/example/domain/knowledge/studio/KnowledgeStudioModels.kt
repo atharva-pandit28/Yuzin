@@ -252,5 +252,41 @@ data class KnowledgeStudioStats(
     val liveSourcesCount: Int = 0,
     val storedSourceBytes: Long = 0L,
     val storedLibraryTextBytes: Long = 0L,
-    val storageQuotaBytes: Long = 100L * 1024L * 1024L
+    val storageQuotaBytes: Long = 100L * 1024L * 1024L,
+    val collectionsCount: Int = 1
+)
+
+enum class KnowledgeLibraryHealthState(val label: String) {
+    EMPTY("Empty"),
+    PROCESSING("Processing"),
+    INDEXED("Indexed"),
+    PARTIALLY_INDEXED("Partially Indexed"),
+    FAILED("Failed")
+}
+
+enum class KnowledgeRetrievalMode(val label: String) {
+    KEYWORD_ONLY("Keyword Only (Embeddings Not Configured)"),
+    HYBRID_READY("Hybrid (Keyword + Semantic)")
+}
+
+data class KnowledgeCollectionRecord(
+    val collectionId: String,
+    val ownerId: String,
+    val name: String,
+    val description: String = "",
+    val documentCount: Int = 0,
+    val approvedDocumentCount: Int = 0,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+data class KnowledgeIndexAuditSummary(
+    val totalDocuments: Int = 0,
+    val approvedDocuments: Int = 0,
+    val totalChunks: Int = 0,
+    val indexedChunks: Int = 0,
+    val staleOrOrphanChunksCleaned: Int = 0,
+    val versionMismatchesFixed: Int = 0,
+    val checkedAtMillis: Long = 0L,
+    val summary: String = ""
 )

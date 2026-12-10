@@ -35,7 +35,7 @@ sealed interface TrainingLabLoadState {
 }
 
 sealed interface TrainingActionOutcome {
-    data class Success(val message: String) : TrainingActionOutcome
+    data class Success(val message: String, val affectedId: String? = null) : TrainingActionOutcome
     data class Denied(val reason: String) : TrainingActionOutcome
     data class Failed(val reason: String) : TrainingActionOutcome
 }

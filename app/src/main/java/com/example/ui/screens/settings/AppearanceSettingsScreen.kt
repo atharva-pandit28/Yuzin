@@ -256,7 +256,7 @@ fun AppearanceSettingsScreen(
                                 } else {
                                     RadioButton(
                                         selected = false,
-                                        onClick = { viewModel.setThemeMode(option.mode) }
+                                        onClick = null
                                     )
                                 }
                             }

@@ -12,7 +12,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,19 +29,6 @@ import com.example.ui.viewmodel.YuzinViewModel
 import com.example.util.configureAppCheck
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-
-enum class ScreenTab {
-    CHAT,
-    ACTIONS,
-    MEMORIES,
-    PERSONALITY,
-    VOICE,
-    PRIVACY,
-    DIAGNOSTICS,
-    TRAINING_LAB,
-    HISTORY,
-    SIGN_IN
-}
 
 class MainActivity : ComponentActivity() {
 
@@ -133,10 +119,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun YuzinApp(viewModel: YuzinViewModel) {
-    val userProfile by viewModel.userProfile.collectAsState()
-    val bypassOnboarding by viewModel.bypassOnboardingForVoiceEntry.collectAsState()
-    val pendingGuestMigration by viewModel.pendingGuestMigration.collectAsState()
-    val isMigrationInProgress by viewModel.isMigrationInProgress.collectAsState()
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val bypassOnboarding by viewModel.bypassOnboardingForVoiceEntry.collectAsStateWithLifecycle()
+    val pendingGuestMigration by viewModel.pendingGuestMigration.collectAsStateWithLifecycle()
+    val isMigrationInProgress by viewModel.isMigrationInProgress.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var hasRequestedRootMic by remember { mutableStateOf(false) }
 

@@ -52,6 +52,7 @@ object ContextualMemoryRetriever {
         group("fitness", "workout", "gym", "run", "health", "exercise", "व्यायाम")
         group("study", "exam", "upsc", "jee", "learning", "revision", "पढ़ाई")
         group("coffee", "tea", "chai", "caffeine", "कॉफी", "चाय")
+        group("live", "lives", "lived", "moved", "based", "reside", "resides", "location", "city")
     }
 
     data class ScoredMemory(
@@ -70,9 +71,17 @@ object ContextualMemoryRetriever {
         allMemories: List<MemoryItem>,
         maxResults: Int = 8,
         minRelevanceThreshold: Float = 0.25f,
-        recentMessages: List<com.example.data.model.ConversationMessage> = emptyList()
+        recentMessages: List<com.example.data.model.ConversationMessage> = emptyList(),
+        metadataByCloudId: Map<String, MemoryLifecycleMetadata> = emptyMap(),
+        nowMillis: Long = System.currentTimeMillis()
     ): List<MemoryItem> {
-        if (allMemories.isEmpty()) return emptyList()
+        val activePool = allMemories.filter { item ->
+            if (item.isDeleted) return@filter false
+            val meta = metadataByCloudId[item.cloudId]
+            if (meta != null && !meta.isRetrievable(nowMillis)) return@filter false
+            true
+        }
+        if (activePool.isEmpty()) return emptyList()
 
         val lowerPrompt = userPrompt.lowercase()
         val isBroadPersonalRecall = listOf(
@@ -81,8 +90,9 @@ object ContextualMemoryRetriever {
         ).any { lowerPrompt.contains(it) }
         if (isBroadPersonalRecall) {
             return deduplicateMemories(
-                allMemories.sortedWith(
-                    compareByDescending<MemoryItem> { it.isConfirmed }
+                activePool.sortedWith(
+                    compareByDescending<MemoryItem> { metadataByCloudId[it.cloudId]?.pinned == true }
+                        .thenByDescending { it.isConfirmed }
                         .thenByDescending { it.timestamp }
                 )
             ).take(maxResults)
@@ -128,8 +138,9 @@ object ContextualMemoryRetriever {
 
         val scored = mutableListOf<ScoredMemory>()
 
-        for (item in allMemories) {
+        for (item in activePool) {
             val layer = item.memoryLayer
+            val meta = metadataByCloudId[item.cloudId]
             val contentTokens = tokenize(item.content)
             val categoryTokens = tokenize(item.category)
             val allMemoryTokens = contentTokens.union(categoryTokens)
@@ -159,6 +170,14 @@ object ContextualMemoryRetriever {
                             score += 0.35f
                         }
                     } else if (overlapCount == 0) {
+                        score = 0f
+                    }
+                }
+
+                MemoryLayer.PROCEDURAL -> {
+                    if (isProjectContext || isStyleContext || overlapCount > 0) {
+                        score += 0.52f
+                    } else {
                         score = 0f
                     }
                 }
@@ -195,9 +214,18 @@ object ContextualMemoryRetriever {
                 }
             }
 
-            // 3. Confirmed vs Inferred weighting (only if memory is genuinely relevant)
+            // 3. Confirmed & pinned weighting (only if memory is genuinely relevant)
             if (score > 0f && item.isConfirmed) {
                 score += 0.1f
+            }
+            if (score > 0f && meta != null) {
+                val decayedImp = MemoryIntelligenceEngine.computeDecayedImportance(
+                    meta = meta,
+                    layer = layer,
+                    confirmed = item.isConfirmed,
+                    nowMs = nowMillis
+                )
+                score += (decayedImp * 0.15f) + if (meta.pinned) 0.12f else 0f
             }
 
             // Keep only if above threshold (Negative injection protection)

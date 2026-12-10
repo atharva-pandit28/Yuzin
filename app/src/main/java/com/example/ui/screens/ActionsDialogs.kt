@@ -5,30 +5,56 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.data.model.ScheduledReminder
 import com.example.domain.contacts.ContactCandidate
 import com.example.domain.contacts.ContactLookupService
 import com.example.domain.contacts.ContactMatchResult
 import com.example.domain.proactive.ProactiveTimeParser
-import com.example.ui.theme.LocalYuzinColors
+import com.example.ui.components.YuzinBoundedDialog
+import com.example.ui.components.YuzinDestructiveButton
+import com.example.ui.components.YuzinPrimaryButton
+import com.example.ui.theme.YuzinComponentShapes
+import com.example.ui.theme.YuzinTheme
 
 @Composable
 internal fun ConfirmDeleteDialog(
@@ -38,30 +64,32 @@ internal fun ConfirmDeleteDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    val colors = LocalYuzinColors.current
-    AlertDialog(
+    YuzinBoundedDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text(title, color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-        text = { Text(message, color = colors.textSecondary, fontSize = 13.sp) },
+        title = title,
         confirmButton = {
-            Button(
+            YuzinDestructiveButton(
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                ),
                 modifier = Modifier.testTag("confirm_delete_button")
             ) {
                 Text(confirmLabel)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.textPrimary)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
             }
         }
-    )
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }
 
 @Composable
@@ -69,61 +97,82 @@ internal fun CustomTimerDialog(
     onDismiss: () -> Unit,
     onConfirm: (durationSeconds: Int, label: String) -> Unit
 ) {
-    val colors = LocalYuzinColors.current
     var minutesText by remember { mutableStateOf("5") }
+    var secondsText by remember { mutableStateOf("0") }
     var labelText by remember { mutableStateOf("Focus Timer") }
     val minutes = minutesText.toIntOrNull() ?: 0
+    val seconds = (secondsText.toIntOrNull() ?: 0).coerceIn(0, 59)
+    val totalSeconds = (minutes * 60) + seconds
 
-    AlertDialog(
+    YuzinBoundedDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text("Start Custom Timer", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = minutesText,
-                    onValueChange = { input ->
-                        if (input.all { it.isDigit() } && input.length <= 4) {
-                            minutesText = input
-                        }
-                    },
-                    label = { Text("Duration (minutes)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("custom_timer_minutes_input")
-                )
-                OutlinedTextField(
-                    value = labelText,
-                    onValueChange = { labelText = it },
-                    label = { Text("Label (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("custom_timer_label_input")
-                )
-            }
-        },
+        title = "Start Custom Timer",
         confirmButton = {
-            Button(
+            YuzinPrimaryButton(
                 onClick = {
-                    if (minutes > 0) {
-                        onConfirm(minutes * 60, labelText.trim().ifBlank { "Yuzin Timer" })
+                    if (totalSeconds > 0) {
+                        onConfirm(totalSeconds, labelText.trim().ifBlank { "Yuzin Timer" })
                     }
                 },
-                enabled = minutes > 0,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                enabled = totalSeconds > 0,
+                modifier = Modifier.testTag("start_custom_timer_button")
             ) {
                 Text("Start Timer")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.textPrimary)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
             }
         }
-    )
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(YuzinTheme.spacing.xs)
+        ) {
+            OutlinedTextField(
+                value = minutesText,
+                onValueChange = { input ->
+                    if (input.all { it.isDigit() } && input.length <= 4) {
+                        minutesText = input
+                    }
+                },
+                label = { Text("Minutes") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("custom_timer_minutes_input")
+            )
+            OutlinedTextField(
+                value = secondsText,
+                onValueChange = { input ->
+                    if (input.all { it.isDigit() } && input.length <= 2) {
+                        secondsText = input
+                    }
+                },
+                label = { Text("Seconds") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("custom_timer_seconds_input")
+            )
+        }
+        OutlinedTextField(
+            value = labelText,
+            onValueChange = { labelText = it },
+            label = { Text("Label (optional)") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("custom_timer_label_input")
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReminderEditorDialog(
     existing: ScheduledReminder? = null,
@@ -138,7 +187,8 @@ internal fun ReminderEditorDialog(
     ) -> Unit
 ) {
     val context = LocalContext.current
-    val colors = LocalYuzinColors.current
+    val semantic = YuzinTheme.colors
+
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var customScheduleText by remember { mutableStateOf("") }
     var selectedOffsetMinutes by remember { mutableStateOf(if (existing == null) 60 else -1) }
@@ -180,139 +230,14 @@ internal fun ReminderEditorDialog(
         }
     }
 
-    AlertDialog(
+    YuzinBoundedDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = {
-            Text(
-                text = if (existing == null) "Schedule New Reminder" else "Edit Reminder",
-                color = colors.textPrimary,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    placeholder = { Text("What should Yuzin remind you of?", color = colors.textMuted) },
-                    modifier = Modifier.fillMaxWidth().testTag("reminder_title_input"),
-                    singleLine = true
-                )
-
-                OutlinedTextField(
-                    value = customScheduleText,
-                    onValueChange = {
-                        customScheduleText = it
-                        parseError = null
-                        if (it.isNotBlank()) selectedOffsetMinutes = -1
-                    },
-                    label = { Text("Time phrase (optional, e.g. \"tomorrow 9 AM\", \"6 PM\")") },
-                    modifier = Modifier.fillMaxWidth().testTag("reminder_custom_time_input"),
-                    singleLine = true
-                )
-
-                if (parseError != null) {
-                    Text(parseError!!, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
-                }
-
-                Text("Or quick schedule:", color = colors.textSecondary, fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(15 to "+15m", 60 to "+1h", 180 to "+3h", 1440 to "+24h").forEach { (mins, label) ->
-                        FilterChip(
-                            selected = selectedOffsetMinutes == mins,
-                            onClick = {
-                                selectedOffsetMinutes = mins
-                                customScheduleText = ""
-                                parseError = null
-                            },
-                            label = { Text(label, fontSize = 11.sp) }
-                        )
-                    }
-                }
-
-                Text("Repeat:", color = colors.textSecondary, fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("NONE" to "Once", "DAILY" to "Daily", "WEEKDAYS" to "Weekdays", "WEEKLY" to "Weekly").forEach { (rule, label) ->
-                        FilterChip(
-                            selected = recurrenceRule == rule,
-                            onClick = { recurrenceRule = rule },
-                            label = { Text(label, fontSize = 10.sp) }
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = colors.outline.copy(alpha = 0.5f))
-                Text("Linked Contact (Optional):", color = colors.textSecondary, fontSize = 11.sp)
-                if (!contactPhoneNumber.isNullOrBlank()) {
-                    Surface(
-                        color = colors.primary.copy(alpha = 0.1f),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, colors.primary.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = contactDisplayName?.ifBlank { null } ?: "Linked Number",
-                                    color = colors.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(text = contactPhoneNumber.orEmpty(), color = colors.primary, fontSize = 11.sp)
-                            }
-                            TextButton(
-                                onClick = {
-                                    if (ContactLookupService.hasContactsPermission(context)) {
-                                        showContactPicker = true
-                                    } else {
-                                        contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-                                    }
-                                },
-                                modifier = Modifier.testTag("change_reminder_contact_button")
-                            ) {
-                                Text("Change", fontSize = 11.sp, color = colors.primary)
-                            }
-                            IconButton(
-                                onClick = {
-                                    contactLookupUri = null
-                                    contactDisplayName = null
-                                    contactPhoneNumber = null
-                                },
-                                modifier = Modifier.size(48.dp).testTag("remove_reminder_contact_button")
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Remove Contact", tint = colors.textMuted, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = {
-                            if (ContactLookupService.hasContactsPermission(context)) {
-                                showContactPicker = true
-                            } else {
-                                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("link_reminder_contact_button")
-                    ) {
-                        Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Link Contact or Phone Number", fontSize = 11.sp)
-                    }
-                }
-            }
-        },
+        title = if (existing == null) "Schedule New Reminder" else "Edit Reminder",
         confirmButton = {
-            Button(
+            YuzinPrimaryButton(
                 onClick = {
                     val cleanTitle = title.trim()
-                    if (cleanTitle.isBlank()) return@Button
+                    if (cleanTitle.isBlank()) return@YuzinPrimaryButton
                     val now = System.currentTimeMillis()
                     val resolvedDue: Long? = when {
                         customScheduleText.isNotBlank() -> {
@@ -340,105 +265,279 @@ internal fun ReminderEditorDialog(
                     }
                 },
                 enabled = title.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
                 modifier = Modifier.testTag("save_reminder_button")
             ) {
                 Text(if (existing == null) "Save Reminder" else "Update")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.textPrimary)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
             }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            placeholder = { Text("What should Yuzin remind you of?") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("reminder_title_input"),
+            singleLine = true
+        )
+
+        OutlinedTextField(
+            value = customScheduleText,
+            onValueChange = {
+                customScheduleText = it
+                parseError = null
+                if (it.isNotBlank()) selectedOffsetMinutes = -1
+            },
+            label = { Text("Time phrase (e.g. \"tomorrow 9 AM\", \"6 PM\")") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("reminder_custom_time_input"),
+            singleLine = true
+        )
+
+        if (parseError != null) {
+            Text(
+                text = parseError!!,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        Text(
+            text = "Or quick schedule:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(15 to "+15m", 60 to "+1h", 180 to "+3h", 1440 to "+24h").forEach { (mins, label) ->
+                FilterChip(
+                    selected = selectedOffsetMinutes == mins,
+                    onClick = {
+                        selectedOffsetMinutes = mins
+                        customScheduleText = ""
+                        parseError = null
+                    },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                )
+            }
+        }
+
+        Text(
+            text = "Repeat:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("NONE" to "Once", "DAILY" to "Daily", "WEEKDAYS" to "Weekdays", "WEEKLY" to "Weekly").forEach { (rule, label) ->
+                FilterChip(
+                    selected = recurrenceRule == rule,
+                    onClick = { recurrenceRule = rule },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text(
+            text = "Linked Contact (Optional):",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        if (!contactPhoneNumber.isNullOrBlank()) {
+            Surface(
+                color = semantic.selectedContainer.copy(alpha = 0.45f),
+                shape = YuzinComponentShapes.Chip,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = contactDisplayName?.ifBlank { null } ?: "Linked Number",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = contactPhoneNumber.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            if (ContactLookupService.hasContactsPermission(context)) {
+                                showContactPicker = true
+                            } else {
+                                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                            }
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("change_reminder_contact_button")
+                    ) {
+                        Text("Change", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    IconButton(
+                        onClick = {
+                            contactLookupUri = null
+                            contactDisplayName = null
+                            contactPhoneNumber = null
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("remove_reminder_contact_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove Contact",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            OutlinedButton(
+                onClick = {
+                    if (ContactLookupService.hasContactsPermission(context)) {
+                        showContactPicker = true
+                    } else {
+                        contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    }
+                },
+                shape = YuzinComponentShapes.Chip,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("link_reminder_contact_button")
+            ) {
+                Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Link Contact or Phone Number", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
 
     if (showContactPicker) {
-        AlertDialog(
+        YuzinBoundedDialog(
             onDismissRequest = { showContactPicker = false },
-            containerColor = colors.surface,
-            title = { Text("Link Contact to Reminder", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (contactsPermissionNote != null) {
-                        Text(contactsPermissionNote!!, color = colors.tertiary, fontSize = 11.sp)
-                    }
-                    if (ContactLookupService.hasContactsPermission(context)) {
-                        OutlinedTextField(
-                            value = contactSearchQuery,
-                            onValueChange = { contactSearchQuery = it },
-                            label = { Text("Search local contacts") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("contact_picker_search_input")
-                        )
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            items(matchingContacts) { candidate: ContactCandidate ->
-                                candidate.phoneNumbers.forEach { opt ->
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = colors.background,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .clickable {
-                                                contactLookupUri = candidate.lookupUri
-                                                contactDisplayName = candidate.displayName
-                                                contactPhoneNumber = opt.phoneNumber
-                                                showContactPicker = false
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "${candidate.displayName} • ${opt.label}: ${opt.phoneNumber}",
-                                                color = colors.textPrimary,
-                                                fontSize = 12.sp
-                                            )
-                                        }
+            title = "Link Contact to Reminder",
+            confirmButton = {
+                TextButton(
+                    onClick = { showContactPicker = false },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Close", color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        ) {
+            if (contactsPermissionNote != null) {
+                Text(
+                    text = contactsPermissionNote!!,
+                    color = semantic.warning,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            if (ContactLookupService.hasContactsPermission(context)) {
+                OutlinedTextField(
+                    value = contactSearchQuery,
+                    onValueChange = { contactSearchQuery = it },
+                    label = { Text("Search local contacts") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("contact_picker_search_input")
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(matchingContacts) { candidate: ContactCandidate ->
+                        candidate.phoneNumbers.forEach { opt ->
+                            Surface(
+                                shape = YuzinComponentShapes.Chip,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        contactLookupUri = candidate.lookupUri
+                                        contactDisplayName = candidate.displayName
+                                        contactPhoneNumber = opt.phoneNumber
+                                        showContactPicker = false
                                     }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${candidate.displayName} • ${opt.label}: ${opt.phoneNumber}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
                                 }
                             }
                         }
                     }
-
-                    HorizontalDivider(color = colors.outline.copy(alpha = 0.5f))
-                    OutlinedTextField(
-                        value = manualPhoneInput,
-                        onValueChange = { manualPhoneInput = it },
-                        label = { Text("Or enter phone number directly") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("dialog_manual_phone_input")
-                    )
-                    Button(
-                        onClick = {
-                            if (ContactLookupService.isValidManualPhoneNumber(manualPhoneInput)) {
-                                contactLookupUri = null
-                                contactDisplayName = contactDisplayName?.ifBlank { null } ?: title.ifBlank { "Manual Number" }
-                                contactPhoneNumber = manualPhoneInput.trim()
-                                showContactPicker = false
-                            }
-                        },
-                        enabled = ContactLookupService.isValidManualPhoneNumber(manualPhoneInput),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Use Manual Number", fontSize = 12.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showContactPicker = false }) {
-                    Text("Close", color = colors.textPrimary)
                 }
             }
-        )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            OutlinedTextField(
+                value = manualPhoneInput,
+                onValueChange = { manualPhoneInput = it },
+                label = { Text("Or enter phone number directly") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dialog_manual_phone_input")
+            )
+            YuzinPrimaryButton(
+                onClick = {
+                    if (ContactLookupService.isValidManualPhoneNumber(manualPhoneInput)) {
+                        contactLookupUri = null
+                        contactDisplayName = contactDisplayName?.ifBlank { null } ?: title.ifBlank { "Manual Number" }
+                        contactPhoneNumber = manualPhoneInput.trim()
+                        showContactPicker = false
+                    }
+                },
+                enabled = ContactLookupService.isValidManualPhoneNumber(manualPhoneInput),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Use Manual Number")
+            }
+        }
     }
 }
 
@@ -450,91 +549,67 @@ internal fun NoteEditDialog(
     onDismiss: () -> Unit,
     onConfirm: (title: String, content: String) -> Unit
 ) {
-    val colors = LocalYuzinColors.current
     var title by remember { mutableStateOf(initialTitle) }
     var content by remember { mutableStateOf(initialContent) }
 
-    AlertDialog(
+    YuzinBoundedDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text(titleText, color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    placeholder = { Text("Note Title (optional)", color = colors.textMuted) },
-                    modifier = Modifier.fillMaxWidth().testTag("note_title_input"),
-                    singleLine = true
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    placeholder = { Text("Write your note here…", color = colors.textMuted) },
-                    modifier = Modifier.fillMaxWidth().height(120.dp).testTag("note_content_input")
-                )
-            }
-        },
+        title = titleText,
         confirmButton = {
-            Button(
+            YuzinPrimaryButton(
                 onClick = {
                     if (content.isNotBlank()) onConfirm(title.trim(), content.trim())
                 },
                 enabled = content.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
                 modifier = Modifier.testTag("save_note_button")
             ) {
                 Text("Save")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.textPrimary)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
             }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            placeholder = { Text("Note Title (optional)") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("note_title_input"),
+            singleLine = true
+        )
+        OutlinedTextField(
+            value = content,
+            onValueChange = { content = it },
+            placeholder = { Text("Write your note here…") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp)
+                .testTag("note_content_input")
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TaskAddDialog(
     onDismiss: () -> Unit,
     onConfirm: (title: String, dueMillis: Long?) -> Unit
 ) {
-    val colors = LocalYuzinColors.current
     var title by remember { mutableStateOf("") }
     var selectedDeadlineHours by remember { mutableStateOf<Int?>(null) }
 
-    AlertDialog(
+    YuzinBoundedDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text("New To-Do Task", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    placeholder = { Text("What needs to be done?", color = colors.textMuted) },
-                    modifier = Modifier.fillMaxWidth().testTag("task_title_input"),
-                    singleLine = true
-                )
-                Text("Optional Deadline:", color = colors.textSecondary, fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(null to "None", 2 to "2h", 24 to "Tomorrow", 168 to "1 Week").forEach { (hours, label) ->
-                        FilterChip(
-                            selected = selectedDeadlineHours == hours,
-                            onClick = { selectedDeadlineHours = hours },
-                            label = { Text(label, fontSize = 11.sp) }
-                        )
-                    }
-                }
-            }
-        },
+        title = "New To-Do Task",
         confirmButton = {
-            Button(
+            YuzinPrimaryButton(
                 onClick = {
                     if (title.isNotBlank()) {
                         val due = selectedDeadlineHours?.let { System.currentTimeMillis() + (it * 3_600_000L) }
@@ -542,21 +617,48 @@ internal fun TaskAddDialog(
                     }
                 },
                 enabled = title.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
                 modifier = Modifier.testTag("save_task_button")
             ) {
                 Text("Add Task")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = colors.textPrimary)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
             }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            placeholder = { Text("What needs to be done?") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("task_title_input"),
+            singleLine = true
+        )
+        Text(
+            text = "Optional Deadline:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(null to "None", 2 to "2h", 24 to "Tomorrow", 168 to "1 Week").forEach { (hours, label) ->
+                FilterChip(
+                    selected = selectedDeadlineHours == hours,
+                    onClick = { selectedDeadlineHours = hours },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -564,37 +666,35 @@ internal fun SearchWebDialog(
     onDismiss: () -> Unit,
     onSearch: (String) -> Unit
 ) {
-    val colors = LocalYuzinColors.current
     var query by remember { mutableStateOf("") }
-    AlertDialog(
+    YuzinBoundedDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text("Search the Web", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Enter search query…", color = colors.textMuted) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-        },
+        title = "Search the Web",
         confirmButton = {
-            Button(
+            YuzinPrimaryButton(
                 onClick = { if (query.isNotBlank()) onSearch(query.trim()) },
-                enabled = query.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                enabled = query.isNotBlank()
             ) {
                 Text("Search")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textPrimary) }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
+            }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Enter search query…") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+    }
 }
 
 @Composable
@@ -602,34 +702,34 @@ internal fun ShareTextDialog(
     onDismiss: () -> Unit,
     onShare: (String) -> Unit
 ) {
-    val colors = LocalYuzinColors.current
     var textToShare by remember { mutableStateOf("") }
-    AlertDialog(
+    YuzinBoundedDialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text("Share Text via Apps", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            OutlinedTextField(
-                value = textToShare,
-                onValueChange = { textToShare = it },
-                placeholder = { Text("Message or note to share…", color = colors.textMuted) },
-                modifier = Modifier.fillMaxWidth().height(100.dp)
-            )
-        },
+        title = "Share Text via Apps",
         confirmButton = {
-            Button(
+            YuzinPrimaryButton(
                 onClick = { if (textToShare.isNotBlank()) onShare(textToShare.trim()) },
-                enabled = textToShare.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                enabled = textToShare.isNotBlank()
             ) {
                 Text("Share")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textPrimary) }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
+            }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = textToShare,
+            onValueChange = { textToShare = it },
+            placeholder = { Text("Message or note to share…") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(100.dp)
+        )
+    }
 }

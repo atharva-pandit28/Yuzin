@@ -57,6 +57,7 @@ fun NotificationsSettingsScreen(
     onNavigateToActions: () -> Unit
 ) {
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val spokenTimersEnabled by viewModel.spokenTimersEnabled.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
 
     Scaffold(
@@ -166,6 +167,16 @@ fun NotificationsSettingsScreen(
                         checked = profile.spokenRemindersEnabled,
                         onCheckedChange = { viewModel.setSpokenRemindersEnabled(it) },
                         testTag = "notif_settings_spoken_reminders_switch"
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    NotificationSwitchRow(
+                        title = "Spoken timer announcements",
+                        subtitle = "Announce completed timers aloud in your selected language.",
+                        checked = spokenTimersEnabled,
+                        onCheckedChange = { viewModel.setSpokenTimersEnabled(it) },
+                        testTag = "notif_settings_spoken_timers_switch"
                     )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

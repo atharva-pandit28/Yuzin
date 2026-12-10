@@ -214,6 +214,7 @@ object DatasetIngestionPreparer {
             DatasetFormat.JSON -> "Structured JSON object/array validator"
             DatasetFormat.CSV -> "Header-validated RFC-4180 CSV parser"
             DatasetFormat.MARKDOWN -> "Heading-aware Markdown semantic splitter"
+            DatasetFormat.HTML -> "Sanitized HTML text/heading/table/meta extractor"
             DatasetFormat.TXT -> "Paragraph/sentence sliding-window chunker"
             DatasetFormat.PDF -> "Server-side PDF layout + OCR extraction required (metadata validated)"
             DatasetFormat.DOCX -> "Server-side DOCX OOXML parser required (metadata validated)"

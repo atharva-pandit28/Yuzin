@@ -78,6 +78,9 @@ import com.example.ui.screens.settings.AppearanceSettingsScreen
 import com.example.ui.screens.settings.NotificationsSettingsScreen
 import com.example.ui.screens.settings.SettingsAccountScreen
 import com.example.ui.screens.settings.SettingsScreen
+import com.example.ui.screens.studio.KnowledgeStudioScreen
+import com.example.ui.screens.studio.StudioEvaluationScreen
+import com.example.ui.screens.studio.StudioSection
 import com.example.ui.screens.voice.VoiceModeOverlay
 import com.example.ui.theme.YuzinMotion
 import com.example.ui.theme.YuzinTheme
@@ -98,6 +101,8 @@ enum class YuzinDestination(val route: String) {
     PRIVACY("privacy"),
     NOTIFICATIONS("notifications"),
     ADVANCED_STUDIO("advanced_studio"),
+    KNOWLEDGE_STUDIO("knowledge_studio"),
+    EVALUATIONS("evaluations"),
     ABOUT("about"),
     DIAGNOSTICS("diagnostics"),
     TRAINING_LAB("training_lab"),
@@ -385,6 +390,48 @@ private fun YuzinNavHost(
     onNavigateBack: () -> Unit
 ) {
     val reducedMotion = YuzinTheme.motion.reducedMotion
+    val studioSubRoutes = remember {
+        setOf(
+            YuzinDestination.KNOWLEDGE_STUDIO.route,
+            YuzinDestination.TRAINING_LAB.route,
+            YuzinDestination.EVALUATIONS.route,
+            YuzinDestination.DIAGNOSTICS.route
+        )
+    }
+
+    val switchStudioSection: (StudioSection) -> Unit = { section ->
+        val target = when (section) {
+            StudioSection.OVERVIEW -> YuzinDestination.ADVANCED_STUDIO
+            StudioSection.KNOWLEDGE -> YuzinDestination.KNOWLEDGE_STUDIO
+            StudioSection.TRAINING -> YuzinDestination.TRAINING_LAB
+            StudioSection.EVALUATION -> YuzinDestination.EVALUATIONS
+            StudioSection.DIAGNOSTICS -> YuzinDestination.DIAGNOSTICS
+        }
+        val activeRoute = navController.currentBackStackEntry?.destination?.route
+        if (activeRoute != target.route) {
+            if (target == YuzinDestination.ADVANCED_STUDIO) {
+                val popped = navController.popBackStack(
+                    route = YuzinDestination.ADVANCED_STUDIO.route,
+                    inclusive = false
+                )
+                if (!popped) {
+                    navController.navigate(YuzinDestination.ADVANCED_STUDIO.route) {
+                        if (activeRoute != null && activeRoute in studioSubRoutes) {
+                            popUpTo(activeRoute) { inclusive = true }
+                        }
+                        launchSingleTop = true
+                    }
+                }
+            } else {
+                navController.navigate(target.route) {
+                    if (activeRoute != null && activeRoute in studioSubRoutes) {
+                        popUpTo(activeRoute) { inclusive = true }
+                    }
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
 
     NavHost(
         navController = navController,
@@ -462,7 +509,27 @@ private fun YuzinNavHost(
                 viewModel = viewModel,
                 onBack = onNavigateBack,
                 onNavigateToDiagnostics = { onNavigateTo(YuzinDestination.DIAGNOSTICS) },
-                onNavigateToTrainingLab = { onNavigateTo(YuzinDestination.TRAINING_LAB) }
+                onNavigateToTrainingLab = { onNavigateTo(YuzinDestination.TRAINING_LAB) },
+                onNavigateToKnowledgeStudio = { onNavigateTo(YuzinDestination.KNOWLEDGE_STUDIO) },
+                onNavigateToEvaluations = { onNavigateTo(YuzinDestination.EVALUATIONS) },
+                onNavigateToMemories = { onNavigateTo(YuzinDestination.MEMORIES) },
+                onSelectStudioSection = switchStudioSection
+            )
+        }
+        composable(YuzinDestination.KNOWLEDGE_STUDIO.route) {
+            KnowledgeStudioScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) },
+                onSelectStudioSection = switchStudioSection
+            )
+        }
+        composable(YuzinDestination.EVALUATIONS.route) {
+            StudioEvaluationScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) },
+                onSelectStudioSection = switchStudioSection
             )
         }
         composable(YuzinDestination.ABOUT.route) {
@@ -510,14 +577,17 @@ private fun YuzinNavHost(
             DiagnosticsScreen(
                 viewModel = viewModel,
                 onBack = onNavigateBack,
-                onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) }
+                onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) },
+                onSelectStudioSection = switchStudioSection
             )
         }
         composable(YuzinDestination.TRAINING_LAB.route) {
             TrainingLabScreen(
                 viewModel = viewModel,
                 onBack = onNavigateBack,
-                onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) }
+                onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) },
+                onNavigateToKnowledgeStudio = { switchStudioSection(StudioSection.KNOWLEDGE) },
+                onSelectStudioSection = switchStudioSection
             )
         }
         composable(YuzinDestination.HISTORY.route) {
@@ -618,6 +688,10 @@ private fun YuzinAdaptiveNavigationRail(
                 currentDestination == YuzinDestination.PRIVACY ||
                 currentDestination == YuzinDestination.NOTIFICATIONS ||
                 currentDestination == YuzinDestination.ADVANCED_STUDIO ||
+                currentDestination == YuzinDestination.KNOWLEDGE_STUDIO ||
+                currentDestination == YuzinDestination.TRAINING_LAB ||
+                currentDestination == YuzinDestination.EVALUATIONS ||
+                currentDestination == YuzinDestination.DIAGNOSTICS ||
                 currentDestination == YuzinDestination.ABOUT,
             onClick = { onNavigateTo(YuzinDestination.SETTINGS) },
             icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },

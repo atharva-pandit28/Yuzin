@@ -48,6 +48,9 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import com.example.domain.knowledge.rag.EmbeddingProviderStatus
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.coroutines.coroutineContext
 
 data class KnowledgeStudioUiState(
@@ -68,7 +71,12 @@ data class KnowledgeStudioUiState(
     val latestExportBundle: TrainingExportBundle? = null,
     val lastBanner: String? = null,
     val isLastBannerError: Boolean = false,
-    val intelligence: KnowledgeIntelligenceUiState = KnowledgeIntelligenceUiState()
+    val intelligence: KnowledgeIntelligenceUiState = KnowledgeIntelligenceUiState(),
+    val collections: List<KnowledgeCollectionRecord> = emptyList(),
+    val selectedCollectionFilter: String = "All",
+    val libraryHealthState: KnowledgeLibraryHealthState = KnowledgeLibraryHealthState.EMPTY,
+    val retrievalMode: KnowledgeRetrievalMode = KnowledgeRetrievalMode.KEYWORD_ONLY,
+    val lastIndexAudit: KnowledgeIndexAuditSummary? = null
 )
 
 /**
@@ -90,6 +98,9 @@ class KnowledgeStudioManager(
 ) {
     companion object {
         const val DEFAULT_OWNER_STORAGE_QUOTA_BYTES: Long = 100L * 1024L * 1024L
+        const val DEFAULT_COLLECTION_ID: String = "general_library"
+        const val DEFAULT_COLLECTION_NAME: String = "General Library"
+        private const val COLLECTIONS_PREFS_NAME = "yuzin_knowledge_collections_v1"
     }
 
     private val managerJob = SupervisorJob(parentScope.coroutineContext[Job])
@@ -98,10 +109,16 @@ class KnowledgeStudioManager(
     private val activePipelineJobs = ConcurrentHashMap<String, Job>()
     private val retryBytePayloads = ConcurrentHashMap<String, RetryPayload>()
     private val retryUriPayloads = ConcurrentHashMap<String, RetryUriPayload>()
+    private val collectionPrefs by lazy {
+        context.getSharedPreferences(COLLECTIONS_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     private val _searchQuery = MutableStateFlow("")
     private val _selectedDomain = MutableStateFlow("All")
     private val _selectedLanguage = MutableStateFlow("All")
+    private val _selectedCollection = MutableStateFlow("All")
+    private val _collectionsVersion = MutableStateFlow(0L)
+    private val _lastIndexAuditByOwner = MutableStateFlow<Map<String, KnowledgeIndexAuditSummary>>(emptyMap())
     private val _latestExport = MutableStateFlow<TrainingExportBundle?>(null)
     private val _banner = MutableStateFlow<Pair<String?, Boolean>>(null to false)
 
@@ -140,14 +157,23 @@ class KnowledgeStudioManager(
         StudioEntities(docs, chunks, jobs, sources)
     }
 
-    private val filterFlow = combine(
+    private val collectionFilterFlow = combine(
         _searchQuery,
         _selectedDomain,
         _selectedLanguage,
+        _selectedCollection
+    ) { q, dom, lang, col ->
+        QuadFilters(q, dom, lang, col)
+    }
+
+    private val filterFlow = combine(
+        collectionFilterFlow,
         _latestExport,
-        _banner
-    ) { q, dom, lang, export, banner ->
-        StudioFilters(q, dom, lang, export, banner)
+        _banner,
+        _collectionsVersion,
+        _lastIndexAuditByOwner
+    ) { qf, export, banner, colVer, auditMap ->
+        StudioFilters(qf.query, qf.domain, qf.language, qf.collection, export, banner, colVer, auditMap)
     }
 
     private val intelligenceBundleFlow = combine(
@@ -178,16 +204,20 @@ class KnowledgeStudioManager(
         }
         syncRetrieverForOwner(ownerId, docMap, publishedChunks)
 
+        val collections = buildOwnerCollections(ownerId, data.documents)
         val searchResults = performSearch(
             query = filters.query,
             domainFilter = filters.domain,
             languageFilter = filters.language,
+            collectionFilter = filters.collection,
             ownerId = ownerId,
             docMap = docMap,
             publishedChunks = publishedChunks
         )
 
         val approvedDocsCount = data.documents.count { it.approvalStatus == KnowledgeApprovalStatus.APPROVED }
+        val activeQueueCount = data.jobs.count { !it.status.isTerminal }
+        val failedQueueCount = data.jobs.count { it.status == PipelineJobStatus.FAILED }
         val stats = KnowledgeStudioStats(
             totalDocuments = data.documents.size,
             approvedDocuments = approvedDocsCount,
@@ -196,15 +226,32 @@ class KnowledgeStudioManager(
             totalChunks = data.chunks.size,
             publishedChunks = publishedChunks.size,
             duplicateDocumentsCount = data.documents.count { it.duplicateOfDocId != null },
-            activeQueueJobs = data.jobs.count { !it.status.isTerminal },
-            failedQueueJobs = data.jobs.count { it.status == PipelineJobStatus.FAILED },
+            activeQueueJobs = activeQueueCount,
+            failedQueueJobs = failedQueueCount,
             liveSourcesCount = data.liveSources.size,
             storedSourceBytes = data.documents.sumOf { it.fileSizeBytes },
             storedLibraryTextBytes = data.chunks.sumOf { it.content.length.toLong() },
-            storageQuotaBytes = DEFAULT_OWNER_STORAGE_QUOTA_BYTES
+            storageQuotaBytes = DEFAULT_OWNER_STORAGE_QUOTA_BYTES,
+            collectionsCount = collections.size
         )
 
+        val libraryHealthState = when {
+            activeQueueCount > 0 -> KnowledgeLibraryHealthState.PROCESSING
+            data.documents.isEmpty() && failedQueueCount > 0 -> KnowledgeLibraryHealthState.FAILED
+            data.documents.isEmpty() -> KnowledgeLibraryHealthState.EMPTY
+            approvedDocsCount > 0 && approvedDocsCount == data.documents.size && publishedChunks.isNotEmpty() ->
+                KnowledgeLibraryHealthState.INDEXED
+            approvedDocsCount == 0 && data.documents.all { it.approvalStatus == KnowledgeApprovalStatus.REJECTED } ->
+                KnowledgeLibraryHealthState.FAILED
+            else -> KnowledgeLibraryHealthState.PARTIALLY_INDEXED
+        }
+
         val provider = HybridRagEngine.getEmbeddingProvider()
+        val retrievalMode = if (provider.status == EmbeddingProviderStatus.AVAILABLE_VERIFIED) {
+            KnowledgeRetrievalMode.HYBRID_READY
+        } else {
+            KnowledgeRetrievalMode.KEYWORD_ONLY
+        }
         val lastPair = intel.turnIntelByOwner[ownerId]
         val intelligenceState = KnowledgeIntelligenceUiState(
             embeddingStatus = provider.status,
@@ -243,7 +290,12 @@ class KnowledgeStudioManager(
             latestExportBundle = filters.latestExport,
             lastBanner = filters.banner.first,
             isLastBannerError = filters.banner.second,
-            intelligence = intelligenceState
+            intelligence = intelligenceState,
+            collections = collections,
+            selectedCollectionFilter = filters.collection,
+            libraryHealthState = libraryHealthState,
+            retrievalMode = retrievalMode,
+            lastIndexAudit = filters.auditByOwner[ownerId]
         )
     }.stateIn(scope, SharingStarted.Eagerly, KnowledgeStudioUiState())
 
@@ -340,6 +392,169 @@ class KnowledgeStudioManager(
 
     fun selectLanguageFilter(language: String) {
         _selectedLanguage.value = language
+    }
+
+    fun selectCollectionFilter(collectionId: String) {
+        _selectedCollection.value = collectionId.ifBlank { "All" }
+    }
+
+    fun createCollection(name: String, description: String = ""): TrainingActionOutcome {
+        val signedIn = requireSignedInOrPostError("create knowledge collections") ?: return TrainingActionOutcome.Denied(
+            "Sign in with Google is required to create collections."
+        )
+        val cleanName = name.trim()
+        if (cleanName.length < 2) {
+            val msg = "Collection name must be at least 2 characters."
+            postBanner(msg, isError = true)
+            return TrainingActionOutcome.Failed(msg)
+        }
+        val existing = loadCollectionSpecsForOwner(signedIn.uid)
+        if (cleanName.equals(DEFAULT_COLLECTION_NAME, ignoreCase = true) ||
+            existing.any { it.name.equals(cleanName, ignoreCase = true) }
+        ) {
+            val msg = "Collection '$cleanName' already exists."
+            postBanner(msg, isError = true)
+            return TrainingActionOutcome.Failed(msg)
+        }
+        val now = clockMillis()
+        val id = "col_${UUID.randomUUID().toString().take(8)}"
+        val updated = existing + StoredCollectionSpec(
+            collectionId = id,
+            name = cleanName.take(64),
+            description = description.trim().take(200),
+            createdAt = now,
+            updatedAt = now
+        )
+        saveCollectionSpecsForOwner(signedIn.uid, updated)
+        _collectionsVersion.value = now
+        postBanner("Created collection '$cleanName'.", isError = false)
+        return TrainingActionOutcome.Success("Collection created", affectedId = id)
+    }
+
+    fun renameCollection(
+        collectionId: String,
+        newName: String,
+        newDescription: String? = null
+    ): TrainingActionOutcome {
+        val signedIn = requireSignedInOrPostError("rename knowledge collections") ?: return TrainingActionOutcome.Denied(
+            "Sign in with Google is required to rename collections."
+        )
+        if (collectionId == DEFAULT_COLLECTION_ID) {
+            val msg = "Default collection '$DEFAULT_COLLECTION_NAME' cannot be renamed."
+            postBanner(msg, isError = true)
+            return TrainingActionOutcome.Failed(msg)
+        }
+        val cleanName = newName.trim()
+        if (cleanName.length < 2) {
+            val msg = "Collection name must be at least 2 characters."
+            postBanner(msg, isError = true)
+            return TrainingActionOutcome.Failed(msg)
+        }
+        val existing = loadCollectionSpecsForOwner(signedIn.uid)
+        val target = existing.firstOrNull { it.collectionId == collectionId }
+            ?: return TrainingActionOutcome.Failed("Collection not found.")
+        val duplicate = existing.any { it.collectionId != collectionId && it.name.equals(cleanName, ignoreCase = true) }
+        if (duplicate || cleanName.equals(DEFAULT_COLLECTION_NAME, ignoreCase = true)) {
+            val msg = "Another collection named '$cleanName' already exists."
+            postBanner(msg, isError = true)
+            return TrainingActionOutcome.Failed(msg)
+        }
+        val now = clockMillis()
+        val updated = existing.map {
+            if (it.collectionId == collectionId) {
+                it.copy(
+                    name = cleanName.take(64),
+                    description = newDescription?.trim()?.take(200) ?: it.description,
+                    updatedAt = now
+                )
+            } else it
+        }
+        saveCollectionSpecsForOwner(signedIn.uid, updated)
+        _collectionsVersion.value = now
+        postBanner("Renamed '${target.name}' to '$cleanName'.", isError = false)
+        return TrainingActionOutcome.Success("Collection renamed", affectedId = collectionId)
+    }
+
+    suspend fun deleteCollection(
+        collectionId: String,
+        cascadeDeleteDocuments: Boolean = false
+    ): TrainingActionOutcome {
+        val signedIn = requireSignedInOrOutcome("delete knowledge collections") ?: return TrainingActionOutcome.Denied(
+            "Sign in with Google is required to delete collections."
+        )
+        if (collectionId == DEFAULT_COLLECTION_ID) {
+            val msg = "Default collection '$DEFAULT_COLLECTION_NAME' cannot be deleted."
+            postBanner(msg, isError = true)
+            return TrainingActionOutcome.Failed(msg)
+        }
+        val docsInCol = knowledgeDao.getDocumentsForOwnerSync(signedIn.uid)
+            .map { it.toDomain() }
+            .filter { it.datasetId == collectionId }
+        val now = clockMillis()
+        if (cascadeDeleteDocuments) {
+            docsInCol.forEach { doc ->
+                knowledgeDao.deleteChunksForDocument(doc.docId, signedIn.uid)
+                knowledgeDao.deleteJobsForDocument(doc.docId, signedIn.uid)
+                knowledgeDao.deleteDocumentById(doc.docId, signedIn.uid)
+            }
+        } else {
+            docsInCol.forEach { doc ->
+                knowledgeDao.upsertDocument(
+                    KnowledgeDocumentEntity.fromDomain(
+                        doc.copy(datasetId = DEFAULT_COLLECTION_ID, updatedAt = now)
+                    )
+                )
+                val updatedChunks = knowledgeDao.getChunksForDocumentSync(doc.docId, signedIn.uid)
+                    .map { ch ->
+                        KnowledgeChunkEntity.fromDomain(
+                            ch.toDomain().copy(datasetId = DEFAULT_COLLECTION_ID, updatedAt = now)
+                        )
+                    }
+                if (updatedChunks.isNotEmpty()) {
+                    knowledgeDao.upsertChunks(updatedChunks)
+                }
+            }
+        }
+        val remainingSpecs = loadCollectionSpecsForOwner(signedIn.uid).filterNot { it.collectionId == collectionId }
+        saveCollectionSpecsForOwner(signedIn.uid, remainingSpecs)
+        if (_selectedCollection.value == collectionId) {
+            _selectedCollection.value = "All"
+        }
+        _collectionsVersion.value = now
+        refreshPublishedIndexForOwner(signedIn.uid)
+        val msg = if (cascadeDeleteDocuments) {
+            "Deleted collection and securely wiped ${docsInCol.size} document(s)."
+        } else {
+            "Deleted collection; moved ${docsInCol.size} document(s) to $DEFAULT_COLLECTION_NAME."
+        }
+        recordAudit(signedIn.uid, TrainingSecurityPolicy.resolveRole(signedIn), "COLLECTION_DELETE", collectionId, AuditOutcome.ALLOWED, msg)
+        postBanner(msg, isError = false)
+        return TrainingActionOutcome.Success(msg)
+    }
+
+    suspend fun moveDocumentToCollection(docId: String, targetCollectionId: String): TrainingActionOutcome {
+        val signedIn = requireSignedInOrOutcome("move documents between collections") ?: return TrainingActionOutcome.Denied(
+            "Sign in with Google is required."
+        )
+        val doc = knowledgeDao.getDocumentById(docId)?.toDomain()
+            ?: return TrainingActionOutcome.Failed("Document not found.")
+        if (doc.ownerId != signedIn.uid) {
+            return TrainingActionOutcome.Denied("Cross-user access denied.")
+        }
+        val safeTarget = targetCollectionId.trim().ifBlank { DEFAULT_COLLECTION_ID }
+        val now = clockMillis()
+        knowledgeDao.upsertDocument(
+            KnowledgeDocumentEntity.fromDomain(doc.copy(datasetId = safeTarget, updatedAt = now))
+        )
+        val chunks = knowledgeDao.getChunksForDocumentSync(docId, signedIn.uid)
+            .map { KnowledgeChunkEntity.fromDomain(it.toDomain().copy(datasetId = safeTarget, updatedAt = now)) }
+        if (chunks.isNotEmpty()) {
+            knowledgeDao.upsertChunks(chunks)
+        }
+        _collectionsVersion.value = now
+        refreshPublishedIndexForOwner(signedIn.uid)
+        postBanner("Moved '${doc.title}' to collection '$safeTarget'.", isError = false)
+        return TrainingActionOutcome.Success("Document moved")
     }
 
     /**
@@ -599,11 +814,12 @@ class KnowledgeStudioManager(
             .map { it.toDomain() }
             .filter { it.docId != docId }
 
+        val nextVersion = bumpSemanticVersion(doc.datasetVersion)
         val draft = KnowledgeProcessingPipeline.processExtractedDocument(
             docId = docId,
             ownerId = signedIn.uid,
             datasetId = doc.datasetId,
-            datasetVersion = doc.datasetVersion,
+            datasetVersion = nextVersion,
             extraction = fakeExtraction,
             metadata = DocumentImportMetadataInput(
                 title = doc.title,
@@ -617,7 +833,7 @@ class KnowledgeStudioManager(
                 privacyClassification = doc.privacyClassification,
                 privateConversationOptInConfirmed = doc.privateConversationOptInConfirmed,
                 datasetId = doc.datasetId,
-                datasetVersion = doc.datasetVersion
+                datasetVersion = nextVersion
             ),
             existingDocsForOwner = existingDocs,
             existingApprovedChunks = approvedChunks,
@@ -625,6 +841,7 @@ class KnowledgeStudioManager(
         )
         val hasBlocking = draft.validationIssues.any { it.severity == QualitySeverity.BLOCKING }
         val updatedDoc = doc.copy(
+            datasetVersion = nextVersion,
             language = draft.detectedLanguage,
             domainTitle = draft.domainTitle,
             mappedKnowledgeDomain = draft.mappedKnowledgeDomain,
@@ -644,16 +861,199 @@ class KnowledgeStudioManager(
         knowledgeDao.deleteChunksForDocument(docId, signedIn.uid)
         knowledgeDao.upsertDocument(KnowledgeDocumentEntity.fromDomain(updatedDoc))
         knowledgeDao.upsertChunks(draft.chunks.map { KnowledgeChunkEntity.fromDomain(it) })
+        refreshPublishedIndexForOwner(signedIn.uid)
         recordAudit(
             actorUid = signedIn.uid,
             role = TrainingSecurityPolicy.resolveRole(signedIn),
             action = "KNOWLEDGE_REPROCESS",
             targetId = docId,
             outcome = AuditOutcome.ALLOWED,
-            reason = "Reprocessed '${doc.title}' (${draft.chunks.size} chunks)"
+            reason = "Reprocessed '${doc.title}' to v$nextVersion (${draft.chunks.size} chunks; stale v${doc.datasetVersion} chunks removed)"
         )
-        postBanner("Reprocessed '${doc.title}'. Review validation checks and re-approve when ready.", isError = false)
+        postBanner("Reprocessed '${doc.title}' (v$nextVersion). Review validation checks and re-approve when ready.", isError = false)
         return TrainingActionOutcome.Success("Document reprocessed")
+    }
+
+    suspend fun updateDocumentVersionBytes(
+        docId: String,
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String? = null,
+        metadataOverride: DocumentImportMetadataInput? = null
+    ): TrainingActionOutcome {
+        val signedIn = requireSignedInOrOutcome("update document versions") ?: return TrainingActionOutcome.Denied(
+            "Sign in with Google is required to update documents."
+        )
+        val doc = knowledgeDao.getDocumentById(docId)?.toDomain()
+            ?: return TrainingActionOutcome.Failed("Document not found.")
+        if (doc.ownerId != signedIn.uid) {
+            return TrainingActionOutcome.Denied("Cross-user access denied: document belongs to another account.")
+        }
+        val extraction = DocumentIngestionExtractor.extractFromBytes(bytes, fileName, mimeType)
+        if (!extraction.success) {
+            val err = extraction.errorMessage ?: "Version extraction failed."
+            postBanner(err, isError = true)
+            return TrainingActionOutcome.Failed(err)
+        }
+        val nextVersion = bumpSemanticVersion(doc.datasetVersion)
+        val now = clockMillis()
+        val existingDocs = knowledgeDao.getDocumentsForOwnerSync(signedIn.uid)
+            .map { it.toDomain() }
+            .filter { it.docId != docId }
+        val existingApproved = knowledgeDao.getPublishedChunksForOwnerSync(signedIn.uid)
+            .map { it.toDomain() }
+            .filter { it.docId != docId }
+        val meta = metadataOverride ?: DocumentImportMetadataInput(
+            title = doc.title,
+            source = doc.source,
+            authorOrPublisher = doc.authorOrPublisher,
+            publicationDate = doc.publicationDate,
+            license = doc.license,
+            provenance = doc.provenance,
+            domainOverride = doc.domainTitle,
+            topicOverride = doc.topic,
+            privacyClassification = doc.privacyClassification,
+            privateConversationOptInConfirmed = doc.privateConversationOptInConfirmed,
+            datasetId = doc.datasetId,
+            datasetVersion = nextVersion
+        )
+        val draft = KnowledgeProcessingPipeline.processExtractedDocument(
+            docId = docId,
+            ownerId = signedIn.uid,
+            datasetId = doc.datasetId,
+            datasetVersion = nextVersion,
+            extraction = extraction,
+            metadata = meta,
+            existingDocsForOwner = existingDocs,
+            existingApprovedChunks = existingApproved,
+            nowMillis = now
+        )
+        val hasBlocking = draft.validationIssues.any { it.severity == QualitySeverity.BLOCKING }
+        val updatedDoc = doc.copy(
+            datasetVersion = nextVersion,
+            fileFormat = extraction.detectedFormat ?: doc.fileFormat,
+            fileName = extraction.fileName,
+            fileSizeBytes = extraction.fileSizeBytes,
+            contentHashSha256 = extraction.contentHashSha256,
+            extractedCharCount = draft.cleanedText.length,
+            chunkCount = draft.chunks.size,
+            qualityScore = draft.qualityScore,
+            reliabilityTier = draft.reliabilityTier,
+            validationIssues = draft.validationIssues,
+            approvalStatus = if (hasBlocking) KnowledgeApprovalStatus.REJECTED else KnowledgeApprovalStatus.PENDING_APPROVAL,
+            latestStage = PipelineStage.APPROVAL,
+            pipelineStatus = PipelineJobStatus.COMPLETED,
+            duplicateOfDocId = draft.duplicateOfDocId,
+            duplicateSimilarity = draft.duplicateSimilarity,
+            trainingExportEligible = draft.trainingExportEligible,
+            summaryExcerpt = draft.cleanedText.take(400),
+            updatedAt = now
+        )
+        // Wipe old chunks cleanly before inserting new version chunks and refresh retriever
+        knowledgeDao.deleteChunksForDocument(docId, signedIn.uid)
+        knowledgeDao.upsertDocument(KnowledgeDocumentEntity.fromDomain(updatedDoc))
+        knowledgeDao.upsertChunks(draft.chunks.map { KnowledgeChunkEntity.fromDomain(it) })
+        refreshPublishedIndexForOwner(signedIn.uid)
+        recordAudit(
+            actorUid = signedIn.uid,
+            role = TrainingSecurityPolicy.resolveRole(signedIn),
+            action = "KNOWLEDGE_VERSION_UPDATE",
+            targetId = docId,
+            outcome = AuditOutcome.ALLOWED,
+            reason = "Updated '${doc.title}' to v$nextVersion (${draft.chunks.size} new chunks; stale chunks wiped)"
+        )
+        postBanner("Updated '${doc.title}' to v$nextVersion (${draft.chunks.size} chunks). Approve to publish.", isError = false)
+        return TrainingActionOutcome.Success("Document updated to v$nextVersion")
+    }
+
+    suspend fun verifyAndRepairIndexConsistency(): KnowledgeIndexAuditSummary {
+        val ownerId = (authStateFlow.value as? AuthState.SignedIn)?.uid ?: "local_user"
+        val now = clockMillis()
+        val docs = knowledgeDao.getDocumentsForOwnerSync(ownerId).map { it.toDomain() }
+        val docMap = docs.associateBy { it.docId }
+        val allChunks = knowledgeDao.getChunksForOwnerSync(ownerId).map { it.toDomain() }
+
+        var orphansCleaned = 0
+        var versionFixed = 0
+        val orphanDocIds = allChunks.map { it.docId }.distinct().filter { it !in docMap }
+        orphanDocIds.forEach { orphanId ->
+            orphansCleaned += allChunks.count { it.docId == orphanId }
+            knowledgeDao.deleteChunksForDocument(orphanId, ownerId)
+        }
+
+        val chunksToReupsert = mutableListOf<KnowledgeChunkEntity>()
+        allChunks.filter { it.docId in docMap }.forEach { ch ->
+            val parent = docMap[ch.docId]!!
+            val shouldPublish = parent.approvalStatus == KnowledgeApprovalStatus.APPROVED
+            val mismatchedVersion = ch.datasetVersion != parent.datasetVersion
+            val mismatchedCol = ch.datasetId != parent.datasetId
+            val mismatchedPublish = ch.isPublishedToIndex != shouldPublish || ch.approvalStatus != parent.approvalStatus
+            if (mismatchedVersion || mismatchedCol || mismatchedPublish) {
+                if (mismatchedVersion) versionFixed++
+                chunksToReupsert.add(
+                    KnowledgeChunkEntity.fromDomain(
+                        ch.copy(
+                            datasetId = parent.datasetId,
+                            datasetVersion = parent.datasetVersion,
+                            approvalStatus = parent.approvalStatus,
+                            isPublishedToIndex = shouldPublish,
+                            updatedAt = now
+                        )
+                    )
+                )
+            }
+        }
+        if (chunksToReupsert.isNotEmpty()) {
+            knowledgeDao.upsertChunks(chunksToReupsert)
+        }
+        refreshPublishedIndexForOwner(ownerId)
+
+        val remainingChunks = knowledgeDao.getChunksForOwnerSync(ownerId).map { it.toDomain() }
+        val indexedChunks = remainingChunks.count { it.isPublishedToIndex && it.approvalStatus == KnowledgeApprovalStatus.APPROVED }
+        val approvedDocs = docs.count { it.approvalStatus == KnowledgeApprovalStatus.APPROVED }
+        val summaryText = "Verified ${docs.size} docs & ${remainingChunks.size} chunks ($indexedChunks indexed). Cleaned $orphansCleaned orphan(s), fixed $versionFixed version mismatch(es)."
+        val report = KnowledgeIndexAuditSummary(
+            totalDocuments = docs.size,
+            approvedDocuments = approvedDocs,
+            totalChunks = remainingChunks.size,
+            indexedChunks = indexedChunks,
+            staleOrOrphanChunksCleaned = orphansCleaned,
+            versionMismatchesFixed = versionFixed,
+            checkedAtMillis = now,
+            summary = summaryText
+        )
+        _lastIndexAuditByOwner.value = _lastIndexAuditByOwner.value + (ownerId to report)
+        postBanner(summaryText, isError = false)
+        return report
+    }
+
+    suspend fun clearAllOwnerData(ownerId: String) {
+        val cleanOwner = ownerId.ifBlank { return }
+        val jobsForOwner = knowledgeDao.getJobsForOwnerSync(cleanOwner)
+        jobsForOwner.forEach { job ->
+            activePipelineJobs.remove(job.jobId)?.cancel()
+            retryBytePayloads.remove(job.jobId)
+            retryUriPayloads.remove(job.jobId)
+        }
+        val docsForOwner = knowledgeDao.getDocumentsForOwnerSync(cleanOwner)
+        docsForOwner.forEach { doc ->
+            knowledgeDao.deleteChunksForDocument(doc.docId, cleanOwner)
+            knowledgeDao.deleteJobsForDocument(doc.docId, cleanOwner)
+            knowledgeDao.deleteDocumentById(doc.docId, cleanOwner)
+        }
+        // Also clean any stray chunks if present
+        knowledgeDao.getChunksForOwnerSync(cleanOwner).map { it.docId }.distinct().forEach { dId ->
+            knowledgeDao.deleteChunksForDocument(dId, cleanOwner)
+        }
+        knowledgeDao.getLiveSourcesForOwnerSync(cleanOwner).forEach { src ->
+            knowledgeDao.deleteLiveSource(src.sourceId, cleanOwner)
+        }
+        collectionPrefs.edit().remove("cols_$cleanOwner").apply()
+        _knowledgeGapsByOwner.value = _knowledgeGapsByOwner.value - cleanOwner
+        _lastTurnIntelByOwner.value = _lastTurnIntelByOwner.value - cleanOwner
+        _lastIndexAuditByOwner.value = _lastIndexAuditByOwner.value - cleanOwner
+        _collectionsVersion.value = clockMillis()
+        SemanticKnowledgeRetriever.clearApprovedLibraryChunks(cleanOwner)
     }
 
     suspend fun approveDocument(docId: String): TrainingActionOutcome {
@@ -942,7 +1342,7 @@ class KnowledgeStudioManager(
         extractor: () -> DocumentExtractionResult
     ): TrainingActionOutcome {
         val startMs = clockMillis()
-        val datasetId = metadata.datasetId?.takeIf { it.isNotBlank() } ?: "kds_${UUID.randomUUID().toString().take(8)}"
+        val datasetId = metadata.datasetId?.takeIf { it.isNotBlank() && it != "All" } ?: DEFAULT_COLLECTION_ID
         val stageStatuses = linkedMapOf<PipelineStage, String>()
         var jobRecord = KnowledgeIngestionJobRecord(
             jobId = jobId,
@@ -1207,7 +1607,8 @@ class KnowledgeStudioManager(
                     isApprovedAndPublished = true,
                     documentTitle = doc.title,
                     ordinal = chunk.ordinal,
-                    parentSummaryExcerpt = doc.summaryExcerpt
+                    parentSummaryExcerpt = doc.summaryExcerpt,
+                    collectionId = doc.datasetId
                 )
             } else null
         }
@@ -1218,13 +1619,19 @@ class KnowledgeStudioManager(
         query: String,
         domainFilter: String,
         languageFilter: String,
+        collectionFilter: String,
         ownerId: String,
         docMap: Map<String, KnowledgeDocumentRecord>,
         publishedChunks: List<KnowledgeChunkRecord>
     ): List<KnowledgeLibrarySearchResult> {
+        val scopedChunks = if (collectionFilter != "All" && collectionFilter.isNotBlank()) {
+            publishedChunks.filter { it.datasetId.equals(collectionFilter, ignoreCase = true) }
+        } else {
+            publishedChunks
+        }
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) {
-            return publishedChunks
+            return scopedChunks
                 .filter { domainFilter == "All" || it.domainTitle.equals(domainFilter, ignoreCase = true) }
                 .filter { languageFilter == "All" || it.language.equals(languageFilter, ignoreCase = true) }
                 .take(25)
@@ -1244,9 +1651,10 @@ class KnowledgeStudioManager(
             ownerId = ownerId,
             languageCode = if (languageFilter == "All") "English" else languageFilter,
             limit = 20,
-            preferredDomain = if (domainFilter == "All") null else KnowledgeProcessingPipeline.mapTitleToKnowledgeDomain(domainFilter)
+            preferredDomain = if (domainFilter == "All") null else KnowledgeProcessingPipeline.mapTitleToKnowledgeDomain(domainFilter),
+            collectionId = if (collectionFilter == "All") null else collectionFilter
         )
-        val chunkById = publishedChunks.associateBy { it.chunkId }
+        val chunkById = scopedChunks.associateBy { it.chunkId }
         return matches.mapNotNull { m ->
             val chunk = chunkById[m.chunk.chunkId] ?: return@mapNotNull null
             if (domainFilter != "All" && !chunk.domainTitle.equals(domainFilter, ignoreCase = true)) return@mapNotNull null
@@ -1259,6 +1667,112 @@ class KnowledgeStudioManager(
                 sourceAttribution = m.attributionLine
             )
         }
+    }
+
+    private fun bumpSemanticVersion(current: String): String {
+        val parts = current.trim().removePrefix("v").split('.')
+        val major = parts.firstOrNull()?.toIntOrNull()
+        return if (major != null) "${major + 1}.0.0" else "2.0.0"
+    }
+
+    private data class StoredCollectionSpec(
+        val collectionId: String,
+        val name: String,
+        val description: String,
+        val createdAt: Long,
+        val updatedAt: Long
+    )
+
+    private fun loadCollectionSpecsForOwner(ownerId: String): List<StoredCollectionSpec> {
+        val raw = collectionPrefs.getString("cols_$ownerId", null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val name = obj.optString("name", "").trim()
+                    if (id.isNotBlank() && name.isNotBlank()) {
+                        add(
+                            StoredCollectionSpec(
+                                collectionId = id,
+                                name = name,
+                                description = obj.optString("description", ""),
+                                createdAt = obj.optLong("createdAt", 0L),
+                                updatedAt = obj.optLong("updatedAt", 0L)
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveCollectionSpecsForOwner(ownerId: String, specs: List<StoredCollectionSpec>) {
+        val arr = JSONArray()
+        specs.forEach { s ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", s.collectionId)
+                    put("name", s.name)
+                    put("description", s.description)
+                    put("createdAt", s.createdAt)
+                    put("updatedAt", s.updatedAt)
+                }
+            )
+        }
+        collectionPrefs.edit().putString("cols_$ownerId", arr.toString()).apply()
+    }
+
+    private fun buildOwnerCollections(
+        ownerId: String,
+        docs: List<KnowledgeDocumentRecord>
+    ): List<KnowledgeCollectionRecord> {
+        val specs = loadCollectionSpecsForOwner(ownerId).associateBy { it.collectionId }
+        val groupedDocs = docs.groupBy { it.datasetId.ifBlank { DEFAULT_COLLECTION_ID } }
+        val result = linkedMapOf<String, KnowledgeCollectionRecord>()
+
+        val defaultDocs = groupedDocs[DEFAULT_COLLECTION_ID].orEmpty()
+        result[DEFAULT_COLLECTION_ID] = KnowledgeCollectionRecord(
+            collectionId = DEFAULT_COLLECTION_ID,
+            ownerId = ownerId,
+            name = DEFAULT_COLLECTION_NAME,
+            description = "Default workspace collection for general reference documents.",
+            documentCount = defaultDocs.size,
+            approvedDocumentCount = defaultDocs.count { it.approvalStatus == KnowledgeApprovalStatus.APPROVED }
+        )
+
+        specs.values.sortedBy { it.createdAt }.forEach { spec ->
+            val colDocs = groupedDocs[spec.collectionId].orEmpty()
+            result[spec.collectionId] = KnowledgeCollectionRecord(
+                collectionId = spec.collectionId,
+                ownerId = ownerId,
+                name = spec.name,
+                description = spec.description,
+                documentCount = colDocs.size,
+                approvedDocumentCount = colDocs.count { it.approvalStatus == KnowledgeApprovalStatus.APPROVED },
+                createdAt = spec.createdAt,
+                updatedAt = spec.updatedAt
+            )
+        }
+
+        groupedDocs.keys.forEach { colId ->
+            if (colId !in result) {
+                val colDocs = groupedDocs[colId].orEmpty()
+                result[colId] = KnowledgeCollectionRecord(
+                    collectionId = colId,
+                    ownerId = ownerId,
+                    name = colId,
+                    description = "Imported collection",
+                    documentCount = colDocs.size,
+                    approvedDocumentCount = colDocs.count { it.approvalStatus == KnowledgeApprovalStatus.APPROVED }
+                )
+            }
+        }
+        return result.values.toList()
     }
 
     private fun buildAttribution(chunk: KnowledgeChunkRecord): String {
@@ -1335,12 +1849,22 @@ class KnowledgeStudioManager(
         val liveSources: List<LiveInfoSourceRecord>
     )
 
+    private data class QuadFilters(
+        val query: String,
+        val domain: String,
+        val language: String,
+        val collection: String
+    )
+
     private data class StudioFilters(
         val query: String,
         val domain: String,
         val language: String,
+        val collection: String,
         val latestExport: TrainingExportBundle?,
-        val banner: Pair<String?, Boolean>
+        val banner: Pair<String?, Boolean>,
+        val collectionsVersion: Long,
+        val auditByOwner: Map<String, KnowledgeIndexAuditSummary>
     )
 
     private data class IntelligenceInputs(

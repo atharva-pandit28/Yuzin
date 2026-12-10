@@ -47,6 +47,10 @@ object MemoryFormationEngine {
         Pattern.compile("""(?i)\b(?:always explain in detail|give detailed answers?)\b""")
     )
 
+    private val PROCEDURAL_PATTERNS = listOf(
+        Pattern.compile("""(?i)\b(?:always\s+(?:use|include|format|explain|reply with)|never\s+(?:use|include)|prefer\s+step[- ]by[- ]step)\s+([^.,\n!]+)""")
+    )
+
     /**
      * Analyzes a user message and returns a candidate memory or null.
      */
@@ -57,14 +61,34 @@ object MemoryFormationEngine {
         val trimmed = userMessage.trim()
         if (trimmed.length < 5) return MemoryFormationResult.Ignored
 
-        // Privacy check - NEVER save passwords, tokens, API keys, or financial PII
-        if (MemoryPrivacyFilter.containsSensitiveData(trimmed)) {
+        // Privacy check - NEVER save passwords, tokens, API keys, financial PII, or sensitive personal categories
+        if (MemoryPrivacyFilter.containsSensitiveData(trimmed) ||
+            MemoryPrivacyFilter.classifySensitivity(trimmed) != MemorySensitivity.SAFE
+        ) {
             return MemoryFormationResult.Ignored
         }
 
         // Do not store fleeting mood / casual chatter / momentary stress as permanent long-term facts
         if (isTransientCasualOrMoodRemark(trimmed)) {
             return MemoryFormationResult.Ignored
+        }
+
+        // 0. Check for explicit Procedural workflow rules (CONFIRMED)
+        for (pattern in PROCEDURAL_PATTERNS) {
+            val m = pattern.matcher(trimmed)
+            if (m.find()) {
+                val detail = m.group(0)?.trim().orEmpty()
+                if (detail.length >= 6) {
+                    val candidate = MemoryItem(
+                        category = "Procedural",
+                        content = detail.take(160),
+                        confidence = MemoryCertainty.CONFIRMED.displayName,
+                        layer = MemoryLayer.PROCEDURAL.name,
+                        sourceContext = "Procedural preference: \"$trimmed\""
+                    )
+                    return resolveConflicts(candidate, existingMemories)
+                }
+            }
         }
 
         // 1. Check for explicit Interaction rules (CONFIRMED)

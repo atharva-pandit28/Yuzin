@@ -34,8 +34,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.research.SourceEvaluationEngine
 import com.example.domain.training.behaviour.FeedbackRating
+import com.example.ui.components.YuzinBoundedDialog
 import com.example.ui.theme.YuzinComponentShapes
 import com.example.ui.theme.YuzinTheme
 
@@ -141,6 +147,7 @@ private fun AssistantMessageBlock(
     val message = item.message
     val semantic = YuzinTheme.colors
     val context = LocalContext.current
+    var showCitationDetails by remember(message.id) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -299,7 +306,7 @@ private fun AssistantMessageBlock(
                     }
                 }
 
-                // Approved Knowledge Library Citations
+                // Approved Knowledge Library Citations (tappable to inspect full sources)
                 if (item.knowledgeCitations.isNotEmpty() || !item.knowledgeGapSummary.isNullOrBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -307,6 +314,14 @@ private fun AssistantMessageBlock(
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(YuzinComponentShapes.Chip)
+                            .then(
+                                if (item.knowledgeCitations.isNotEmpty()) {
+                                    Modifier.clickable { showCitationDetails = true }
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .testTag("chat_knowledge_citations_card")
                     ) {
                         Column(
@@ -315,19 +330,31 @@ private fun AssistantMessageBlock(
                         ) {
                             if (item.knowledgeCitations.isNotEmpty()) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.LibraryBooks,
-                                        contentDescription = "Approved Knowledge Library Sources",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.LibraryBooks,
+                                            contentDescription = "Approved Knowledge Library Sources",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Knowledge sources (${item.knowledgeCitations.size})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                     Text(
-                                        text = "Knowledge sources (${item.knowledgeCitations.size})",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
+                                        text = "Inspect",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 item.knowledgeCitations.take(4).forEach { citationLine ->
@@ -343,6 +370,54 @@ private fun AssistantMessageBlock(
                             if (!item.knowledgeGapSummary.isNullOrBlank()) {
                                 Text(
                                     text = "Note: ${item.knowledgeGapSummary}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showCitationDetails && item.knowledgeCitations.isNotEmpty()) {
+                    YuzinBoundedDialog(
+                        onDismissRequest = { showCitationDetails = false },
+                        title = "Retrieved Knowledge Citations",
+                        subtitle = "Verified passages retrieved from your approved Knowledge Library.",
+                        confirmButton = {
+                            TextButton(
+                                onClick = { showCitationDetails = false },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("chat_citations_close_btn")
+                            ) {
+                                Text("Close")
+                            }
+                        }
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_citations_detail_dialog")
+                        ) {
+                            item.knowledgeCitations.forEachIndexed { idx, citation ->
+                                Surface(
+                                    shape = YuzinComponentShapes.Chip,
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. $citation",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                            if (!item.knowledgeGapSummary.isNullOrBlank()) {
+                                Text(
+                                    text = "Retrieval Note: ${item.knowledgeGapSummary}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

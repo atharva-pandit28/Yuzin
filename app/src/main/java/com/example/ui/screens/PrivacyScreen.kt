@@ -170,6 +170,11 @@ fun PrivacyScreen(
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     PrivacyScopeRow(
+                        title = "Memory Consent & Sensitive Data Protection",
+                        body = "Inferred observations require your approval before saving, credentials and sensitive personal disclosures are filtered out, and memories are never used to train models."
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    PrivacyScopeRow(
                         title = "Sign Out vs Account Deletion",
                         body = "Signing out disconnects this device from cloud sync and returns to Guest mode. Permanent cloud account & remote data deletion is available in Your Account."
                     )

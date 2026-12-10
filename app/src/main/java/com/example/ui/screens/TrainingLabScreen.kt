@@ -5,59 +5,108 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AuthState
+import com.example.domain.knowledge.studio.KnowledgeTrainingExporter
 import com.example.domain.training.TrainingLabLoadState
 import com.example.domain.training.TrainingLabUiState
-import com.example.domain.training.TrainingRole
-import com.example.ui.theme.*
+import com.example.ui.components.YuzinBannerSeverity
+import com.example.ui.components.YuzinStatusBanner
+import com.example.ui.components.YuzinSurfaceCard
+import com.example.ui.screens.studio.StudioAdaptiveBody
+import com.example.ui.screens.studio.StudioRoleBadge
+import com.example.ui.screens.studio.StudioSection
+import com.example.ui.screens.studio.StudioSectionSwitcherBar
+import com.example.ui.screens.studio.StudioTopAppBar
+import com.example.ui.screens.studio.TrainingLabEvaluationsSection
+import com.example.ui.screens.studio.TrainingLabGovernanceSection
+import com.example.ui.screens.studio.TrainingLabInfraSection
+import com.example.ui.theme.YuzinTheme
 import com.example.ui.viewmodel.YuzinViewModel
 import kotlinx.coroutines.launch
 
-enum class TrainingLabTab(val id: String, val label: String) {
+enum class TrainingLabTab(val id: String, val label: String, val focusedLabel: String = label) {
     OVERVIEW("overview", "Overview"),
     KNOWLEDGE("knowledge", "Knowledge Library"),
     INTELLIGENCE("intelligence", "RAG Intelligence"),
-    BEHAVIOUR("behaviour", "Behaviour"),
+    BEHAVIOUR("behaviour", "Behaviour", "Examples"),
     INGESTION("ingestion", "Ingest & Feeds"),
     DATASETS("datasets", "Datasets"),
-    MODELS("models", "Models"),
-    JOBS("jobs", "Training Jobs"),
+    MODELS("models", "Models", "Models & Config"),
+    JOBS("jobs", "Training Jobs", "Experiments"),
     INFRA("infra", "Cloud Infra"),
-    EVALS("evals", "Evaluations"),
-    HISTORY("history", "Governance & Logs")
+    EVALS("evals", "Evaluations", "Evaluation"),
+    HISTORY("history", "Governance & Logs", "Governance");
+
+    companion object {
+        val FOCUSED_TABS = listOf(
+            OVERVIEW,
+            DATASETS,
+            BEHAVIOUR,
+            EVALS,
+            JOBS,
+            MODELS,
+            INFRA,
+            HISTORY
+        )
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrainingLabScreen(
     viewModel: YuzinViewModel,
     onBack: () -> Unit,
-    onNavigateToSignIn: () -> Unit = {}
+    onNavigateToSignIn: () -> Unit = {},
+    onNavigateToKnowledgeStudio: (() -> Unit)? = null,
+    onSelectStudioSection: ((StudioSection) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val colors = LocalYuzinColors.current
-    val labState by viewModel.trainingLabState.collectAsState()
-    val knowledgeState by viewModel.knowledgeStudioState.collectAsState()
-    val behaviourState by viewModel.behaviourTrainingState.collectAsState()
+    val labState by viewModel.trainingLabState.collectAsStateWithLifecycle()
+    val knowledgeState by viewModel.knowledgeStudioState.collectAsStateWithLifecycle()
+    val behaviourState by viewModel.behaviourTrainingState.collectAsStateWithLifecycle()
+
+    val isFocusedMode = onNavigateToKnowledgeStudio != null
+    val visibleTabs = remember(isFocusedMode) {
+        if (isFocusedMode) TrainingLabTab.FOCUSED_TABS else TrainingLabTab.entries
+    }
 
     var selectedTab by remember { mutableStateOf(TrainingLabTab.OVERVIEW) }
     var showRegisterDatasetDialog by remember { mutableStateOf(false) }
@@ -76,90 +125,65 @@ fun TrainingLabScreen(
     }
 
     Scaffold(
-        containerColor = colors.background,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
-                title = {
-                    Column {
-                        Text(
-                            text = "AI Training Lab",
-                            color = colors.textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            modifier = Modifier.testTag("training_lab_title")
-                        )
-                        Text(
-                            text = "Cloud-first Open-Weight Foundation",
-                            color = colors.textSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .testTag("training_lab_back_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to Settings",
-                            tint = colors.textPrimary
-                        )
-                    }
-                },
+            StudioTopAppBar(
+                title = "AI Training Lab",
+                subtitle = "Datasets • Behaviour Examples • Evaluations • Governance",
+                titleTestTag = "training_lab_title",
+                backTestTag = "training_lab_back_btn",
+                backContentDescription = "Back to Advanced Studio",
+                onBack = onBack,
                 actions = {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = roleBadgeColor(labState.role).copy(alpha = 0.14f),
-                        border = BorderStroke(0.5.dp, roleBadgeColor(labState.role).copy(alpha = 0.5f)),
-                        modifier = Modifier.testTag("training_lab_role_badge")
-                    ) {
-                        Text(
-                            text = when (labState.role) {
-                                TrainingRole.GUEST_READ_ONLY -> "Guest"
-                                TrainingRole.USER_OWNER -> "Owner"
-                                TrainingRole.LAB_ADMIN -> "Admin"
-                            },
-                            color = roleBadgeColor(labState.role),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
+                    StudioRoleBadge(
+                        role = labState.role,
+                        testTag = "training_lab_role_badge"
+                    )
                     IconButton(
                         onClick = { viewModel.refreshTrainingLabDiagnostics() },
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .testTag("training_lab_refresh_btn")
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh Training Lab", tint = colors.primary)
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh Training Lab",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             )
         }
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-        ) {
+        StudioAdaptiveBody(
+            modifier = Modifier.padding(innerPadding)
+        ) { _, horizontalPad ->
+            if (onSelectStudioSection != null) {
+                StudioSectionSwitcherBar(
+                    activeSection = StudioSection.TRAINING,
+                    onSelectSection = onSelectStudioSection
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = horizontalPad, vertical = YuzinTheme.spacing.xs),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                TrainingLabTab.entries.forEach { tab ->
+                visibleTabs.forEach { tab ->
                     val isSelected = tab == selectedTab
                     FilterChip(
                         selected = isSelected,
                         onClick = { selectedTab = tab },
-                        label = { Text(tab.label, fontSize = 12.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                        label = {
+                            Text(
+                                text = if (isFocusedMode) tab.focusedLabel else tab.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("training_tab_${tab.id}")
@@ -172,8 +196,8 @@ fun TrainingLabScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = horizontalPad, vertical = YuzinTheme.spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(YuzinTheme.spacing.sm)
             ) {
                 TrainingLabStateBanners(
                     state = labState,
@@ -182,59 +206,23 @@ fun TrainingLabScreen(
                 )
 
                 knowledgeState.lastBanner?.let { kbMsg ->
-                    val kbTint = if (knowledgeState.isLastBannerError) YuzinTheme.colors.error else YuzinTheme.colors.success
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = kbTint.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, kbTint.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("knowledge_studio_banner")
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (knowledgeState.isLastBannerError) Icons.Default.Warning else Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = kbTint
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(kbMsg, color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            IconButton(
-                                onClick = { viewModel.clearKnowledgeStudioBanner() },
-                                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Dismiss knowledge banner", tint = colors.textSecondary)
-                            }
-                        }
-                    }
+                    YuzinStatusBanner(
+                        title = if (knowledgeState.isLastBannerError) "Knowledge Studio Notice" else "Knowledge Studio Updated",
+                        message = kbMsg,
+                        severity = if (knowledgeState.isLastBannerError) YuzinBannerSeverity.ERROR else YuzinBannerSeverity.SUCCESS,
+                        onDismiss = { viewModel.clearKnowledgeStudioBanner() },
+                        modifier = Modifier.testTag("knowledge_studio_banner")
+                    )
                 }
 
                 behaviourState.lastBanner?.let { bhMsg ->
-                    val bhTint = if (behaviourState.isLastBannerError) YuzinTheme.colors.error else YuzinTheme.colors.success
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = bhTint.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, bhTint.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("behaviour_training_banner")
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (behaviourState.isLastBannerError) Icons.Default.Warning else Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = bhTint
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(bhMsg, color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            IconButton(
-                                onClick = { viewModel.clearBehaviourTrainingBanner() },
-                                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Dismiss behaviour banner", tint = colors.textSecondary)
-                            }
-                        }
-                    }
+                    YuzinStatusBanner(
+                        title = if (behaviourState.isLastBannerError) "Behaviour Curation Notice" else "Behaviour Curation Updated",
+                        message = bhMsg,
+                        severity = if (behaviourState.isLastBannerError) YuzinBannerSeverity.ERROR else YuzinBannerSeverity.SUCCESS,
+                        onDismiss = { viewModel.clearBehaviourTrainingBanner() },
+                        modifier = Modifier.testTag("behaviour_training_banner")
+                    )
                 }
 
                 when (val load = labState.loadState) {
@@ -246,7 +234,7 @@ fun TrainingLabScreen(
                                 .testTag("training_lab_loading"),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(color = colors.primary)
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         }
                     }
                     is TrainingLabLoadState.Error -> {
@@ -262,7 +250,8 @@ fun TrainingLabScreen(
                             TrainingLabTab.OVERVIEW -> TrainingLabOverviewSection(
                                 state = labState,
                                 onSelectTab = { selectedTab = it },
-                                onOpenEndpoints = { showEndpointsDialog = true }
+                                onOpenEndpoints = { showEndpointsDialog = true },
+                                onNavigateToKnowledgeStudio = onNavigateToKnowledgeStudio
                             )
                             TrainingLabTab.KNOWLEDGE -> KnowledgeLibrarySection(
                                 state = knowledgeState,
@@ -481,7 +470,7 @@ fun TrainingLabScreen(
         ExportKnowledgeCorpusDialog(
             latestBundle = knowledgeState.latestExportBundle,
             eligibleDocCount = knowledgeState.documents.count {
-                com.example.domain.knowledge.studio.KnowledgeTrainingExporter.isDocumentEligibleForTrainingExport(it).first
+                KnowledgeTrainingExporter.isDocumentEligibleForTrainingExport(it).first
             },
             onDismiss = { showExportKnowledgeDialog = false },
             onGenerateExport = { fmt ->
@@ -507,97 +496,34 @@ private fun TrainingLabStateBanners(
     onSignIn: () -> Unit,
     onDismissBanner: () -> Unit
 ) {
-    val colors = LocalYuzinColors.current
     if (!state.isNetworkOnline) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = YuzinTheme.colors.warningContainer,
-            border = BorderStroke(1.dp, YuzinTheme.colors.warning.copy(alpha = 0.45f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("training_lab_offline_banner")
-        ) {
-            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.CloudOff, contentDescription = null, tint = YuzinTheme.colors.warning)
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Offline mode: local registry metadata works; cloud probes & remote sync are paused.",
-                    color = YuzinTheme.colors.onWarningContainer,
-                    fontSize = 12.sp,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
+        YuzinStatusBanner(
+            title = "Offline Mode",
+            message = "Local registry metadata works; cloud probes & remote sync are paused.",
+            severity = YuzinBannerSeverity.WARNING,
+            modifier = Modifier.testTag("training_lab_offline_banner")
+        )
     }
 
     if (state.authState !is AuthState.SignedIn) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("training_lab_guest_banner")
-        ) {
-            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = colors.primary)
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Guest Read-Only Mode",
-                        color = colors.textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "Architecture, metrics, and diagnostics are visible. Google Sign-In is required to register datasets or manage jobs.",
-                        color = colors.textSecondary,
-                        fontSize = 11.sp
-                    )
-                }
-                TextButton(
-                    onClick = onSignIn,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("training_lab_signin_btn")
-                ) {
-                    Text("Sign In", fontWeight = FontWeight.Bold, color = colors.primary)
-                }
-            }
-        }
+        YuzinStatusBanner(
+            title = "Guest Read-Only Mode",
+            message = "Architecture, metrics, and diagnostics are visible. Google Sign-In is required to register datasets or manage jobs.",
+            severity = YuzinBannerSeverity.INFO,
+            modifier = Modifier.testTag("training_lab_guest_banner"),
+            actionLabel = "Sign In",
+            onActionClick = onSignIn
+        )
     }
 
     state.lastOperationBanner?.let { bannerText ->
-        val tint = if (state.isLastOperationError) YuzinTheme.colors.error else YuzinTheme.colors.success
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = tint.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, tint.copy(alpha = 0.5f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("training_lab_banner")
-        ) {
-            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (state.isLastOperationError) Icons.Default.Warning else Icons.Default.CheckCircle,
-                    contentDescription = null,
-                    tint = tint
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = bannerText,
-                    color = colors.textPrimary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(
-                    onClick = onDismissBanner,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Dismiss message", tint = colors.textSecondary)
-                }
-            }
-        }
+        YuzinStatusBanner(
+            title = if (state.isLastOperationError) "Training Lab Notice" else "Training Lab Updated",
+            message = bannerText,
+            severity = if (state.isLastOperationError) YuzinBannerSeverity.ERROR else YuzinBannerSeverity.SUCCESS,
+            onDismiss = onDismissBanner,
+            modifier = Modifier.testTag("training_lab_banner")
+        )
     }
 }
 
@@ -609,41 +535,30 @@ private fun TrainingLabErrorStateCard(
     onRetry: () -> Unit
 ) {
     val semantic = YuzinTheme.colors
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = semantic.errorContainer,
-        border = BorderStroke(1.dp, semantic.error),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(if (isPermissionDenied) "training_lab_permission_denied_card" else "training_lab_error_card")
+    YuzinSurfaceCard(
+        containerColor = semantic.errorContainer,
+        borderColor = semantic.error,
+        modifier = Modifier.testTag(if (isPermissionDenied) "training_lab_permission_denied_card" else "training_lab_error_card")
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = if (isPermissionDenied) "Authorization Required" else "Training Lab State Error",
-                color = semantic.error,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(text = message, color = semantic.onErrorContainer, fontSize = 12.sp)
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (isPermissionDenied) {
-                    Button(onClick = onSignIn, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Sign In")
-                    }
+        Text(
+            text = if (isPermissionDenied) "Authorization Required" else "Training Lab State Error",
+            color = semantic.error,
+            style = MaterialTheme.typography.titleMedium
+        )
+        Text(
+            text = message,
+            color = semantic.onErrorContainer,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isPermissionDenied) {
+                Button(onClick = onSignIn, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Sign In")
                 }
-                OutlinedButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Retry")
-                }
+            }
+            OutlinedButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Retry")
             }
         }
     }
-}
-
-@Composable
-private fun roleBadgeColor(role: TrainingRole) = when (role) {
-    TrainingRole.LAB_ADMIN -> YuzinTheme.colors.success
-    TrainingRole.USER_OWNER -> MaterialTheme.colorScheme.primary
-    TrainingRole.GUEST_READ_ONLY -> YuzinTheme.colors.warning
 }

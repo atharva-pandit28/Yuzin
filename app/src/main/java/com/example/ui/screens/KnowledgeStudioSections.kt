@@ -1,32 +1,52 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.domain.knowledge.studio.KnowledgeApprovalStatus
-import com.example.domain.knowledge.studio.KnowledgeChunkRecord
-import com.example.domain.knowledge.studio.KnowledgeDocumentRecord
 import com.example.domain.knowledge.studio.KnowledgeProcessingPipeline
 import com.example.domain.knowledge.studio.KnowledgeStudioUiState
 import com.example.domain.knowledge.studio.LiveFeedStatus
 import com.example.domain.knowledge.studio.PipelineJobStatus
-import com.example.domain.knowledge.studio.QualitySeverity
 import com.example.domain.training.TrainingRole
-import com.example.ui.theme.*
-import java.text.SimpleDateFormat
-import java.util.Date
+import com.example.ui.components.YuzinBadge
+import com.example.ui.components.YuzinMetricTile
+import com.example.ui.components.YuzinSurfaceCard
+import com.example.ui.screens.studio.AdvancedStudioMapper
+import com.example.ui.screens.studio.KnowledgeDocumentCard
+import com.example.ui.theme.YuzinComponentShapes
+import com.example.ui.theme.YuzinTheme
 import java.util.Locale
 
 @Composable
@@ -40,79 +60,133 @@ fun KnowledgeLibrarySection(
     onApproveDoc: (String) -> Unit,
     onRejectDoc: (String) -> Unit,
     onReprocessDoc: (String) -> Unit,
-    onDeleteDoc: (String) -> Unit
+    onDeleteDoc: (String) -> Unit,
+    onSelectCollection: (String) -> Unit = {},
+    onOpenManageCollections: () -> Unit = {},
+    onMoveDocToCollection: ((String, String) -> Unit)? = null
 ) {
-    val colors = LocalYuzinColors.current
     val canWrite = state.role != TrainingRole.GUEST_READ_ONLY
     val s = state.stats
 
-    // Stats card
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outline),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("knowledge_stats_card")
+    YuzinSurfaceCard(
+        modifier = Modifier.testTag("knowledge_stats_card")
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Knowledge Library Metrics",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "${AdvancedStudioMapper.formatBytesCompact(s.storedSourceBytes)} / ${AdvancedStudioMapper.formatBytesCompact(s.storageQuotaBytes)}",
+                style = YuzinTheme.typography.technical,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(YuzinTheme.spacing.xs)
+        ) {
+            YuzinMetricTile(
+                label = "Documents",
+                value = "${s.totalDocuments}",
+                subtitle = "${s.approvedDocuments} approved",
+                modifier = Modifier.weight(1f)
+            )
+            YuzinMetricTile(
+                label = "Published Chunks",
+                value = "${s.publishedChunks}",
+                subtitle = "${s.totalChunks} total",
+                modifier = Modifier.weight(1f)
+            )
+            YuzinMetricTile(
+                label = "Duplicates",
+                value = "${s.duplicateDocumentsCount}",
+                subtitle = "${s.pendingDocuments} pending",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(YuzinTheme.spacing.xs)) {
+            Button(
+                onClick = onOpenImport,
+                enabled = canWrite,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("knowledge_import_btn")
             ) {
-                Text("Knowledge Library Metrics", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text(
-                    "${formatBytes(s.storedSourceBytes)} / ${formatBytes(s.storageQuotaBytes)}",
-                    color = colors.textSecondary,
-                    fontSize = 11.sp
-                )
+                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Import Docs", style = MaterialTheme.typography.labelLarge)
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile("Documents", "${s.totalDocuments}", "${s.approvedDocuments} approved", Modifier.weight(1f))
-                MetricTile("Published Chunks", "${s.publishedChunks}", "${s.totalChunks} total", Modifier.weight(1f))
-                MetricTile("Duplicates", "${s.duplicateDocumentsCount}", "${s.pendingDocuments} pending", Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onOpenImport,
-                    enabled = canWrite,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("knowledge_import_btn")
-                ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Import Docs", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = onOpenExport,
-                    enabled = canWrite,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("knowledge_export_btn")
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Export JSONL", fontSize = 12.sp)
-                }
+            OutlinedButton(
+                onClick = onOpenExport,
+                enabled = canWrite,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("knowledge_export_btn")
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Export JSONL", style = MaterialTheme.typography.labelLarge)
             }
         }
     }
 
-    // Search & Filters
     OutlinedTextField(
         value = state.searchQuery,
         onValueChange = onSearchChange,
         label = { Text("Search approved knowledge (English / Hindi / Hinglish)") },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
         singleLine = true,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("knowledge_search_input")
     )
+
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.testTag("knowledge_collections_bar")
+    ) {
+        if (canWrite) {
+            item {
+                OutlinedButton(
+                    onClick = onOpenManageCollections,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("knowledge_manage_collections_btn")
+                ) {
+                    Text("Collections (${state.collections.size})", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+        item {
+            FilterChip(
+                selected = state.selectedCollectionFilter == "All",
+                onClick = { onSelectCollection("All") },
+                label = { Text("All (${s.totalDocuments})", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("knowledge_collection_chip_all")
+            )
+        }
+        items(state.collections) { col ->
+            FilterChip(
+                selected = state.selectedCollectionFilter == col.collectionId,
+                onClick = { onSelectCollection(col.collectionId) },
+                label = { Text("${col.name} (${col.documentCount})", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("knowledge_collection_chip_${col.collectionId}")
+            )
+        }
+    }
 
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         val domains = listOf("All") + KnowledgeProcessingPipeline.STUDIO_DOMAINS
@@ -120,7 +194,7 @@ fun KnowledgeLibrarySection(
             FilterChip(
                 selected = state.selectedDomainFilter == dom,
                 onClick = { onSelectDomain(dom) },
-                label = { Text(dom, fontSize = 11.sp) },
+                label = { Text(dom, style = MaterialTheme.typography.labelMedium) },
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("knowledge_domain_chip_${dom.lowercase(Locale.ROOT).replace(" ", "_").replace("&", "and")}")
@@ -134,48 +208,63 @@ fun KnowledgeLibrarySection(
             FilterChip(
                 selected = state.selectedLanguageFilter == lang,
                 onClick = { onSelectLanguage(lang) },
-                label = { Text(lang, fontSize = 11.sp) }
+                label = { Text(lang, style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.heightIn(min = 48.dp)
             )
         }
     }
 
-    // Live Search Results
     if (state.searchQuery.isNotBlank()) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = colors.surfaceVariant,
-            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f)),
+            shape = YuzinComponentShapes.Card,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("knowledge_search_results")
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.padding(YuzinTheme.spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(YuzinTheme.spacing.xs)
+            ) {
                 Text(
-                    "Search Matches (${state.searchResults.size})",
-                    color = colors.primary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    text = "Search Matches (${state.searchResults.size})",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
                 )
                 if (state.searchResults.isEmpty()) {
                     Text(
-                        "No approved indexed chunks matched '${state.searchQuery}'. Only approved documents are searchable.",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp
+                        text = "No approved indexed chunks matched '${state.searchQuery}'. Only approved documents are searchable.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
                     )
                 } else {
                     state.searchResults.take(8).forEach { hit ->
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = colors.surface,
+                            shape = YuzinComponentShapes.Chip,
+                            color = MaterialTheme.colorScheme.surface,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(hit.sourceAttribution, color = colors.primary, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
-                                Text(hit.chunk.content, color = colors.textPrimary, fontSize = 12.sp)
+                            Column(
+                                modifier = Modifier.padding(YuzinTheme.spacing.sm),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
                                 Text(
-                                    "Score ${"%.2f".format(Locale.US, hit.score)} • Lang=${hit.chunk.language} • Matched=${hit.matchedTerms.joinToString()}",
-                                    color = colors.textMuted,
-                                    fontSize = 10.sp
+                                    text = hit.sourceAttribution,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = hit.chunk.content,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "Score ${"%.2f".format(Locale.US, hit.score)} • Lang=${hit.chunk.language} • Matched=${hit.matchedTerms.joinToString()}",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = YuzinTheme.typography.technical
                                 )
                             }
                         }
@@ -185,17 +274,20 @@ fun KnowledgeLibrarySection(
         }
     }
 
-    // Document List filtered by domain & language
     val filteredDocs = state.documents.filter { doc ->
-        (state.selectedDomainFilter == "All" || doc.domainTitle.equals(state.selectedDomainFilter, ignoreCase = true)) &&
+        (state.selectedCollectionFilter == "All" || doc.datasetId.equals(state.selectedCollectionFilter, ignoreCase = true)) &&
+            (state.selectedDomainFilter == "All" || doc.domainTitle.equals(state.selectedDomainFilter, ignoreCase = true)) &&
             (state.selectedLanguageFilter == "All" || doc.language.equals(state.selectedLanguageFilter, ignoreCase = true))
     }
 
     if (filteredDocs.isEmpty()) {
         EmptyLabStateCard(
             title = "No Documents in View",
-            subtitle = if (canWrite) "Tap 'Import Docs' to ingest PDF, DOCX, TXT, Markdown, CSV, JSON, or JSONL files."
-            else "Sign in with Google to import documents. Only approved documents become searchable by Yuzin.",
+            subtitle = if (canWrite) {
+                "Tap 'Import Docs' to ingest PDF, DOCX, HTML, TXT, Markdown, CSV, JSON, or JSONL files."
+            } else {
+                "Sign in with Google to import documents. Only approved documents become searchable by Yuzin."
+            },
             tag = "knowledge_empty_card"
         )
     } else {
@@ -207,174 +299,12 @@ fun KnowledgeLibrarySection(
                 onApprove = { onApproveDoc(doc.docId) },
                 onReject = { onRejectDoc(doc.docId) },
                 onReprocess = { onReprocessDoc(doc.docId) },
-                onDelete = { onDeleteDoc(doc.docId) }
+                onDelete = { onDeleteDoc(doc.docId) },
+                collections = state.collections,
+                onMoveToCollection = onMoveDocToCollection?.let { moveFn ->
+                    { targetCol -> moveFn(doc.docId, targetCol) }
+                }
             )
-        }
-    }
-}
-
-@Composable
-private fun KnowledgeDocumentCard(
-    doc: KnowledgeDocumentRecord,
-    chunks: List<KnowledgeChunkRecord>,
-    canWrite: Boolean,
-    onApprove: () -> Unit,
-    onReject: () -> Unit,
-    onReprocess: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val colors = LocalYuzinColors.current
-    var expanded by remember { mutableStateOf(false) }
-    val hasBlocking = doc.validationIssues.any { it.severity == QualitySeverity.BLOCKING }
-    val semantic = YuzinTheme.colors
-    val statusColor = when (doc.approvalStatus) {
-        KnowledgeApprovalStatus.APPROVED -> semantic.success
-        KnowledgeApprovalStatus.PENDING_APPROVAL -> semantic.warning
-        KnowledgeApprovalStatus.REJECTED -> semantic.error
-        KnowledgeApprovalStatus.ARCHIVED -> semantic.textMuted
-    }
-    val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outline),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("knowledge_doc_card_${doc.docId}")
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(doc.title, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text(
-                        "${doc.domainTitle} • ${doc.topic} • ${doc.language}",
-                        color = colors.textSecondary,
-                        fontSize = 11.sp
-                    )
-                }
-                StatusChip(doc.approvalStatus.label, statusColor)
-            }
-
-            Text(
-                "Source: ${doc.source} • Author: ${doc.authorOrPublisher ?: "Unspecified"} • Date: ${doc.publicationDate ?: "Unspecified"}",
-                color = colors.textSecondary,
-                fontSize = 11.sp
-            )
-            Text(
-                "Format: ${doc.fileFormat.name} (${formatBytes(doc.fileSizeBytes)}) • Chunks: ${doc.chunkCount} • Quality: ${(doc.qualityScore * 100).toInt()}% (${doc.reliabilityTier.label}) • License: ${doc.license}",
-                color = colors.textMuted,
-                fontSize = 10.sp
-            )
-            Text(
-                "Dataset ${doc.datasetId} v${doc.datasetVersion} • Imported ${dateFmt.format(Date(doc.importDateMillis))} • SHA-256: ${doc.contentHashSha256.take(12)}...",
-                color = colors.textMuted,
-                fontSize = 10.sp
-            )
-
-            if (doc.duplicateOfDocId != null) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = YuzinTheme.colors.warningContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("knowledge_duplicate_badge_${doc.docId}")
-                ) {
-                    Text(
-                        "Duplicate/Overlap (${(doc.duplicateSimilarity * 100).toInt()}%) with doc ${doc.duplicateOfDocId}",
-                        color = YuzinTheme.colors.warning,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            if (doc.validationIssues.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    doc.validationIssues.forEach { issue ->
-                        val c = when (issue.severity) {
-                            QualitySeverity.BLOCKING -> YuzinTheme.colors.error
-                            QualitySeverity.WARNING -> YuzinTheme.colors.warning
-                            QualitySeverity.INFO -> colors.textSecondary
-                        }
-                        Text("• [${issue.severity.name}] ${issue.message}", color = c, fontSize = 11.sp)
-                    }
-                }
-            }
-
-            TextButton(
-                onClick = { expanded = !expanded },
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text(if (expanded) "Hide Chunks & Provenance" else "Inspect Chunks (${chunks.size})", fontSize = 11.sp)
-            }
-
-            if (expanded) {
-                chunks.take(3).forEach { chunk ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                "#${chunk.ordinal + 1} ${chunk.sectionTitle} (${if (chunk.isPublishedToIndex) "Indexed" else "Unpublished"})",
-                                color = colors.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp
-                            )
-                            Text(chunk.content, color = colors.textPrimary, fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-
-            if (canWrite) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (doc.approvalStatus != KnowledgeApprovalStatus.APPROVED) {
-                        Button(
-                            onClick = onApprove,
-                            enabled = !hasBlocking,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("knowledge_approve_btn_${doc.docId}")
-                        ) {
-                            Text("Approve", fontSize = 11.sp)
-                        }
-                    }
-                    if (doc.approvalStatus != KnowledgeApprovalStatus.REJECTED) {
-                        OutlinedButton(
-                            onClick = onReject,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("knowledge_reject_btn_${doc.docId}")
-                        ) {
-                            Text("Reject", fontSize = 11.sp)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = onReprocess,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("knowledge_reprocess_btn_${doc.docId}")
-                    ) {
-                        Text("Reprocess", fontSize = 11.sp)
-                    }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .testTag("knowledge_delete_btn_${doc.docId}")
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Securely Delete Document", tint = YuzinTheme.colors.error)
-                    }
-                }
-            }
         }
     }
 }
@@ -390,8 +320,8 @@ fun KnowledgeIngestionAndFeedsSection(
     onTogglePauseLiveSource: (String) -> Unit,
     onDeleteLiveSource: (String) -> Unit
 ) {
-    val colors = LocalYuzinColors.current
     val canWrite = state.role != TrainingRole.GUEST_READ_ONLY
+    val semantic = YuzinTheme.colors
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -399,10 +329,9 @@ fun KnowledgeIngestionAndFeedsSection(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            "Processing Queue & Import History (${state.jobs.size})",
-            color = colors.textPrimary,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp
+            text = "Processing Queue & Import History (${state.jobs.size})",
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleMedium
         )
         Button(
             onClick = onOpenImport,
@@ -411,7 +340,7 @@ fun KnowledgeIngestionAndFeedsSection(
                 .heightIn(min = 48.dp)
                 .testTag("knowledge_queue_import_btn")
         ) {
-            Text("Import", fontSize = 12.sp)
+            Text("Import", style = MaterialTheme.typography.labelLarge)
         }
     }
 
@@ -423,65 +352,65 @@ fun KnowledgeIngestionAndFeedsSection(
         )
     } else {
         state.jobs.forEach { job ->
-            val semantic = YuzinTheme.colors
             val jobColor = when (job.status) {
                 PipelineJobStatus.COMPLETED -> semantic.success
-                PipelineJobStatus.RUNNING, PipelineJobStatus.QUEUED -> semantic.primary
+                PipelineJobStatus.RUNNING, PipelineJobStatus.QUEUED -> MaterialTheme.colorScheme.primary
                 PipelineJobStatus.CANCELLED -> semantic.warning
                 PipelineJobStatus.FAILED -> semantic.error
             }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.outline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("knowledge_job_card_${job.jobId}")
+            YuzinSurfaceCard(
+                modifier = Modifier.testTag("knowledge_job_card_${job.jobId}")
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(job.fileName, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text(
-                                "${job.fileFormat.name} • ${formatBytes(job.fileSizeBytes)} • Stage ${job.currentStage.order}/12: ${job.currentStage.label}",
-                                color = colors.textSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-                        StatusChip(job.status.label, jobColor)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = job.fileName,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "${job.fileFormat.name} • ${AdvancedStudioMapper.formatBytesCompact(job.fileSizeBytes)} • Stage ${job.currentStage.order}/12: ${job.currentStage.label}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
-                    LinearProgressIndicator(
-                        progress = { (job.progressPercent.coerceIn(0, 100) / 100f) },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = jobColor
+                    YuzinBadge(
+                        label = job.status.label,
+                        containerColor = jobColor.copy(alpha = 0.14f),
+                        contentColor = jobColor
                     )
-                    job.errorMessage?.let { err ->
-                        Text(err, color = YuzinTheme.colors.error, fontSize = 11.sp)
-                    }
-                    if (canWrite) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!job.status.isTerminal) {
-                                OutlinedButton(
-                                    onClick = { onCancelJob(job.jobId) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("knowledge_cancel_job_btn_${job.jobId}")
-                                ) {
-                                    Text("Cancel", fontSize = 11.sp)
-                                }
-                            } else if (job.status == PipelineJobStatus.FAILED || job.status == PipelineJobStatus.CANCELLED) {
-                                OutlinedButton(
-                                    onClick = { onRetryJob(job.jobId) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("knowledge_retry_job_btn_${job.jobId}")
-                                ) {
-                                    Text("Retry (${job.retryCount})", fontSize = 11.sp)
-                                }
+                }
+                LinearProgressIndicator(
+                    progress = { (job.progressPercent.coerceIn(0, 100) / 100f) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = jobColor
+                )
+                job.errorMessage?.let { err ->
+                    Text(err, color = semantic.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (canWrite) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!job.status.isTerminal) {
+                            OutlinedButton(
+                                onClick = { onCancelJob(job.jobId) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("knowledge_cancel_job_btn_${job.jobId}")
+                            ) {
+                                Text("Cancel", style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else if (job.status == PipelineJobStatus.FAILED || job.status == PipelineJobStatus.CANCELLED) {
+                            OutlinedButton(
+                                onClick = { onRetryJob(job.jobId) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("knowledge_retry_job_btn_${job.jobId}")
+                            ) {
+                                Text("Retry (${job.retryCount})", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -490,24 +419,23 @@ fun KnowledgeIngestionAndFeedsSection(
         }
     }
 
-    HorizontalDivider(color = colors.outline, modifier = Modifier.padding(vertical = 4.dp))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 4.dp))
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
             Text(
-                "Live Information Sources (${state.liveSources.size})",
-                color = colors.textPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+                text = "Live Information Sources (${state.liveSources.size})",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium
             )
             Text(
-                "Provider adapter scaffolds only; remains NOT_CONNECTED until cloud connectors are configured.",
-                color = colors.textSecondary,
-                fontSize = 11.sp
+                text = "Provider adapter scaffolds only; remains NOT_CONNECTED until cloud connectors are configured.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
             )
         }
         Button(
@@ -517,7 +445,7 @@ fun KnowledgeIngestionAndFeedsSection(
                 .heightIn(min = 48.dp)
                 .testTag("knowledge_register_live_btn")
         ) {
-            Text("Add Source", fontSize = 12.sp)
+            Text("Add Source", style = MaterialTheme.typography.labelLarge)
         }
     }
 
@@ -530,57 +458,76 @@ fun KnowledgeIngestionAndFeedsSection(
     } else {
         state.liveSources.forEach { src ->
             val srcColor = when (src.status) {
-                LiveFeedStatus.NOT_CONNECTED, LiveFeedStatus.PAUSED -> YuzinTheme.colors.warning
-                LiveFeedStatus.RATE_LIMITED, LiveFeedStatus.ERROR -> YuzinTheme.colors.error
+                LiveFeedStatus.NOT_CONNECTED, LiveFeedStatus.PAUSED -> semantic.warning
+                LiveFeedStatus.RATE_LIMITED, LiveFeedStatus.ERROR -> semantic.error
             }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.outline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("knowledge_live_card_${src.sourceId}")
+            YuzinSurfaceCard(
+                modifier = Modifier.testTag("knowledge_live_card_${src.sourceId}")
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = src.name,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "${src.category.displayName} • ${src.endpointBaseUrl}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    YuzinBadge(
+                        label = src.status.label,
+                        containerColor = srcColor.copy(alpha = 0.14f),
+                        contentColor = srcColor
+                    )
+                }
+                Text(
+                    text = "Refresh ${src.refreshIntervalMinutes}m • Limit ${src.rateLimitPerHour}/hr • Freshness SLA ${src.freshnessSlaMinutes}m • ${src.licenseAndTerms}",
+                    color = semantic.textMuted,
+                    style = YuzinTheme.typography.technical
+                )
+                Text(
+                    text = src.statusNote,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (canWrite) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(src.name, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text("${src.category.displayName} • ${src.endpointBaseUrl}", color = colors.textSecondary, fontSize = 11.sp)
+                        OutlinedButton(
+                            onClick = { onProbeLiveSource(src.sourceId) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("knowledge_probe_live_btn_${src.sourceId}")
+                        ) {
+                            Text("Check Sync", style = MaterialTheme.typography.labelMedium)
                         }
-                        StatusChip(src.status.label, srcColor)
-                    }
-                    Text(
-                        "Refresh ${src.refreshIntervalMinutes}m • Limit ${src.rateLimitPerHour}/hr • Freshness SLA ${src.freshnessSlaMinutes}m • ${src.licenseAndTerms}",
-                        color = colors.textMuted,
-                        fontSize = 10.sp
-                    )
-                    Text(src.statusNote, color = colors.textSecondary, fontSize = 11.sp)
-                    if (canWrite) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(
-                                onClick = { onProbeLiveSource(src.sourceId) },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("knowledge_probe_live_btn_${src.sourceId}")
-                            ) {
-                                Text("Check Sync", fontSize = 11.sp)
-                            }
-                            OutlinedButton(
-                                onClick = { onTogglePauseLiveSource(src.sourceId) },
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text(if (src.status == LiveFeedStatus.PAUSED) "Resume" else "Pause", fontSize = 11.sp)
-                            }
-                            IconButton(
-                                onClick = { onDeleteLiveSource(src.sourceId) },
-                                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete Live Source", tint = YuzinTheme.colors.error)
-                            }
+                        OutlinedButton(
+                            onClick = { onTogglePauseLiveSource(src.sourceId) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = if (src.status == LiveFeedStatus.PAUSED) "Resume" else "Pause",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDeleteLiveSource(src.sourceId) },
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Delete Live Source",
+                                tint = semantic.error
+                            )
                         }
                     }
                 }

@@ -164,7 +164,11 @@ object ActionExecutor {
         nowMillis: Long
     ): ExecutionResult {
         val op = request.parameters["operation"]?.uppercase() ?: "CHECK"
-        val running = repository.getRunningTimersSync()
+        val ownerId = repository.activeOwnerId
+        val ownerTimers = repository.getTimersForOwnerSync(ownerId)
+        val running = ownerTimers.filter { it.status == "RUNNING" }
+        val paused = ownerTimers.filter { it.status == "PAUSED" }
+        val stateStore = com.example.data.local.Phase28_7StateStore.getInstance(context)
 
         // Mark any naturally expired timers complete so status is always truthful
         val stillRunning = mutableListOf<com.example.data.model.ActiveTimer>()
@@ -175,22 +179,40 @@ object ActionExecutor {
                 stillRunning.add(timer)
             }
         }
+        val activeTimers = stillRunning + paused
+        val labelQuery = request.parameters["label"].orEmpty().trim()
+        fun findTarget(candidates: List<com.example.data.model.ActiveTimer>): com.example.data.model.ActiveTimer? {
+            if (candidates.isEmpty()) return null
+            return if (labelQuery.isNotBlank()) {
+                candidates.find { it.label.contains(labelQuery, ignoreCase = true) }
+            } else {
+                candidates.first()
+            }
+        }
 
         return when (op) {
             "CHECK" -> {
-                if (stillRunning.isEmpty()) {
+                if (activeTimers.isEmpty()) {
                     ExecutionResult(
                         isSuccess = true,
                         message = "You have no active timers running right now."
                     )
                 } else {
-                    val summary = stillRunning.joinToString("\n") { t ->
-                        val remaining = (t.endTimeEpochMillis - nowMillis).coerceAtLeast(0L)
-                        "• ${t.label}: ${formatDuration(remaining)} remaining"
+                    val runtimeMap = stateStore.getTimerRecords(ownerId)
+                    val summary = activeTimers.joinToString("\n") { t ->
+                        val remaining = if (t.status == "PAUSED") {
+                            (runtimeMap[t.id]?.remainingWhenPausedMillis
+                                ?: (t.endTimeEpochMillis - t.startedAtEpochMillis))
+                                .coerceIn(0L, t.durationMillis)
+                        } else {
+                            (t.endTimeEpochMillis - nowMillis).coerceAtLeast(0L)
+                        }
+                        val stateTag = if (t.status == "PAUSED") " (paused)" else " remaining"
+                        "• ${t.label}: ${formatDuration(remaining)}$stateTag"
                     }
                     ExecutionResult(
                         isSuccess = true,
-                        message = if (stillRunning.size == 1) {
+                        message = if (stillRunning.size == 1 && paused.isEmpty()) {
                             val t = stillRunning.first()
                             val remaining = (t.endTimeEpochMillis - nowMillis).coerceAtLeast(0L)
                             "Timer \"${t.label}\" has ${formatDuration(remaining)} remaining."
@@ -200,19 +222,68 @@ object ActionExecutor {
                     )
                 }
             }
+            "PAUSE" -> {
+                val target = findTarget(stillRunning)
+                    ?: return ExecutionResult(isSuccess = false, message = "There is no running timer to pause.")
+                val remaining = (target.endTimeEpochMillis - nowMillis).coerceIn(0L, target.durationMillis)
+                stateStore.saveTimerPaused(ownerId, target.id, remaining, nowMillis)
+                repository.updateTimer(
+                    target.copy(
+                        startedAtEpochMillis = nowMillis,
+                        endTimeEpochMillis = nowMillis + remaining,
+                        status = "PAUSED"
+                    )
+                )
+                ProactiveManager.cancelTimerAlarm(context, target.id)
+                ExecutionResult(
+                    isSuccess = true,
+                    message = "Paused timer \"${target.label}\" with ${formatDuration(remaining)} remaining."
+                )
+            }
+            "RESUME" -> {
+                val target = findTarget(paused)
+                    ?: return ExecutionResult(isSuccess = false, message = "There is no paused timer to resume.")
+                val savedRemaining = stateStore.getTimerRecords(ownerId)[target.id]?.remainingWhenPausedMillis
+                    ?: (target.endTimeEpochMillis - target.startedAtEpochMillis)
+                val remaining = savedRemaining.coerceIn(1000L, target.durationMillis)
+                val newEnd = nowMillis + remaining
+                val resumed = target.copy(
+                    startedAtEpochMillis = newEnd - target.durationMillis,
+                    endTimeEpochMillis = newEnd,
+                    status = "RUNNING"
+                )
+                stateStore.clearTimerPausedOnResumeOrReset(ownerId, target.id, nowMillis)
+                repository.updateTimer(resumed)
+                ProactiveManager.scheduleTimerAlarm(context, resumed, nowMillis)
+                ExecutionResult(
+                    isSuccess = true,
+                    message = "Resumed timer \"${target.label}\" (${formatDuration(remaining)} remaining)."
+                )
+            }
+            "RESET" -> {
+                val target = findTarget(activeTimers.ifEmpty { ownerTimers })
+                    ?: return ExecutionResult(isSuccess = false, message = "No timer found to reset.")
+                val reset = target.copy(
+                    startedAtEpochMillis = nowMillis,
+                    endTimeEpochMillis = nowMillis + target.durationMillis,
+                    status = "RUNNING"
+                )
+                stateStore.clearTimerPausedOnResumeOrReset(ownerId, target.id, nowMillis)
+                repository.updateTimer(reset)
+                ProactiveManager.scheduleTimerAlarm(context, reset, nowMillis)
+                ExecutionResult(
+                    isSuccess = true,
+                    message = "Reset timer \"${target.label}\" to ${formatDuration(target.durationMillis)}."
+                )
+            }
             "CANCEL" -> {
-                if (stillRunning.isEmpty()) {
+                if (activeTimers.isEmpty()) {
                     return ExecutionResult(
                         isSuccess = false,
                         message = "There is no active timer running to cancel."
                     )
                 }
-                val labelQuery = request.parameters["label"].orEmpty().trim()
-                val target = if (labelQuery.isNotBlank()) {
-                    stillRunning.find { it.label.contains(labelQuery, ignoreCase = true) }
-                } else {
-                    stillRunning.first()
-                }
+                val target = findTarget(activeTimers)
                 if (target == null) {
                     return ExecutionResult(
                         isSuccess = false,

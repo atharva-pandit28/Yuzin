@@ -1,0 +1,72 @@
+from app.knowledge.chunker import DocumentChunker, DocumentNormalizer
+from app.knowledge.embeddings import (
+    CallableEmbeddingProvider,
+    EmbeddingProviderInterface,
+    UnconfiguredEmbeddingProvider,
+)
+from app.knowledge.engine import KnowledgeEngine, KnowledgeQuotaConfig
+from app.knowledge.evaluation import KnowledgeEvaluationAdapter, build_knowledge_eval_datasets
+from app.knowledge.models import (
+    DocumentFormat,
+    EmbeddingBatchResult,
+    EmbeddingStatus,
+    GroundedQueryPreview,
+    KnowledgeChunk,
+    KnowledgeCitation,
+    KnowledgeCollection,
+    KnowledgeContextBundle,
+    KnowledgeDocument,
+    KnowledgeIngestionResult,
+    KnowledgeState,
+    RetrievalSearchResponse,
+    RetrievedPassage,
+    SearchMode,
+    has_prompt_injection_signals,
+    redact_document_summary,
+)
+from app.knowledge.parsers import DocumentParserRegistry, ExtractedDocument, ExtractedSection
+from app.knowledge.retrieval import (
+    HybridRetrievalEngine,
+    KeywordSearchEngine,
+    KnowledgeContextBuilder,
+    RetrievalRankingEngine,
+    SemanticSearchEngine,
+    SourceCitationResolver,
+)
+
+__all__ = [
+    "CallableEmbeddingProvider",
+    "DocumentChunker",
+    "DocumentFormat",
+    "DocumentNormalizer",
+    "DocumentParserRegistry",
+    "EmbeddingBatchResult",
+    "EmbeddingProviderInterface",
+    "EmbeddingStatus",
+    "ExtractedDocument",
+    "ExtractedSection",
+    "GroundedQueryPreview",
+    "HybridRetrievalEngine",
+    "KeywordSearchEngine",
+    "KnowledgeChunk",
+    "KnowledgeCitation",
+    "KnowledgeCollection",
+    "KnowledgeContextBuilder",
+    "KnowledgeContextBundle",
+    "KnowledgeDocument",
+    "KnowledgeEngine",
+    "KnowledgeEvaluationAdapter",
+    "KnowledgeIngestionResult",
+    "KnowledgeQuotaConfig",
+    "KnowledgeState",
+    "RetrievalRankingEngine",
+    "RetrievalSearchResponse",
+    "RetrievedPassage",
+    "SearchMode",
+    "SemanticSearchEngine",
+    "SourceCitationResolver",
+    "UnconfiguredEmbeddingProvider",
+    "build_knowledge_eval_datasets",
+    "has_prompt_injection_signals",
+    "redact_document_summary",
+]
