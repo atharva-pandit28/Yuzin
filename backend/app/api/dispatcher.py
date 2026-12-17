@@ -87,6 +87,11 @@ class RequestDispatcher:
         evaluation_engine: Any = None,
         knowledge_engine: Any = None,
         memory_engine: Any = None,
+        conversation_intel_engine: Any = None,
+        agent_engine: Any = None,
+        research_engine: Any = None,
+        teacher_council_engine: Any = None,
+        model_adaptation_engine: Any = None,
     ) -> None:
         self.settings = settings
         self.token_verifier = token_verifier
@@ -102,9 +107,22 @@ class RequestDispatcher:
         self.evaluation_engine = evaluation_engine
         self.knowledge_engine = knowledge_engine
         self.memory_engine = memory_engine
+        self.conversation_intel_engine = conversation_intel_engine
+        self.agent_engine = agent_engine
+        self.research_engine = research_engine
+        self.teacher_council_engine = teacher_council_engine
+        self.model_adaptation_engine = model_adaptation_engine
 
     def shutdown(self, wait: bool = False) -> None:
         self.orchestrator.shutdown(wait=wait)
+        if self.agent_engine is not None:
+            self.agent_engine.shutdown(wait=wait)
+        if self.research_engine is not None:
+            self.research_engine.shutdown(wait=wait)
+        if self.teacher_council_engine is not None:
+            self.teacher_council_engine.shutdown(wait=wait)
+        if self.model_adaptation_engine is not None:
+            self.model_adaptation_engine.shutdown(wait=wait)
         self.registry.close()
         if self.storage is not None:
             self.storage.close()
@@ -137,11 +155,31 @@ class RequestDispatcher:
             memory_deleted = self.memory_engine.delete_user_memories(uid)
         elif self.storage is not None and self.storage.memory_store is not None:
             memory_deleted = self.storage.memory_store.delete_user_memories(uid)
+        conv_intel_cleared = 0
+        if self.conversation_intel_engine is not None:
+            conv_intel_cleared = self.conversation_intel_engine.clear_owner_state(uid)
+        agent_cleared = 0
+        if self.agent_engine is not None:
+            agent_cleared = self.agent_engine.clear_owner_state(uid)
+        research_cleared = 0
+        if self.research_engine is not None:
+            research_cleared = self.research_engine.clear_owner_state(uid)
+        teacher_council_cleared = 0
+        if self.teacher_council_engine is not None:
+            teacher_council_cleared = self.teacher_council_engine.clear_owner_state(uid)
+        model_adaptation_cleared = 0
+        if self.model_adaptation_engine is not None:
+            model_adaptation_cleared = self.model_adaptation_engine.clear_owner_state(uid)
         return {
             "usage_records_deleted": usage_deleted,
             "ownership_records_deleted": ownership_deleted,
             "eval_runs_deleted": eval_runs_deleted,
             "eval_approvals_deleted": eval_approvals_deleted,
+            "conversation_intel_states_deleted": conv_intel_cleared,
+            "agent_records_deleted": agent_cleared,
+            "research_records_deleted": research_cleared,
+            "teacher_council_records_deleted": teacher_council_cleared,
+            "model_adaptation_records_deleted": model_adaptation_cleared,
             **knowledge_deleted,
             **memory_deleted,
         }
@@ -450,6 +488,64 @@ class RequestDispatcher:
                     idempotency_key=req.header("Idempotency-Key"),
                 )
                 return self._json_response(200, memory_resp, base_headers)
+
+            if path.startswith("/v1/conversation-intel"):
+                intel_resp = self._handle_conversation_intel_routes(
+                    method=method,
+                    path=path,
+                    body=req.body,
+                    owner_uid=principal.uid,
+                )
+                return self._json_response(200, intel_resp, base_headers)
+
+            if path.startswith("/v1/agent"):
+                agent_resp = self._handle_agent_routes(
+                    method=method,
+                    path=path,
+                    raw_path=req.path,
+                    body=req.body,
+                    owner_uid=principal.uid,
+                    idempotency_key=req.header("Idempotency-Key"),
+                )
+                return self._json_response(200, agent_resp, base_headers)
+
+            if path.startswith("/v1/orchestration"):
+                orch_resp = self._handle_orchestration_routes(
+                    method=method,
+                    path=path,
+                    body=req.body,
+                    owner_uid=principal.uid,
+                )
+                return self._json_response(200, orch_resp, base_headers)
+
+            if path.startswith("/v1/research"):
+                research_resp = self._handle_research_routes(
+                    method=method,
+                    path=path,
+                    body=req.body,
+                    owner_uid=principal.uid,
+                )
+                return self._json_response(200, research_resp, base_headers)
+
+            if path.startswith("/v1/teacher-council"):
+                tc_resp = self._handle_teacher_council_routes(
+                    method=method,
+                    path=path,
+                    raw_path=req.path,
+                    body=req.body,
+                    owner_uid=principal.uid,
+                )
+                return self._json_response(200, tc_resp, base_headers)
+
+            if path.startswith("/v1/model-adaptation"):
+                ma_resp = self._handle_model_adaptation_routes(
+                    method=method,
+                    path=path,
+                    raw_path=req.path,
+                    body=req.body,
+                    owner_uid=principal.uid,
+                )
+                return self._json_response(200, ma_resp, base_headers)
 
             raise NotFoundError("ROUTE_NOT_FOUND", f"No route matches {method} {path}.")
 
@@ -1103,5 +1199,1090 @@ class RequestDispatcher:
                 raise BadRequestError("INVALID_EVAL_DATASET", str(exc)) from exc
 
         raise NotFoundError("ROUTE_NOT_FOUND", f"No route matches {method} {path}.")
+
+    def _handle_conversation_intel_routes(
+        self,
+        *,
+        method: str,
+        path: str,
+        body: bytes,
+        owner_uid: str,
+    ) -> dict[str, Any]:
+        if self.conversation_intel_engine is None:
+            raise ServiceUnavailableError(
+                "CONVERSATION_INTEL_UNAVAILABLE",
+                "Conversation intelligence engine is not enabled in this instance.",
+                retryable=False,
+            )
+
+        engine = self.conversation_intel_engine
+
+        if method == "GET" and path == "/v1/conversation-intel/status":
+            return engine.get_diagnostics(owner_uid)
+
+        if method == "GET" and path == "/v1/conversation-intel/diagnostics":
+            return engine.get_diagnostics(owner_uid)
+
+        if method == "GET" and path == "/v1/conversation-intel/personality-spec":
+            return {
+                "contract_version": "v1",
+                "personality_spec": engine.personality_spec.to_dict(),
+            }
+
+        if method == "POST" and path == "/v1/conversation-intel/analyze":
+            from app.schemas.contracts import ContextTurn
+
+            body_dict = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            user_msg = str(body_dict.get("message") or "").strip()
+            if not user_msg:
+                raise BadRequestError("MISSING_MESSAGE", "message is required.")
+            conv_id = str(body_dict.get("conversation_id") or "conv_preview").strip()
+            raw_hist = body_dict.get("history") or []
+            if not isinstance(raw_hist, list):
+                raise BadRequestError("INVALID_HISTORY", "history must be an array.")
+            turns: list[ContextTurn] = []
+            for h in raw_hist[-12:]:
+                if isinstance(h, dict):
+                    r = str(h.get("role") or "").strip().lower()
+                    c = str(h.get("content") or "").strip()
+                    if r in {"user", "assistant"} and c:
+                        turns.append(ContextTurn(role=r, content=c))
+            analysis = engine.analyze_only(
+                owner_uid=owner_uid,
+                conversation_id=conv_id,
+                user_message=user_msg,
+                history=tuple(turns),
+                preferred_language=body_dict.get("preferred_language"),
+                from_voice=bool(body_dict.get("from_voice", False)),
+                spoken_output=bool(body_dict.get("spoken_output", False)),
+                concise_requested=bool(body_dict.get("concise_requested", False)),
+            )
+            return {
+                "contract_version": "v1",
+                "conversation_id": conv_id,
+                "analysis": analysis.to_dict(),
+            }
+
+        if method == "POST" and path == "/v1/conversation-intel/correct-emotion":
+            from app.conversation_intel.models import EmotionCategory
+
+            body_dict = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            conv_id = str(body_dict.get("conversation_id") or "").strip()
+            if not conv_id:
+                raise BadRequestError("INVALID_CONVERSATION_ID", "conversation_id is required.")
+            raw_emo = str(body_dict.get("corrected_emotion") or "").strip().lower()
+            try:
+                emotion_cat = EmotionCategory(raw_emo)
+            except ValueError as exc:
+                raise BadRequestError("INVALID_EMOTION_CATEGORY", f"Unknown emotion category '{raw_emo}'.") from exc
+            note = str(body_dict.get("note") or "Explicit user emotion correction").strip()
+            return {
+                "contract_version": "v1",
+                **engine.record_user_emotion_correction(
+                    owner_uid=owner_uid,
+                    conversation_id=conv_id,
+                    corrected_emotion=emotion_cat,
+                    note=note,
+                ),
+            }
+
+        if method == "GET" and path == "/v1/conversation-intel/evaluate/datasets":
+            from app.conversation_intel.evaluation import EmotionalAndConversationEvaluationSuite
+
+            return {
+                "contract_version": "v1",
+                "datasets": EmotionalAndConversationEvaluationSuite().list_datasets(),
+            }
+
+        if method == "POST" and path == "/v1/conversation-intel/evaluate":
+            from app.conversation_intel.evaluation import EmotionalAndConversationEvaluationSuite
+
+            body_dict = (
+                parse_and_validate_json_body(body, max_body_bytes=self.settings.max_request_body_bytes)
+                if body.strip()
+                else {}
+            )
+            ds_ver = str(body_dict.get("dataset_version") or "phase34-dev-v1").strip()
+            try:
+                return EmotionalAndConversationEvaluationSuite().evaluate(dataset_version=ds_ver)
+            except ValueError as exc:
+                raise BadRequestError("INVALID_EVAL_DATASET", str(exc)) from exc
+
+        raise NotFoundError("ROUTE_NOT_FOUND", f"No route matches {method} {path}.")
+
+    def _handle_agent_routes(
+        self,
+        *,
+        method: str,
+        path: str,
+        raw_path: str,
+        body: bytes,
+        owner_uid: str,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        if self.agent_engine is None:
+            raise ServiceUnavailableError(
+                "AGENT_ENGINE_UNAVAILABLE",
+                "Agent orchestration engine is not enabled in this instance.",
+                retryable=False,
+            )
+
+        engine = self.agent_engine
+
+        if method == "GET" and path == "/v1/agent/diagnostics":
+            return engine.get_diagnostics(owner_uid)
+
+        if method == "GET" and path == "/v1/agent/tools":
+            return {"contract_version": "v1", "tools": engine.list_tools()}
+
+        if method == "POST" and path == "/v1/agent/classify":
+            body_dict = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            msg = str(body_dict.get("message") or "").strip()
+            res = engine.classify(
+                user_message=msg,
+                has_recent_context=bool(body_dict.get("has_recent_context", False)),
+                last_assistant_asked_confirmation=bool(
+                    body_dict.get("last_assistant_asked_confirmation", False)
+                ),
+            )
+            return {"contract_version": "v1", "classification": res.to_dict()}
+
+        if method == "POST" and path == "/v1/agent/plan":
+            body_dict = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            msg = str(body_dict.get("message") or "").strip()
+            conv_id = str(body_dict.get("conversation_id") or "conv_agent").strip()
+            assert_no_client_uid_spoofing(
+                owner_uid,
+                body_dict.get("owner_uid") or body_dict.get("uid"),
+            )
+            proposed = body_dict.get("proposed_steps")
+            out = engine.plan_only(
+                owner_uid=owner_uid,
+                conversation_id=conv_id,
+                user_message=msg,
+                proposed_steps=proposed,
+            )
+            return {"contract_version": "v1", **out}
+
+        if method == "GET" and path == "/v1/agent/tasks":
+            return {"contract_version": "v1", "tasks": engine.list_tasks(owner_uid)}
+
+        if method == "POST" and path == "/v1/agent/tasks":
+            body_dict = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            assert_no_client_uid_spoofing(
+                owner_uid,
+                body_dict.get("owner_uid") or body_dict.get("uid"),
+            )
+            msg = str(body_dict.get("message") or "").strip()
+            conv_id = str(body_dict.get("conversation_id") or "conv_agent").strip()
+            proposed = body_dict.get("proposed_steps")
+            auto_exec = bool(body_dict.get("auto_execute", True))
+            out = engine.submit_task(
+                owner_uid=owner_uid,
+                conversation_id=conv_id,
+                user_message=msg,
+                proposed_steps=proposed,
+                idempotency_key=idempotency_key or body_dict.get("idempotency_key"),
+                auto_execute=auto_exec,
+            )
+            return {"contract_version": "v1", **out}
+
+        if path.startswith("/v1/agent/tasks/"):
+            sub = path[len("/v1/agent/tasks/") :].strip("/")
+            if method == "GET" and "/" not in sub and sub:
+                return {"contract_version": "v1", "task": engine.get_task(owner_uid, sub)}
+            if method == "POST" and sub.endswith("/confirm"):
+                task_id = sub[: -len("/confirm")].strip("/")
+                body_dict = parse_and_validate_json_body(
+                    body, max_body_bytes=self.settings.max_request_body_bytes
+                )
+                assert_no_client_uid_spoofing(
+                    owner_uid,
+                    body_dict.get("owner_uid") or body_dict.get("uid"),
+                )
+                task_dict = engine.confirm_task(
+                    owner_uid=owner_uid,
+                    task_id=task_id,
+                    confirmation_id=str(body_dict.get("confirmation_id") or "").strip(),
+                    approved=bool(body_dict.get("approved", False)),
+                    approver_role=str(body_dict.get("approver_role") or "user"),
+                    proposed_by_model=bool(body_dict.get("proposed_by_model", False)),
+                )
+                return {"contract_version": "v1", "task": task_dict}
+            if method == "POST" and sub.endswith("/cancel"):
+                task_id = sub[: -len("/cancel")].strip("/")
+                return {"contract_version": "v1", "task": engine.cancel_task(owner_uid=owner_uid, task_id=task_id)}
+            if method == "POST" and sub.endswith("/retry"):
+                task_id = sub[: -len("/retry")].strip("/")
+                return {"contract_version": "v1", "task": engine.retry_task(owner_uid=owner_uid, task_id=task_id)}
+
+        if method == "GET" and path == "/v1/agent/evaluate/datasets":
+            from app.agent.evaluation import AgentEvaluationAdapter
+
+            return {"contract_version": "v1", "datasets": AgentEvaluationAdapter().list_datasets()}
+
+        if method == "POST" and path == "/v1/agent/evaluate":
+            from app.agent.evaluation import AgentEvaluationAdapter
+
+            body_dict = (
+                parse_and_validate_json_body(body, max_body_bytes=self.settings.max_request_body_bytes)
+                if body.strip()
+                else {}
+            )
+            ds_ver = str(body_dict.get("dataset_version") or "phase35-agent-dev-v1").strip()
+            try:
+                return AgentEvaluationAdapter().evaluate(dataset_version=ds_ver)
+            except ValueError as exc:
+                raise BadRequestError("INVALID_EVAL_DATASET", str(exc)) from exc
+
+        raise NotFoundError("ROUTE_NOT_FOUND", f"No route matches {method} {path}.")
+
+    def _handle_orchestration_routes(
+        self,
+        *,
+        method: str,
+        path: str,
+        body: bytes,
+        owner_uid: str,
+    ) -> dict[str, Any]:
+        if method == "GET" and path == "/v1/orchestration/inventory":
+            return {
+                **self.registry.build_unified_inventory(),
+                "usage_summary": self.usage_controller.get_user_summary(owner_uid),
+            }
+
+        if method == "GET" and path == "/v1/orchestration/models":
+            return {
+                "contract_version": "v1",
+                "models": [m.to_dict() for m in self.registry.model_registry.list_models()],
+            }
+
+        if method == "POST" and path == "/v1/orchestration/recommend":
+            from app.providers.routing import RoutingPolicyInput, TaskRoutingPolicyEngine
+
+            body_dict = (
+                parse_and_validate_json_body(body, max_body_bytes=self.settings.max_request_body_bytes)
+                if body.strip()
+                else {}
+            )
+            if not isinstance(body_dict, dict):
+                raise BadRequestError("INVALID_JSON", "Request body must be a JSON object.")
+            raw_caps = body_dict.get("required_capabilities") or ()
+            if not isinstance(raw_caps, list | tuple):
+                raise BadRequestError("INVALID_CAPABILITIES", "required_capabilities must be an array.")
+            policy_input = RoutingPolicyInput(
+                task_type=str(body_dict.get("task_type") or "general_conversation"),
+                required_capabilities=tuple(str(c) for c in raw_caps),
+                estimated_input_tokens=int(body_dict.get("estimated_input_tokens") or 512),
+                prefer_low_latency=bool(body_dict.get("prefer_low_latency", False)),
+                allow_paid_tiers=bool(body_dict.get("allow_paid_tiers", False)),
+                budget_remaining_ratio=float(body_dict.get("budget_remaining_ratio", 1.0)),
+                preferred_provider=body_dict.get("preferred_provider"),
+                preferred_model=body_dict.get("preferred_model"),
+                active_production_provider="gemini",
+                # Phase 36 safety lock: never enable silent auto-switching via HTTP request alone
+                allow_automatic_switching=False,
+                model_suggested_provider=body_dict.get("model_suggested_provider"),
+            )
+            decision = TaskRoutingPolicyEngine(
+                self.registry,
+                self.registry.model_registry,
+            ).evaluate(policy_input)
+            return decision.to_dict()
+
+        if method == "GET" and path == "/v1/orchestration/evaluate/datasets":
+            from app.evaluation.orchestration_eval import OrchestrationEvaluationAdapter
+
+            return {
+                "contract_version": "v1",
+                "datasets": OrchestrationEvaluationAdapter().list_datasets(),
+            }
+
+        if method == "POST" and path == "/v1/orchestration/evaluate":
+            from app.evaluation.orchestration_eval import OrchestrationEvaluationAdapter
+
+            body_dict = (
+                parse_and_validate_json_body(body, max_body_bytes=self.settings.max_request_body_bytes)
+                if body.strip()
+                else {}
+            )
+            ds_ver = str(body_dict.get("dataset_version") or "orchestration-dev-v1").strip()
+            try:
+                return OrchestrationEvaluationAdapter().evaluate(
+                    dataset_version=ds_ver,
+                    registry=self.registry,
+                )
+            except ValueError as exc:
+                raise BadRequestError("INVALID_EVAL_DATASET", str(exc)) from exc
+
+        raise NotFoundError("ROUTE_NOT_FOUND", f"No route matches {method} {path}.")
+
+    def _handle_research_routes(
+        self,
+        *,
+        method: str,
+        path: str,
+        body: bytes,
+        owner_uid: str,
+    ) -> dict[str, Any]:
+        if self.research_engine is None:
+            raise ServiceUnavailableError(
+                "RESEARCH_ENGINE_UNAVAILABLE",
+                "Research intelligence engine is not enabled in this instance.",
+                retryable=False,
+            )
+
+        engine = self.research_engine
+
+        if method == "GET" and path in {"/v1/research/status", "/v1/research/diagnostics"}:
+            return engine.get_diagnostics(owner_uid)
+
+        if method == "POST" and path == "/v1/research/investigate":
+            from app.schemas.contracts import ContextTurn
+
+            body_dict = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            assert_no_client_uid_spoofing(
+                owner_uid,
+                body_dict.get("owner_uid") or body_dict.get("uid"),
+            )
+            query_text = str(body_dict.get("query") or "").strip()
+            if not query_text:
+                raise BadRequestError("MISSING_QUERY", "query is required.")
+            raw_hist = body_dict.get("history") or []
+            turns: list[ContextTurn] = []
+            if isinstance(raw_hist, list):
+                for h in raw_hist[-8:]:
+                    if isinstance(h, dict):
+                        r = str(h.get("role") or "").strip().lower()
+                        c = str(h.get("content") or "").strip()
+                        if r in {"user", "assistant"} and c:
+                            turns.append(ContextTurn(role=r, content=c))
+            raw_supplied = body_dict.get("user_supplied_sources") or ()
+            supplied = tuple(s for s in raw_supplied if isinstance(s, dict)) if isinstance(raw_supplied, list) else ()
+            result = engine.investigate(
+                owner_uid=owner_uid,
+                query=query_text,
+                task_id=body_dict.get("task_id"),
+                history=tuple(turns),
+                active_topic_hint=body_dict.get("active_topic_hint"),
+                user_supplied_sources=supplied,
+                force_research=bool(body_dict.get("force_research", False)),
+                pre_cancelled=bool(body_dict.get("pre_cancelled", False)),
+            )
+            return result.to_dict()
+
+        if method == "POST" and path == "/v1/research/cancel":
+            body_dict = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            tid = str(body_dict.get("task_id") or "").strip()
+            if not tid:
+                raise BadRequestError("MISSING_TASK_ID", "task_id is required.")
+            try:
+                return {"contract_version": "v1", **engine.cancel_task(owner_uid, tid)}
+            except PermissionError as exc:
+                raise ForbiddenError("RESEARCH_FORBIDDEN", str(exc)) from exc
+
+        if method == "GET" and path == "/v1/research/proposals":
+            return {
+                "contract_version": "v1",
+                "proposals": [p.to_dict() for p in engine.list_proposals(owner_uid)],
+            }
+
+        if method == "POST" and path == "/v1/research/proposals/propose":
+            body_dict = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            tid = str(body_dict.get("task_id") or "").strip()
+            if not tid:
+                raise BadRequestError("MISSING_TASK_ID", "task_id is required.")
+            try:
+                prop = engine.propose_knowledge_ingestion(owner_uid, tid)
+                return {"contract_version": "v1", "proposal": prop.to_dict()}
+            except KeyError as exc:
+                raise NotFoundError("RESEARCH_TASK_NOT_FOUND", str(exc)) from exc
+            except PermissionError as exc:
+                raise ForbiddenError("RESEARCH_FORBIDDEN", str(exc)) from exc
+            except ValueError as exc:
+                raise BadRequestError("PROPOSAL_REJECTED", str(exc)) from exc
+
+        if method == "POST" and path == "/v1/research/proposals/approve":
+            body_dict = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            pid = str(body_dict.get("proposal_id") or "").strip()
+            if not pid:
+                raise BadRequestError("MISSING_PROPOSAL_ID", "proposal_id is required.")
+            try:
+                prop = engine.approve_knowledge_ingestion(
+                    owner_uid=owner_uid,
+                    proposal_id=pid,
+                    approved=bool(body_dict.get("approved", False)),
+                    collection_id=body_dict.get("collection_id"),
+                )
+                return {"contract_version": "v1", "proposal": prop.to_dict()}
+            except KeyError as exc:
+                raise NotFoundError("PROPOSAL_NOT_FOUND", str(exc)) from exc
+            except PermissionError as exc:
+                raise ForbiddenError("PROPOSAL_FORBIDDEN", str(exc)) from exc
+
+        if method == "GET" and path == "/v1/research/evaluate/datasets":
+            from app.research.evaluation import ResearchEvaluationEngine
+
+            return {
+                "contract_version": "v1",
+                "datasets": ResearchEvaluationEngine().list_datasets(),
+            }
+
+        if method == "POST" and path == "/v1/research/evaluate":
+            from app.research.evaluation import ResearchEvaluationEngine
+
+            body_dict = (
+                parse_and_validate_json_body(body, max_body_bytes=self.settings.max_request_body_bytes)
+                if body.strip()
+                else {}
+            )
+            ds_ver = str(body_dict.get("dataset_version") or "research-dev-v1").strip()
+            try:
+                return ResearchEvaluationEngine().evaluate(dataset_version=ds_ver)
+            except ValueError as exc:
+                raise BadRequestError("INVALID_EVAL_DATASET", str(exc)) from exc
+
+        raise NotFoundError("ROUTE_NOT_FOUND", f"No route matches {method} {path}.")
+
+    def _handle_teacher_council_routes(
+        self,
+        *,
+        method: str,
+        path: str,
+        raw_path: str,
+        body: bytes,
+        owner_uid: str,
+    ) -> dict[str, Any]:
+        if self.teacher_council_engine is None:
+            raise ServiceUnavailableError(
+                "TEACHER_COUNCIL_UNAVAILABLE",
+                "Teacher Council engine is not enabled in this instance.",
+                retryable=False,
+            )
+
+        from app.teacher_council.models import (
+            ExperimentStatus,
+            QualityStatus,
+            TeacherTaskKind,
+        )
+
+        engine = self.teacher_council_engine
+        query = parse_qs(urlsplit(raw_path).query)
+
+        def _json_obj() -> dict[str, Any]:
+            if not body.strip():
+                return {}
+            parsed = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            assert_no_client_uid_spoofing(
+                owner_uid,
+                parsed.get("owner_uid") or parsed.get("uid"),
+            )
+            return parsed
+
+        def _parse_float(raw: Any, default: float, field_name: str) -> float:
+            if raw is None:
+                return default
+            if isinstance(raw, bool):
+                raise BadRequestError("INVALID_NUMERIC_FIELD", f"Field '{field_name}' must be a valid number.")
+            try:
+                return float(raw)
+            except (TypeError, ValueError) as exc:
+                raise BadRequestError("INVALID_NUMERIC_FIELD", f"Field '{field_name}' must be a valid number.") from exc
+
+        if method == "GET" and path == "/v1/teacher-council/status":
+            return engine.get_status(owner_uid)
+
+        if method == "GET" and path == "/v1/teacher-council/providers":
+            return {
+                "contract_version": "v1",
+                **engine.teacher_registry.summary(),
+            }
+
+        if method == "GET" and path == "/v1/teacher-council/budget":
+            return {
+                "contract_version": "v1",
+                "budget": engine.cost_controller.get_summary(owner_uid),
+            }
+
+        if method == "PATCH" and path == "/v1/teacher-council/budget":
+            data = _json_obj()
+            engine.cost_controller.update_config(
+                owner_uid,
+                daily_budget_usd=(
+                    _parse_float(data.get("daily_budget_usd"), 0.0, "daily_budget_usd")
+                    if data.get("daily_budget_usd") is not None
+                    else None
+                ),
+                monthly_budget_usd=(
+                    _parse_float(data.get("monthly_budget_usd"), 0.0, "monthly_budget_usd")
+                    if data.get("monthly_budget_usd") is not None
+                    else None
+                ),
+                max_daily_requests=data.get("max_daily_requests"),
+                max_tokens_per_request=data.get("max_tokens_per_request"),
+                allow_private_conversation_learning=data.get("allow_private_conversation_learning"),
+            )
+            return {
+                "contract_version": "v1",
+                "budget": engine.cost_controller.get_summary(owner_uid),
+            }
+
+        if method == "POST" and path == "/v1/teacher-council/tasks/run":
+            data = _json_obj()
+            raw_kind = str(data.get("task_kind") or TeacherTaskKind.MULTI_TEACHER_COMPARISON.value).strip().upper()
+            try:
+                task_kind = TeacherTaskKind(raw_kind)
+            except ValueError as exc:
+                raise BadRequestError("INVALID_TASK_KIND", f"Unknown teacher task_kind '{raw_kind}'.") from exc
+            raw_teachers = data.get("teacher_ids")
+            teachers = (
+                tuple(str(t) for t in raw_teachers)
+                if isinstance(raw_teachers, list) and raw_teachers
+                else ("openai_teacher", "claude_teacher")
+            )
+            return engine.run_learning_task(
+                owner_uid=owner_uid,
+                prompt=str(data.get("prompt") or ""),
+                category=str(data.get("category") or "general_conversation"),
+                task_kind=task_kind,
+                teacher_ids=teachers,
+                language=str(data.get("language") or "en"),
+                requires_factual_verification=bool(data.get("requires_factual_verification", False)),
+                includes_private_conversation=bool(data.get("includes_private_conversation", False)),
+                explicit_user_opt_in=bool(data.get("explicit_user_opt_in", False)),
+                source_origin=str(data.get("source_origin") or "synthetic_learning_prompt"),
+                dataset_version=str(data.get("dataset_version") or "yuzin-sft-v1"),
+                auto_curate_top_candidate=bool(data.get("auto_curate_top_candidate", True)),
+                task_id=data.get("task_id"),
+                pre_cancelled=bool(data.get("pre_cancelled", False)),
+            )
+
+        if method == "POST" and path == "/v1/teacher-council/tasks/cancel":
+            data = _json_obj()
+            tid = str(data.get("task_id") or "").strip()
+            if not tid:
+                raise BadRequestError("MISSING_TASK_ID", "task_id is required.")
+            try:
+                return {"contract_version": "v1", **engine.coordinator.cancel_task(owner_uid, tid)}
+            except PermissionError as exc:
+                raise ForbiddenError("TEACHER_TASK_FORBIDDEN", str(exc)) from exc
+
+        if method == "GET" and path == "/v1/teacher-council/candidates":
+            items = engine.curation_engine.list_candidates(
+                owner_uid,
+                status=(query.get("status", [""])[0] or "").strip() or None,
+                category=(query.get("category", [""])[0] or "").strip() or None,
+                dataset_version=(query.get("dataset_version", [""])[0] or "").strip() or None,
+            )
+            return {"contract_version": "v1", "candidates": [c.to_dict() for c in items]}
+
+        if method == "POST" and path == "/v1/teacher-council/candidates/review":
+            data = _json_obj()
+            cid = str(data.get("candidate_id") or "").strip()
+            raw_dec = str(data.get("decision") or "").strip().upper()
+            try:
+                decision = QualityStatus(raw_dec)
+            except ValueError as exc:
+                raise BadRequestError("INVALID_QUALITY_DECISION", f"Unknown decision '{raw_dec}'.") from exc
+            assert_no_client_uid_spoofing(owner_uid, data.get("reviewer_uid"))
+            reviewer = str(data.get("reviewer_uid") or owner_uid)
+            updated = engine.curation_engine.review_candidate(
+                owner_uid=owner_uid,
+                candidate_id=cid,
+                reviewer_uid=reviewer,
+                decision=decision,
+                corrected_response=data.get("corrected_response"),
+                rejection_reason=data.get("rejection_reason"),
+            )
+            return {"contract_version": "v1", "candidate": updated.to_dict()}
+
+        if method == "GET" and path == "/v1/teacher-council/datasets":
+            ds_ver = (query.get("dataset_version", ["yuzin-sft-v1"])[0] or "yuzin-sft-v1").strip()
+            return {"contract_version": "v1", **engine.curation_engine.get_dataset_summary(owner_uid, ds_ver)}
+
+        if method == "GET" and path == "/v1/teacher-council/datasets/export":
+            ds_ver = (query.get("dataset_version", ["yuzin-sft-v1"])[0] or "yuzin-sft-v1").strip()
+            return {"contract_version": "v1", **engine.curation_engine.export_approved_jsonl(owner_uid, ds_ver)}
+
+        if method == "GET" and path == "/v1/teacher-council/experiments":
+            exps = engine.experiment_manager.list_experiments(owner_uid)
+            return {"contract_version": "v1", "experiments": [e.to_dict() for e in exps]}
+
+        if method == "POST" and path == "/v1/teacher-council/experiments":
+            data = _json_obj()
+            exp = engine.experiment_manager.create_experiment(
+                owner_uid=owner_uid,
+                name=str(data.get("name") or ""),
+                base_model_id=str(data.get("base_model_id") or "yuzin-candidate-7b"),
+                base_model_version=str(data.get("base_model_version") or "v1.0"),
+                dataset_version=str(data.get("dataset_version") or "yuzin-sft-v1"),
+                training_method=str(data.get("training_method") or "LORA"),
+                max_budget_usd=_parse_float(data.get("max_budget_usd"), 15.0, "max_budget_usd"),
+            )
+            return {"contract_version": "v1", "experiment": exp.to_dict()}
+
+        if method == "POST" and path == "/v1/teacher-council/experiments/dry-run":
+            data = _json_obj()
+            exp = engine.experiment_manager.run_dry_run_and_compare(
+                owner_uid=owner_uid,
+                experiment_id=str(data.get("experiment_id") or ""),
+                baseline_score=_parse_float(data.get("baseline_score"), 0.78, "baseline_score"),
+            )
+            return {"contract_version": "v1", "experiment": exp.to_dict()}
+
+        if method == "POST" and path == "/v1/teacher-council/experiments/status":
+            data = _json_obj()
+            raw_st = str(data.get("status") or "").strip().upper()
+            try:
+                target = ExperimentStatus(raw_st)
+            except ValueError as exc:
+                raise BadRequestError("INVALID_EXPERIMENT_STATUS", f"Unknown status '{raw_st}'.") from exc
+            exp = engine.experiment_manager.update_status(
+                owner_uid=owner_uid,
+                experiment_id=str(data.get("experiment_id") or ""),
+                target_status=target,
+                reason=str(data.get("reason") or ""),
+            )
+            return {"contract_version": "v1", "experiment": exp.to_dict()}
+
+        if method == "GET" and path == "/v1/teacher-council/models":
+            models = engine.model_registry.list_models(owner_uid)
+            return {"contract_version": "v1", "models": [m.to_dict() for m in models]}
+
+        if method == "POST" and path == "/v1/teacher-council/models":
+            data = _json_obj()
+            entry = engine.model_registry.register_candidate(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+                model_version=str(data.get("model_version") or ""),
+                base_model_id=str(data.get("base_model_id") or "yuzin-candidate-7b"),
+                experiment_id=str(data.get("experiment_id") or ""),
+                dataset_version=str(data.get("dataset_version") or "yuzin-sft-v1"),
+                deployment_target=str(data.get("deployment_target") or "staging_candidate"),
+            )
+            return {"contract_version": "v1", "model": entry.to_dict()}
+
+        if method == "POST" and path == "/v1/teacher-council/models/evaluate":
+            data = _json_obj()
+            aid = str(data.get("model_artifact_id") or "")
+            engine.model_registry.start_evaluation(owner_uid=owner_uid, model_artifact_id=aid)
+            entry = engine.model_registry.record_evaluation(
+                owner_uid=owner_uid,
+                model_artifact_id=aid,
+                eval_report_id=str(data.get("eval_report_id") or ""),
+                eval_overall_score=_parse_float(data.get("eval_overall_score"), 0.0, "eval_overall_score"),
+                safety_passed=bool(data.get("safety_passed", False)),
+                regression_passed=bool(data.get("regression_passed", False)),
+            )
+            return {"contract_version": "v1", "model": entry.to_dict()}
+
+        if method == "POST" and path == "/v1/teacher-council/models/submit-approval":
+            data = _json_obj()
+            entry = engine.model_registry.submit_for_human_approval(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+            )
+            return {"contract_version": "v1", "model": entry.to_dict()}
+
+        if method == "POST" and path == "/v1/teacher-council/models/approve":
+            data = _json_obj()
+            assert_no_client_uid_spoofing(owner_uid, data.get("approver_uid"))
+            entry = engine.model_registry.approve_promotion(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+                model_version=str(data.get("model_version") or ""),
+                eval_report_id=str(data.get("eval_report_id") or ""),
+                deployment_target=str(data.get("deployment_target") or ""),
+                approver_uid=owner_uid,
+                human_approved=bool(data.get("human_approved", False)),
+                approval_note=str(data.get("approval_note") or ""),
+            )
+            return {"contract_version": "v1", "model": entry.to_dict()}
+
+        if method == "POST" and path == "/v1/teacher-council/models/reject":
+            data = _json_obj()
+            assert_no_client_uid_spoofing(owner_uid, data.get("reviewer_uid"))
+            entry = engine.model_registry.reject_model(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+                reviewer_uid=owner_uid,
+                reason=str(data.get("reason") or ""),
+            )
+            return {"contract_version": "v1", "model": entry.to_dict()}
+
+        if method == "POST" and path == "/v1/teacher-council/models/deploy":
+            data = _json_obj()
+            entry = engine.model_registry.deploy_approved_model(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+            )
+            return {"contract_version": "v1", "model": entry.to_dict()}
+
+        if method == "POST" and path == "/v1/teacher-council/models/rollback":
+            data = _json_obj()
+            entry = engine.model_registry.rollback_model(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+                reason=str(data.get("reason") or ""),
+            )
+            return {"contract_version": "v1", "model": entry.to_dict()}
+
+        if method == "GET" and path == "/v1/teacher-council/scheduler":
+            return {"contract_version": "v1", **engine.scheduler.get_status(owner_uid)}
+
+        if method == "PATCH" and path == "/v1/teacher-council/scheduler":
+            data = _json_obj()
+            return {
+                "contract_version": "v1",
+                **engine.scheduler.configure(
+                    owner_uid,
+                    enabled=data.get("enabled"),
+                    paused=data.get("paused"),
+                    worker_configured=data.get("worker_configured"),
+                    schedule_hour_utc=data.get("schedule_hour_utc"),
+                    schedule_minute_utc=data.get("schedule_minute_utc"),
+                    max_teacher_requests_per_run=data.get("max_teacher_requests_per_run"),
+                    daily_spend_ceiling_usd=(
+                        _parse_float(data.get("daily_spend_ceiling_usd"), 1.0, "daily_spend_ceiling_usd")
+                        if data.get("daily_spend_ceiling_usd") is not None
+                        else None
+                    ),
+                    max_run_duration_seconds=(
+                        _parse_float(data.get("max_run_duration_seconds"), 120.0, "max_run_duration_seconds")
+                        if data.get("max_run_duration_seconds") is not None
+                        else None
+                    ),
+                    retry_limit=data.get("retry_limit"),
+                ),
+            }
+
+        if method == "POST" and path == "/v1/teacher-council/scheduler/pause":
+            return {"contract_version": "v1", **engine.scheduler.pause(owner_uid)}
+
+        if method == "POST" and path == "/v1/teacher-council/scheduler/resume":
+            return {"contract_version": "v1", **engine.scheduler.resume(owner_uid)}
+
+        if method == "POST" and path == "/v1/teacher-council/scheduler/run":
+            data = _json_obj()
+            report = engine.scheduler.run_once(
+                owner_uid=owner_uid,
+                dataset_version=str(data.get("dataset_version") or "yuzin-daily-sft-v1"),
+                run_date_utc=data.get("run_date_utc"),
+                force_new_cycle=bool(data.get("force_new_cycle", False)),
+            )
+            return {"contract_version": "v1", "report": report.to_dict()}
+
+        if method == "GET" and path == "/v1/teacher-council/report/daily":
+            reports = engine.scheduler.list_reports(owner_uid)
+            return {"contract_version": "v1", "reports": [r.to_dict() for r in reports]}
+
+        if method == "GET" and path == "/v1/teacher-council/evaluate/datasets":
+            return {"contract_version": "v1", "datasets": engine.eval_engine.list_datasets()}
+
+        if method == "POST" and path == "/v1/teacher-council/evaluate":
+            data = _json_obj()
+            return engine.eval_engine.evaluate(
+                dataset_version=str(data.get("dataset_version") or "teacher-council-dev-v1")
+            )
+
+        raise NotFoundError("ROUTE_NOT_FOUND", f"No route matches {method} {path}.")
+
+    def _handle_model_adaptation_routes(
+        self,
+        *,
+        method: str,
+        path: str,
+        raw_path: str,
+        body: bytes,
+        owner_uid: str,
+    ) -> dict[str, Any]:
+        if self.model_adaptation_engine is None:
+            raise ServiceUnavailableError(
+                "MODEL_ADAPTATION_UNAVAILABLE",
+                "Model Adaptation engine is not enabled in this instance.",
+                retryable=False,
+            )
+
+        from app.model_adaptation.models import AdaptationStrategyType
+
+        engine = self.model_adaptation_engine
+        query = parse_qs(urlsplit(raw_path).query)
+
+        def _json_obj() -> dict[str, Any]:
+            if not body.strip():
+                return {}
+            parsed = parse_and_validate_json_body(
+                body, max_body_bytes=self.settings.max_request_body_bytes
+            )
+            assert_no_client_uid_spoofing(
+                owner_uid,
+                parsed.get("owner_uid") or parsed.get("uid"),
+            )
+            return parsed
+
+        def _parse_float(raw: Any, default: float, field_name: str) -> float:
+            if raw is None:
+                return default
+            if isinstance(raw, bool):
+                raise BadRequestError("INVALID_NUMERIC_FIELD", f"Field '{field_name}' must be a valid number.")
+            try:
+                return float(raw)
+            except (TypeError, ValueError) as exc:
+                raise BadRequestError("INVALID_NUMERIC_FIELD", f"Field '{field_name}' must be a valid number.") from exc
+
+        def _parse_strategy(raw: Any, default: AdaptationStrategyType = AdaptationStrategyType.QLORA) -> AdaptationStrategyType:
+            if raw is None:
+                return default
+            val = str(raw).strip().upper()
+            try:
+                return AdaptationStrategyType(val)
+            except ValueError as exc:
+                raise BadRequestError("INVALID_STRATEGY", f"Unsupported adaptation strategy '{val}'.") from exc
+
+        if method == "GET" and path == "/v1/model-adaptation/status":
+            ds_ver = (query.get("dataset_version", ["yuzin-sft-v1"])[0] or "yuzin-sft-v1").strip()
+            return engine.get_status(owner_uid, dataset_version=ds_ver)
+
+        if method == "GET" and path == "/v1/model-adaptation/datasets/prepare":
+            ds_ver = (query.get("dataset_version", ["yuzin-sft-v1"])[0] or "yuzin-sft-v1").strip()
+            ratio = _parse_float(query.get("validation_ratio", ["0.2"])[0], 0.2, "validation_ratio")
+            bundle = engine.dataset_pipeline.prepare_dataset_bundle(
+                owner_uid=owner_uid,
+                dataset_version=ds_ver,
+                validation_ratio=ratio,
+            )
+            return {"contract_version": "v1", "dataset": bundle.to_dict(include_rows=False)}
+
+        if method == "GET" and path == "/v1/model-adaptation/datasets/export":
+            ds_ver = (query.get("dataset_version", ["yuzin-sft-v1"])[0] or "yuzin-sft-v1").strip()
+            prefix = (query.get("relative_prefix", [""])[0] or "").strip() or None
+            return {
+                "contract_version": "v1",
+                **engine.dataset_pipeline.export_splits_jsonl(
+                    owner_uid=owner_uid,
+                    dataset_version=ds_ver,
+                    relative_export_prefix=prefix,
+                ),
+            }
+
+        if method == "POST" and path == "/v1/model-adaptation/datasets/import":
+            data = _json_obj()
+            ds_ver = str(data.get("dataset_version") or "yuzin-sft-v1").strip()
+            rel_path = data.get("relative_path")
+            if rel_path is not None:
+                res = engine.dataset_pipeline.ingest_jsonl_from_sandbox_file(
+                    owner_uid=owner_uid,
+                    dataset_version=ds_ver,
+                    relative_path=str(rel_path),
+                    explicit_user_opt_in=bool(data.get("explicit_user_opt_in", False)),
+                )
+            else:
+                res = engine.dataset_pipeline.ingest_jsonl_rows(
+                    owner_uid=owner_uid,
+                    dataset_version=ds_ver,
+                    raw_jsonl=str(data.get("raw_jsonl") or ""),
+                    default_source_origin=str(data.get("default_source_origin") or "curated_import"),
+                    explicit_user_opt_in=bool(data.get("explicit_user_opt_in", False)),
+                )
+            return {"contract_version": "v1", **res}
+
+        if method == "GET" and path == "/v1/model-adaptation/models/catalog":
+            return {
+                "contract_version": "v1",
+                "models": [m.to_dict() for m in engine.model_catalog.list_models()],
+            }
+
+        if method == "POST" and path == "/v1/model-adaptation/models/compatibility":
+            data = _json_obj()
+            rep = engine.model_catalog.assess_compatibility(
+                model_id=str(data.get("model_id") or "qwen2.5-7b-instruct"),
+                task_domain=str(data.get("task_domain") or "general_conversation"),
+                target_language=str(data.get("target_language") or "en"),
+                commercial_required=bool(data.get("commercial_required", True)),
+                available_vram_gb=_parse_float(data.get("available_vram_gb"), 0.0, "available_vram_gb"),
+            )
+            return {"contract_version": "v1", "compatibility": rep.to_dict()}
+
+        if method == "POST" and path == "/v1/model-adaptation/strategy/recommend":
+            data = _json_obj()
+            return engine.recommend_strategy_for_model(
+                owner_uid=owner_uid,
+                model_id=str(data.get("model_id") or "qwen2.5-7b-instruct"),
+                dataset_version=str(data.get("dataset_version") or "yuzin-sft-v1"),
+                knowledge_update_only=bool(data.get("knowledge_update_only", False)),
+                has_verified_preference_pairs=bool(data.get("has_verified_preference_pairs", False)),
+                synthetic_rewards_verified=bool(data.get("synthetic_rewards_verified", False)),
+            )
+
+        if method == "POST" and path == "/v1/model-adaptation/hardware/assess":
+            data = _json_obj()
+            return engine.assess_hardware_and_cost(
+                owner_uid=owner_uid,
+                model_id=str(data.get("model_id") or "qwen2.5-7b-instruct"),
+                strategy=_parse_strategy(data.get("strategy")),
+                dataset_version=str(data.get("dataset_version") or "yuzin-sft-v1"),
+                target_environment=str(data.get("target_environment") or "host_container"),
+                epochs=int(data.get("epochs") or 2),
+            )
+
+        if method == "GET" and path == "/v1/model-adaptation/experiments":
+            exps = engine.experiment_manager.list_experiments(owner_uid)
+            return {"contract_version": "v1", "experiments": [e.to_dict() for e in exps]}
+
+        if method == "POST" and path == "/v1/model-adaptation/experiments":
+            data = _json_obj()
+            exp = engine.experiment_manager.create_experiment(
+                owner_uid=owner_uid,
+                name=str(data.get("name") or ""),
+                base_model_id=str(data.get("base_model_id") or "qwen2.5-7b-instruct"),
+                dataset_version=str(data.get("dataset_version") or "yuzin-sft-v1"),
+                strategy=_parse_strategy(data.get("strategy")),
+                max_budget_usd=_parse_float(data.get("max_budget_usd"), 15.0, "max_budget_usd"),
+                max_steps=int(data.get("max_steps") or 200),
+                learning_rate=_parse_float(data.get("learning_rate"), 2e-4, "learning_rate"),
+                lora_rank=int(data.get("lora_rank") or 16),
+                epochs=int(data.get("epochs") or 2),
+            )
+            return {"contract_version": "v1", "experiment": exp.to_dict()}
+
+        if method == "POST" and path == "/v1/model-adaptation/experiments/approve":
+            data = _json_obj()
+            assert_no_client_uid_spoofing(owner_uid, data.get("approver_uid"))
+            exp = engine.experiment_manager.approve_execution(
+                owner_uid=owner_uid,
+                experiment_id=str(data.get("experiment_id") or ""),
+                approver_uid=owner_uid,
+                human_approved=bool(data.get("human_approved", False)),
+            )
+            return {"contract_version": "v1", "experiment": exp.to_dict()}
+
+        if method == "POST" and path == "/v1/model-adaptation/experiments/run":
+            data = _json_obj()
+            exp = engine.experiment_manager.run_controlled_execution(
+                owner_uid=owner_uid,
+                experiment_id=str(data.get("experiment_id") or ""),
+                allow_dry_run_only=bool(data.get("allow_dry_run_only", True)),
+            )
+            return {"contract_version": "v1", "experiment": exp.to_dict()}
+
+        if method == "POST" and path == "/v1/model-adaptation/experiments/cancel":
+            data = _json_obj()
+            exp = engine.experiment_manager.cancel_experiment(
+                owner_uid=owner_uid,
+                experiment_id=str(data.get("experiment_id") or ""),
+                reason=str(data.get("reason") or ""),
+            )
+            return {"contract_version": "v1", "experiment": exp.to_dict()}
+
+        if method == "POST" and path == "/v1/model-adaptation/evaluate":
+            data = _json_obj()
+            report = engine.evaluation_engine.evaluate_baseline_vs_candidate(
+                owner_uid=owner_uid,
+                experiment_id=str(data.get("experiment_id") or ""),
+                baseline_model_id=str(data.get("baseline_model_id") or "qwen2.5-7b-instruct"),
+                candidate_model_id=str(data.get("candidate_model_id") or "yuzin-candidate-lora"),
+                candidate_artifact_id=data.get("candidate_artifact_id"),
+                independent_evaluator_id=str(data.get("independent_evaluator_id") or "phase31_deterministic_eval_judge"),
+                split=str(data.get("split") or "held_out"),
+            )
+            return {"contract_version": "v1", "report": report.to_dict()}
+
+        if method == "GET" and path == "/v1/model-adaptation/candidates":
+            items = engine.candidate_registry.list_candidates(owner_uid)
+            return {"contract_version": "v1", "candidates": [c.to_dict() for c in items]}
+
+        if method == "POST" and path == "/v1/model-adaptation/candidates/register":
+            data = _json_obj()
+            exp = engine.experiment_manager.get_experiment(owner_uid, str(data.get("experiment_id") or ""))
+            cand = engine.candidate_registry.register_candidate(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+                model_version=str(data.get("model_version") or ""),
+                experiment=exp,
+                artifact_sha256=str(data.get("artifact_sha256") or ""),
+                deployment_target=str(data.get("deployment_target") or "staging_candidate"),
+            )
+            return {"contract_version": "v1", "candidate": cand.to_dict()}
+
+        if method == "POST" and path == "/v1/model-adaptation/candidates/verify-checksum":
+            data = _json_obj()
+            res = engine.candidate_registry.verify_artifact_checksum(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+                observed_sha256=str(data.get("observed_sha256") or ""),
+            )
+            return {"contract_version": "v1", **res}
+
+        if method == "POST" and path == "/v1/model-adaptation/candidates/approve":
+            data = _json_obj()
+            assert_no_client_uid_spoofing(owner_uid, data.get("approver_uid"))
+            cand = engine.candidate_registry.approve_promotion(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+                model_version=str(data.get("model_version") or ""),
+                eval_report_id=str(data.get("eval_report_id") or ""),
+                deployment_target=str(data.get("deployment_target") or "staging_candidate"),
+                approver_uid=owner_uid,
+                human_approved=bool(data.get("human_approved", False)),
+                approval_note=str(data.get("approval_note") or ""),
+            )
+            return {"contract_version": "v1", "candidate": cand.to_dict()}
+
+        if method == "POST" and path == "/v1/model-adaptation/candidates/deploy":
+            data = _json_obj()
+            cand = engine.candidate_registry.deploy_approved_candidate(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+            )
+            return {"contract_version": "v1", "candidate": cand.to_dict()}
+
+        if method == "POST" and path == "/v1/model-adaptation/candidates/rollback":
+            data = _json_obj()
+            cand = engine.candidate_registry.rollback_candidate(
+                owner_uid=owner_uid,
+                model_artifact_id=str(data.get("model_artifact_id") or ""),
+                reason=str(data.get("reason") or ""),
+            )
+            return {"contract_version": "v1", "candidate": cand.to_dict()}
+
+        if method == "GET" and path == "/v1/model-adaptation/specialization":
+            ds_ver = (query.get("dataset_version", ["yuzin-sft-v1"])[0] or "yuzin-sft-v1").strip()
+            cands = engine.candidate_registry.list_candidates(owner_uid)
+            profiles = engine.specialization_planner.build_specialization_profiles(
+                owner_uid=owner_uid,
+                dataset_version=ds_ver,
+                registered_candidate_count=len(cands),
+            )
+            return {
+                "contract_version": "v1",
+                "profiles": [p.to_dict() for p in profiles],
+                "adapter_architecture": engine.specialization_planner.compare_adapter_architectures().to_dict(),
+            }
+
+        raise NotFoundError("ROUTE_NOT_FOUND", f"No route matches {method} {path}.")
+
+
+
+
 
 

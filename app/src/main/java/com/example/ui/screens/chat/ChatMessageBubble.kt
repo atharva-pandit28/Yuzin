@@ -65,6 +65,7 @@ fun ChatMessageBubble(
     onRetry: (() -> Unit)?,
     onReplay: () -> Unit,
     onCopy: () -> Unit,
+    onProposeResearchKnowledge: ((ChatMessageItemUi) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val message = item.message
@@ -83,6 +84,7 @@ fun ChatMessageBubble(
             onRetry = onRetry,
             onReplay = onReplay,
             onCopy = onCopy,
+            onProposeResearchKnowledge = onProposeResearchKnowledge,
             modifier = modifier
         )
     }
@@ -142,12 +144,14 @@ private fun AssistantMessageBlock(
     onRetry: (() -> Unit)?,
     onReplay: () -> Unit,
     onCopy: () -> Unit,
+    onProposeResearchKnowledge: ((ChatMessageItemUi) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val message = item.message
     val semantic = YuzinTheme.colors
     val context = LocalContext.current
     var showCitationDetails by remember(message.id) { mutableStateOf(false) }
+    var expandAllSources by remember(message.id) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -185,6 +189,13 @@ private fun AssistantMessageBlock(
                                 icon = Icons.Rounded.Public,
                                 label = "Web grounded",
                                 tint = semantic.secondary
+                            )
+                        }
+                        message.researchStatus == "UNAVAILABLE" || message.researchStatus == "NO_RESULTS" -> {
+                            AssistantContextChip(
+                                icon = Icons.Rounded.CloudOff,
+                                label = "Unverified / Unavailable",
+                                tint = semantic.warning
                             )
                         }
                         message.researchStatus == "DEVICE_ACTION" -> {
@@ -239,13 +250,30 @@ private fun AssistantMessageBlock(
 
                 // Grounded Web Sources (only validated http/https URLs)
                 if (item.safeSources.isNotEmpty()) {
+                    val displayedSources = if (expandAllSources) item.safeSources else item.safeSources.take(2)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Sources",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        item.safeSources.take(4).forEach { src ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Sources (${item.safeSources.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (item.safeSources.size > 2) {
+                                TextButton(
+                                    onClick = { expandAllSources = !expandAllSources },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("chat_sources_expand_btn_${message.id}")
+                                ) {
+                                    Text(if (expandAllSources) "Show fewer" else "View all (${item.safeSources.size})")
+                                }
+                            }
+                        }
+                        displayedSources.forEach { src ->
                             val metaTag = buildString {
                                 if (src.domain.isNotBlank()) append(src.domain)
                                 if (!src.publicationDate.isNullOrBlank()) {
@@ -301,6 +329,29 @@ private fun AssistantMessageBlock(
                                         }
                                     }
                                 }
+                            }
+                        }
+                        if (onProposeResearchKnowledge != null) {
+                            OutlinedButton(
+                                onClick = { onProposeResearchKnowledge(item) },
+                                shape = YuzinComponentShapes.Chip,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(
+                                        if (item.isLatestAssistant) "chat_save_research_knowledge_btn"
+                                        else "chat_save_research_knowledge_btn_${message.id}"
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.LibraryBooks,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Save to Knowledge Library",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
                             }
                         }
                     }

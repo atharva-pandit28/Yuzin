@@ -13,14 +13,26 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -29,9 +41,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +55,8 @@ import com.example.data.model.ConversationMessage
 import com.example.domain.contacts.ContactLookupService
 import com.example.domain.training.behaviour.FeedbackRating
 import com.example.domain.wake.WakeServiceStatus
+import com.example.ui.screens.chat.AgentActionConfirmationDialog
+import com.example.ui.screens.chat.AgentTaskProgressCard
 import com.example.ui.screens.chat.ChatBannerSlot
 import com.example.ui.screens.chat.ChatComposerBar
 import com.example.ui.screens.chat.ChatMessageList
@@ -98,6 +116,8 @@ fun ChatScreen(
     val behaviourTrainingState by viewModel.behaviourTrainingState.collectAsStateWithLifecycle()
     val inputText by viewModel.composerText.collectAsStateWithLifecycle()
     val isVoiceOverlayVisible by viewModel.isVoiceOverlayVisible.collectAsStateWithLifecycle()
+    val agentUiState by viewModel.agentUiState.collectAsStateWithLifecycle()
+    val researchUiState by viewModel.researchUiState.collectAsStateWithLifecycle()
 
     var showChatConflictsDialog by remember { mutableStateOf(false) }
     var showQuickToolsSheet by remember { mutableStateOf(false) }
@@ -367,6 +387,61 @@ fun ChatScreen(
                 )
             }
 
+            agentUiState.activeTask?.let { task ->
+                AgentTaskProgressCard(
+                    task = task,
+                    onReviewConfirmation = { viewModel.openAgentConfirmationModal() },
+                    onCancelTask = { viewModel.cancelActiveAgentTask() },
+                    onRetryTask = { viewModel.retryActiveAgentTask() },
+                    onDismiss = { viewModel.dismissAgentTaskCard() }
+                )
+            }
+
+            if (!researchUiState.stage.isTerminal) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = com.example.ui.theme.YuzinComponentShapes.Chip,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("chat_research_progress_pill")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = "Active research stage",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = researchUiState.stage.displayLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (researchUiState.isCancellable) {
+                            TextButton(
+                                onClick = { viewModel.cancelActiveResearch() },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("chat_research_cancel_button")
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    }
+                }
+            }
+
             ChatMessageList(
                 messageItems = messageUiItems,
                 listState = listState,
@@ -407,6 +482,15 @@ fun ChatScreen(
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     clipboard?.setPrimaryClip(ClipData.newPlainText("Yuzin Message", msg.text))
                     Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                },
+                researchStage = researchUiState.stage,
+                onProposeResearchKnowledge = { item ->
+                    viewModel.proposeResearchToKnowledgeLibrary(
+                        title = item.precedingUserPrompt ?: "Verified Research Note",
+                        summaryMarkdown = item.message.text,
+                        sources = item.safeSources,
+                        taskId = "chat_msg_${item.message.id}"
+                    )
                 },
                 modifier = Modifier
                     .weight(1f)
@@ -489,6 +573,17 @@ fun ChatScreen(
                 Toast.makeText(context, "Feedback saved locally", Toast.LENGTH_SHORT).show()
             }
         )
+    }
+
+    if (agentUiState.showConfirmationModal) {
+        agentUiState.activeTask?.pendingConfirmation?.let { confirmation ->
+            AgentActionConfirmationDialog(
+                confirmation = confirmation,
+                onConfirm = { viewModel.confirmAgentTaskStep() },
+                onDecline = { viewModel.declineAgentTaskStep() },
+                onDismiss = { viewModel.closeAgentConfirmationModal() }
+            )
+        }
     }
 
     if (!isVoiceOverlayHostedExternally) {

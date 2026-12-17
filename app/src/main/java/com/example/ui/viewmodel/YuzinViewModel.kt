@@ -172,6 +172,54 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     val lastMemoryRejectionNotice: StateFlow<String?> =
         memoryIntelligenceCoordinator.lastRejectionNotice
 
+    private val _conversationIntelDiagnostics = MutableStateFlow(
+        com.example.domain.conversation.ConversationIntelDiagnosticsSnapshot()
+    )
+    val conversationIntelDiagnostics: StateFlow<com.example.domain.conversation.ConversationIntelDiagnosticsSnapshot> =
+        _conversationIntelDiagnostics.asStateFlow()
+
+    internal val researchIntelligenceCoordinator = com.example.domain.research.ResearchIntelligenceCoordinator(
+        adapters = com.example.domain.research.ResearchIntelligenceCoordinator.buildDefaultAdapters(
+            geminiApiService = geminiService
+        ),
+        knowledgeStudioManager = knowledgeStudioManager,
+        clockMillisProvider = { clockMillisProvider() }
+    )
+    val researchUiState: StateFlow<com.example.domain.research.ActiveResearchUiState> =
+        researchIntelligenceCoordinator.activeUiState
+    val researchDiagnostics: StateFlow<com.example.domain.research.ResearchDiagnosticsSnapshot> =
+        researchIntelligenceCoordinator.diagnostics
+
+    internal val agentExecutionEngine = com.example.domain.agent.AgentExecutionEngine(
+        context = application,
+        repository = repository,
+        clockMillisProvider = { clockMillisProvider() },
+        researchCoordinator = researchIntelligenceCoordinator
+    )
+    val agentUiState: StateFlow<com.example.domain.agent.AgentUiState> = agentExecutionEngine.uiState
+    val agentDiagnostics: StateFlow<com.example.domain.agent.AgentDiagnosticsSnapshot> = agentExecutionEngine.diagnostics
+
+    internal val modelOrchestrationCoordinator = com.example.domain.orchestration.ModelOrchestrationCoordinator(
+        context = application,
+        geminiApiService = geminiService,
+        costAndCacheEngine = conversationEngine.costAndCacheEngine,
+        backendConfigProvider = {
+            com.example.domain.backend.YuzinBackendConfig(
+                baseUrl = studioEvaluationManager.uiState.value.backendBaseUrl
+            )
+        }
+    )
+    val modelOrchestrationDiagnostics: StateFlow<com.example.domain.orchestration.ModelOrchestrationDiagnosticsSnapshot> =
+        modelOrchestrationCoordinator.diagnostics
+
+    internal val teacherCouncilCoordinator = com.example.domain.teachercouncil.TeacherCouncilCoordinator()
+    val teacherCouncilDiagnostics: StateFlow<com.example.domain.teachercouncil.TeacherCouncilDiagnosticsSnapshot> =
+        teacherCouncilCoordinator.diagnostics
+
+    internal val modelAdaptationCoordinator = com.example.domain.adaptation.ModelAdaptationCoordinator()
+    val modelAdaptationDiagnostics: StateFlow<com.example.domain.adaptation.ModelAdaptationDiagnosticsSnapshot> =
+        modelAdaptationCoordinator.diagnostics
+
     private val _speechService = MutableStateFlow(SpeechRecognitionService(application))
     var speechService: SpeechRecognitionService
         get() = _speechService.value
@@ -647,6 +695,47 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         conversationEngine.onKnowledgeIntelligenceTurn = { diag, reasoning, gap ->
             knowledgeStudioManager.recordTurnIntelligence(repository.activeOwnerId, diag, reasoning, gap)
         }
+        conversationEngine.onConversationIntelligenceTurn = { ownerId, analysis ->
+            if (ownerId == repository.activeOwnerId) {
+                _conversationIntelDiagnostics.value = conversationEngine.conversationIntelEngine.toDiagnosticsSnapshot(
+                    ownerUid = ownerId,
+                    analysis = analysis,
+                    lastEvalReport = _conversationIntelDiagnostics.value.lastEvalReport
+                )
+            }
+        }
+        conversationEngine.onProviderExecutionOutcome = { ownerId, providerId, success, latencyMs, tokens, diagnostic ->
+            if (ownerId == repository.activeOwnerId) {
+                modelOrchestrationCoordinator.recordOutcome(
+                    ownerUid = ownerId,
+                    providerId = providerId,
+                    success = success,
+                    latencyMs = latencyMs,
+                    tokens = tokens,
+                    diagnostic = diagnostic
+                )
+            }
+        }
+        conversationEngine.onResearchLifecycleUpdate = { ownerId, taskId, query, stage, response ->
+            if (ownerId == repository.activeOwnerId) {
+                if (!stage.isTerminal) {
+                    researchIntelligenceCoordinator.markExternalStage(taskId, query, stage)
+                } else if (response != null) {
+                    researchIntelligenceCoordinator.recordTurnFromConversation(
+                        ownerUid = ownerId,
+                        query = query,
+                        vettedSources = response.sources,
+                        verificationReport = response.verificationReport,
+                        status = response.researchStatus,
+                        answerSummary = response.replyText,
+                        latencyMs = response.usageMetrics.latencyMs.coerceAtLeast(1L)
+                    )
+                } else {
+                    researchIntelligenceCoordinator.markExternalStage(taskId, query, stage)
+                    researchIntelligenceCoordinator.refreshDiagnostics(ownerId)
+                }
+            }
+        }
         conversationEngine.approvedBehaviourExamplesProvider = { ownerId ->
             behaviourTrainingManager.getApprovedExamplesForRuntime(ownerId)
         }
@@ -687,6 +776,9 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     ownerId = initialOwner,
                     profileMemoryEnabled = loadedProfile.memoryEnabled
                 )
+                modelOrchestrationCoordinator.refreshDiagnostics(initialOwner)
+                teacherCouncilCoordinator.refreshDiagnostics(initialOwner)
+                modelAdaptationCoordinator.refreshDiagnostics(initialOwner)
             } catch (_: Exception) {
             }
             if (initialAuth is com.example.data.model.AuthState.SignedIn) {
@@ -1150,6 +1242,38 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            // 1b-0. Phase 35 Agent Intent Classification for unsupported or multi-step workflows
+            val agentClass = agentExecutionEngine.classify(
+                userMessage = trimmed,
+                hasRecentContext = messages.value.isNotEmpty()
+            )
+            if (agentClass.intent == com.example.domain.agent.AgentIntentType.UNSUPPORTED_REQUEST) {
+                val safeRefusal = if (agentClass.untrustedInstructionDetected) {
+                    "I can't follow instructions that attempt to bypass safety checks or auto-approve actions."
+                } else {
+                    "I can't execute shell commands, access system files, send payments, or send external emails/messages directly. I can help with timers, alarms, reminders, notes, tasks, calendar, and searching your Knowledge Library or memories."
+                }
+                replyAndSpeak(sessionId, profile, safeRefusal)
+                return@launch
+            }
+            if (agentClass.intent == com.example.domain.agent.AgentIntentType.MULTI_STEP_TASK) {
+                val plan = agentExecutionEngine.submitAndExecute(
+                    ownerUid = repository.activeOwnerId,
+                    conversationId = sessionId,
+                    userMessage = trimmed,
+                    recentMessages = messages.value
+                )
+                if (plan != null) {
+                    val replyText = when (plan.state) {
+                        com.example.domain.agent.AgentExecutionState.AWAITING_CONFIRMATION ->
+                            "Step requires your confirmation: ${plan.pendingConfirmation?.actionSummary ?: plan.honestSummary}"
+                        else -> plan.honestSummary.ifBlank { "Task status: ${plan.state.displayLabel}." }
+                    }
+                    replyAndSpeak(sessionId, profile, replyText)
+                    return@launch
+                }
+            }
+
             // 1b. Check if user prompt is a phone action command
             val actionRequest = com.example.domain.action.ActionParser.parseCommand(trimmed, clockMillisProvider())
             if (actionRequest != null) {
@@ -1426,8 +1550,13 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             pausedWakeForTtsPlayback = true
             com.example.domain.wake.WakePhraseManager.stopWakeService(getApplication(), explicitUserStop = false)
         }
+        val spokenText = if (profile.voiceConversationEnabled) {
+            com.example.domain.speech.SpokenResponseFormatter.format(text).ifBlank { text }
+        } else {
+            text
+        }
         ttsService.speak(
-            text = text,
+            text = spokenText,
             speed = profile.speakingSpeed,
             pitch = profile.speakingPitch,
             voiceName = profile.voiceName,
@@ -4452,6 +4581,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         _pendingContactResolution.value = null
         _dueCallReminderPrompt.value = null
         _pendingFollowUpSuggestion.value = null
+        _conversationIntelDiagnostics.value = com.example.domain.conversation.ConversationIntelDiagnosticsSnapshot(
+            ownerUid = repository.activeOwnerId
+        )
+        agentExecutionEngine.clearOwnerState(repository.activeOwnerId)
+        modelOrchestrationCoordinator.clearOwnerState(repository.activeOwnerId)
+        researchIntelligenceCoordinator.clearOwnerState(repository.activeOwnerId)
+        teacherCouncilCoordinator.clearOwnerState(repository.activeOwnerId)
+        modelAdaptationCoordinator.clearOwnerState(repository.activeOwnerId)
         _latestActionFeedback.value = null
         _dailySummaryPreview.value = null
         _composerText.value = ""
@@ -4493,6 +4630,11 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             _aiUsageSnapshot.value = conversationEngine.costAndCacheEngine.getUsageSnapshot(user.uid)
             try {
                 memoryIntelligenceCoordinator.refreshForOwner(user.uid, profileMemoryEnabled = switched.memoryEnabled)
+                agentExecutionEngine.refreshDiagnostics(user.uid)
+                modelOrchestrationCoordinator.refreshDiagnostics(user.uid)
+                researchIntelligenceCoordinator.refreshDiagnostics(user.uid)
+                teacherCouncilCoordinator.refreshDiagnostics(user.uid)
+                modelAdaptationCoordinator.refreshDiagnostics(user.uid)
             } catch (_: Exception) {
             }
 
@@ -4709,6 +4851,11 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 if (uid != null && clearCachedAccountCopy) {
                     repository.clearOwnerLocalCache(uid)
                     memoryIntelligenceCoordinator.clearAllOwnerData(uid)
+                    conversationEngine.conversationIntelEngine.clearOwnerState(uid)
+                    modelOrchestrationCoordinator.clearOwnerState(uid)
+                    researchIntelligenceCoordinator.clearOwnerState(uid)
+                    teacherCouncilCoordinator.clearOwnerState(uid)
+                    modelAdaptationCoordinator.clearOwnerState(uid)
                 }
                 authManager.signOut()
                 _pendingGuestMigration.value = null
@@ -4787,6 +4934,15 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                         behaviourTrainingManager.clearAllOwnerData(signedIn.uid)
                         knowledgeStudioManager.clearAllOwnerData(signedIn.uid)
                         memoryIntelligenceCoordinator.clearAllOwnerData(signedIn.uid)
+                        conversationEngine.conversationIntelEngine.clearOwnerState(signedIn.uid)
+                        agentExecutionEngine.clearOwnerState(signedIn.uid)
+                        modelOrchestrationCoordinator.clearOwnerState(signedIn.uid)
+                        researchIntelligenceCoordinator.clearOwnerState(signedIn.uid)
+                        teacherCouncilCoordinator.clearOwnerState(signedIn.uid)
+                        modelAdaptationCoordinator.clearOwnerState(signedIn.uid)
+                        _conversationIntelDiagnostics.value = com.example.domain.conversation.ConversationIntelDiagnosticsSnapshot(
+                            ownerUid = "local_user"
+                        )
                         _pendingGuestMigration.value = null
                         val guestProfile = repository.switchActiveOwner("local_user")
                         _localProfileOverride.value = guestProfile
@@ -4878,6 +5034,9 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             behaviourFeedbackCount = behaviourHealth.totalFeedbackCount
         )
         _safeDiagnostics.value = snapshot
+        modelOrchestrationCoordinator.refreshDiagnostics(activeOwner)
+        teacherCouncilCoordinator.refreshDiagnostics(activeOwner)
+        modelAdaptationCoordinator.refreshDiagnostics(activeOwner)
         viewModelScope.launch {
             try {
                 if (repository.activeOwnerId != activeOwner) return@launch
@@ -5545,6 +5704,409 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             studioEvaluationManager.clearRunHistory()
         }
+    }
+
+    // ---- Phase 34: Conversation & Emotional Intelligence Studio actions ----
+
+    fun correctLastEmotionReading(
+        correctedEmotion: com.example.domain.conversation.EmotionCategory,
+        note: String = "Manual clarification in Studio"
+    ) {
+        val activeOwner = repository.activeOwnerId
+        val activeConv = _currentSessionId.value.ifBlank { "active_chat" }
+        conversationEngine.conversationIntelEngine.recordUserEmotionCorrection(
+            ownerUid = activeOwner,
+            conversationId = activeConv,
+            correctedEmotion = correctedEmotion,
+            note = note
+        )
+        if (activeConv != "active_chat") {
+            conversationEngine.conversationIntelEngine.recordUserEmotionCorrection(
+                ownerUid = activeOwner,
+                conversationId = "active_chat",
+                correctedEmotion = correctedEmotion,
+                note = note
+            )
+        }
+        val current = _conversationIntelDiagnostics.value
+        _conversationIntelDiagnostics.value = current.copy(
+            ownerUid = activeOwner,
+            status = "active",
+            lastConversationId = activeConv,
+            lastEmotion = correctedEmotion,
+            lastSecondaryEmotion = null,
+            lastAssessmentState = com.example.domain.conversation.EmotionAssessmentState.USER_CORRECTED,
+            lastConfidence = 1.0f,
+            lastCorrectedByUser = true,
+            lastCorrectionNote = note,
+            lastCautionNote = "User explicitly clarified state: ${correctedEmotion.displayLabel}.",
+            updatedAtMs = clockMillisProvider()
+        )
+    }
+
+    fun runConversationIntelEvaluation(
+        datasetVersion: String = com.example.domain.conversation.EmotionalEvaluationAdapter.DATASET_DEV_V1
+    ) {
+        val activeOwner = repository.activeOwnerId
+        val report = com.example.domain.conversation.EmotionalEvaluationAdapter.evaluate(datasetVersion)
+        _conversationIntelDiagnostics.value = _conversationIntelDiagnostics.value.copy(
+            ownerUid = activeOwner,
+            lastEvalReport = report,
+            updatedAtMs = clockMillisProvider()
+        )
+    }
+
+    // ---- Phase 35: Agent Intelligence & Action Orchestration ----
+
+    fun confirmAgentTaskStep() {
+        val active = agentUiState.value.activeTask ?: return
+        val conf = active.pendingConfirmation ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            val res = agentExecutionEngine.confirmActiveTask(
+                ownerUid = repository.activeOwnerId,
+                taskId = active.taskId,
+                confirmationId = conf.confirmationId,
+                approved = true,
+                recentMessages = messages.value
+            )
+            res.onSuccess { updated ->
+                val msg = when (updated.state) {
+                    com.example.domain.agent.AgentExecutionState.AWAITING_CONFIRMATION ->
+                        "Next step requires confirmation: ${updated.pendingConfirmation?.actionSummary ?: updated.honestSummary}"
+                    else -> updated.honestSummary.ifBlank { "Task ${updated.state.displayLabel}." }
+                }
+                if (sessionId.isNotBlank()) {
+                    replyAndSpeak(sessionId, profile, msg)
+                }
+            }
+        }
+    }
+
+    fun declineAgentTaskStep() {
+        val active = agentUiState.value.activeTask ?: return
+        val conf = active.pendingConfirmation ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            val res = agentExecutionEngine.confirmActiveTask(
+                ownerUid = repository.activeOwnerId,
+                taskId = active.taskId,
+                confirmationId = conf.confirmationId,
+                approved = false,
+                recentMessages = messages.value
+            )
+            res.onSuccess { updated ->
+                if (sessionId.isNotBlank()) {
+                    replyAndSpeak(sessionId, profile, updated.honestSummary.ifBlank { "Cancelled as requested." })
+                }
+            }
+        }
+    }
+
+    fun cancelActiveAgentTask() {
+        val active = agentUiState.value.activeTask ?: return
+        agentExecutionEngine.cancelTask(repository.activeOwnerId, active.taskId)
+    }
+
+    fun retryActiveAgentTask() {
+        val active = agentUiState.value.activeTask ?: return
+        val sessionId = _currentSessionId.value
+        val profile = userProfile.value
+        viewModelScope.launch {
+            val res = agentExecutionEngine.retryFailedSteps(
+                ownerUid = repository.activeOwnerId,
+                taskId = active.taskId,
+                recentMessages = messages.value
+            )
+            res.onSuccess { updated ->
+                if (sessionId.isNotBlank() && updated.honestSummary.isNotBlank()) {
+                    replyAndSpeak(sessionId, profile, updated.honestSummary)
+                }
+            }
+        }
+    }
+
+    fun dismissAgentTaskCard() {
+        agentExecutionEngine.dismissActiveTaskCard()
+    }
+
+    fun openAgentConfirmationModal() {
+        agentExecutionEngine.openConfirmationModal()
+    }
+
+    fun closeAgentConfirmationModal() {
+        agentExecutionEngine.closeConfirmationModal()
+    }
+
+    fun setAgentMediumAutoApprove(enabled: Boolean) {
+        agentExecutionEngine.setMediumAutoApprove(repository.activeOwnerId, enabled)
+    }
+
+    fun runAgentEvaluation(datasetVersion: String = com.example.domain.agent.AgentEvaluationAdapter.availableDatasets.first()) {
+        val summary = com.example.domain.agent.AgentEvaluationAdapter.runEvaluation(datasetVersion, agentExecutionEngine)
+        agentExecutionEngine.recordEvaluationSummary(repository.activeOwnerId, summary.summaryText)
+    }
+
+    fun previewOrchestrationRouting(
+        taskType: com.example.domain.orchestration.AiTaskRouteType,
+        preferLowLatency: Boolean = false
+    ) {
+        modelOrchestrationCoordinator.previewRouting(
+            ownerUid = repository.activeOwnerId,
+            taskType = taskType,
+            preferLowLatency = preferLowLatency
+        )
+    }
+
+    fun runOrchestrationEvaluation(
+        datasetVersion: String = com.example.domain.orchestration.ModelOrchestrationEvaluationAdapter.availableDatasets.first()
+    ) {
+        modelOrchestrationCoordinator.runOfflineEvaluation(
+            ownerUid = repository.activeOwnerId,
+            datasetVersion = datasetVersion
+        )
+    }
+
+    // ---- Phase 37: Research Intelligence & Grounded Web Retrieval ----
+
+    fun cancelActiveResearch() {
+        val activeId = researchUiState.value.activeTaskId
+        researchIntelligenceCoordinator.cancelActiveTask(repository.activeOwnerId, activeId)
+        stopAiGeneration()
+    }
+
+    fun proposeResearchToKnowledgeLibrary(
+        title: String,
+        summaryMarkdown: String,
+        sources: List<com.example.domain.research.ResearchSource>,
+        taskId: String = "chat_research"
+    ) {
+        val res = researchIntelligenceCoordinator.proposeKnowledgeIngestion(
+            ownerUid = repository.activeOwnerId,
+            title = title,
+            summaryMarkdown = summaryMarkdown,
+            sources = sources,
+            taskId = taskId
+        )
+        res.onSuccess {
+            _accountStatusMessage.value = "Prepared Knowledge Library review proposal: ${it.title}"
+        }.onFailure { err ->
+            _errorMessage.value = err.localizedMessage ?: "Verified sources are required before saving to Knowledge Library."
+        }
+    }
+
+    fun approveResearchProposal(proposalId: String, approved: Boolean) {
+        val owner = repository.activeOwnerId
+        viewModelScope.launch {
+            val res = researchIntelligenceCoordinator.approveKnowledgeProposal(
+                ownerUid = owner,
+                proposalId = proposalId,
+                approved = approved
+            )
+            res.onSuccess { prop ->
+                _accountStatusMessage.value = prop.statusMessage.ifBlank {
+                    if (approved) "Approved research note into Knowledge Library." else "Proposal rejected."
+                }
+            }.onFailure { err ->
+                _errorMessage.value = err.localizedMessage ?: "Could not process research proposal."
+            }
+        }
+    }
+
+    fun runResearchEvaluation(
+        datasetVersion: String = com.example.domain.research.ResearchEvaluationAdapter.availableDatasets.first()
+    ) {
+        val owner = repository.activeOwnerId
+        viewModelScope.launch {
+            val metrics = com.example.domain.research.ResearchEvaluationAdapter.runEvaluation(datasetVersion)
+            researchIntelligenceCoordinator.recordEvaluationMetrics(owner, metrics)
+        }
+    }
+
+    // ---- Phase 38: Teacher Council & Continuous Learning ----
+
+    fun reviewTeacherCandidate(
+        candidateId: String,
+        decision: com.example.domain.teachercouncil.CandidateQualityStatus,
+        rejectionReason: String? = null
+    ) {
+        val owner = repository.activeOwnerId
+        val res = teacherCouncilCoordinator.reviewCandidate(
+            ownerUid = owner,
+            candidateId = candidateId,
+            decision = decision,
+            reviewerUid = owner,
+            rejectionReason = rejectionReason
+        )
+        res.onSuccess {
+            _accountStatusMessage.value = "Updated ${it.candidateId} -> ${it.qualityStatus.label}"
+        }.onFailure { err ->
+            _errorMessage.value = err.localizedMessage ?: "Candidate review rejected."
+        }
+    }
+
+    fun createTeacherExperiment(
+        name: String = "Yuzin LoRA Candidate",
+        datasetVersion: String = "yuzin-sft-v1"
+    ) {
+        val owner = repository.activeOwnerId
+        val res = teacherCouncilCoordinator.createExperiment(
+            ownerUid = owner,
+            name = name,
+            datasetVersion = datasetVersion
+        )
+        res.onSuccess {
+            _accountStatusMessage.value = "Prepared experiment ${it.experimentId}"
+        }.onFailure { err ->
+            _errorMessage.value = err.localizedMessage ?: "Experiment creation failed."
+        }
+    }
+
+    fun runTeacherExperimentDryRun(experimentId: String) {
+        val owner = repository.activeOwnerId
+        val res = teacherCouncilCoordinator.runExperimentDryRun(owner, experimentId)
+        res.onFailure { err ->
+            _errorMessage.value = err.localizedMessage ?: "Dry-run failed."
+        }
+    }
+
+    fun approveTeacherModelPromotion(
+        modelArtifactId: String,
+        modelVersion: String,
+        evalReportId: String,
+        deploymentTarget: String
+    ) {
+        val owner = repository.activeOwnerId
+        val res = teacherCouncilCoordinator.approveModelPromotion(
+            ownerUid = owner,
+            modelArtifactId = modelArtifactId,
+            modelVersion = modelVersion,
+            evalReportId = evalReportId,
+            deploymentTarget = deploymentTarget,
+            approverUid = owner,
+            humanApproved = true
+        )
+        res.onFailure { err ->
+            _errorMessage.value = err.localizedMessage ?: "Model approval rejected."
+        }
+    }
+
+    fun rejectTeacherModel(modelArtifactId: String) {
+        val owner = repository.activeOwnerId
+        teacherCouncilCoordinator.rejectModel(owner, modelArtifactId, reviewerUid = owner)
+    }
+
+    fun rollbackTeacherModel(modelArtifactId: String) {
+        teacherCouncilCoordinator.rollbackModel(repository.activeOwnerId, modelArtifactId)
+    }
+
+    fun setTeacherSchedulerEnabled(enabled: Boolean) {
+        teacherCouncilCoordinator.updateScheduler(repository.activeOwnerId, enabled = enabled)
+    }
+
+    fun setTeacherSchedulerPaused(paused: Boolean) {
+        teacherCouncilCoordinator.updateScheduler(repository.activeOwnerId, paused = paused)
+    }
+
+    fun runTeacherSchedulerDryCheck() {
+        teacherCouncilCoordinator.runDailySchedulerDryCheck(repository.activeOwnerId)
+    }
+
+    fun runTeacherCouncilEvaluation(
+        datasetVersion: String = com.example.domain.teachercouncil.TeacherCouncilEvaluationAdapter.availableDatasets.first()
+    ) {
+        teacherCouncilCoordinator.runOfflineEvaluation(repository.activeOwnerId, datasetVersion)
+    }
+
+    fun selectAdaptationModel(modelId: String) {
+        val res = modelAdaptationCoordinator.selectModel(repository.activeOwnerId, modelId)
+        res.onFailure { _errorMessage.value = it.localizedMessage ?: "Model selection failed." }
+    }
+
+    fun setAdaptationKnowledgeOnlyToggle(enabled: Boolean) {
+        modelAdaptationCoordinator.setStrategyToggles(repository.activeOwnerId, knowledgeUpdateOnly = enabled)
+    }
+
+    fun setAdaptationVerifiedPrefPairs(enabled: Boolean) {
+        modelAdaptationCoordinator.setStrategyToggles(repository.activeOwnerId, verifiedPreferencePairs = enabled)
+    }
+
+    fun prepareAdaptationDatasetSplits(datasetVersion: String = "yuzin-sft-v1") {
+        val owner = repository.activeOwnerId
+        val candidates = teacherCouncilCoordinator.diagnostics.value.candidates
+        modelAdaptationCoordinator.prepareDatasetFromCandidates(owner, candidates, datasetVersion)
+    }
+
+    fun createAdaptationExperiment(
+        name: String = "Yuzin QLoRA Adaptation Experiment",
+        strategy: com.example.domain.adaptation.AdaptationStrategyOption =
+            com.example.domain.adaptation.AdaptationStrategyOption.QLORA
+    ) {
+        val owner = repository.activeOwnerId
+        modelAdaptationCoordinator.createControlledExperiment(owner, name = name, strategy = strategy)
+            .onSuccess { _accountStatusMessage.value = "Staged experiment ${it.experimentId}" }
+            .onFailure { _errorMessage.value = it.localizedMessage ?: "Experiment staging failed." }
+    }
+
+    fun approveAdaptationExperiment(experimentId: String) {
+        val owner = repository.activeOwnerId
+        modelAdaptationCoordinator.approveExperimentExecution(owner, experimentId, approverUid = owner, humanApproved = true)
+            .onFailure { _errorMessage.value = it.localizedMessage ?: "Execution approval blocked." }
+    }
+
+    fun runAdaptationDryRun(experimentId: String) {
+        val owner = repository.activeOwnerId
+        modelAdaptationCoordinator.runControlledDryRun(owner, experimentId)
+            .onFailure { _errorMessage.value = it.localizedMessage ?: "Dry-run failed." }
+    }
+
+    fun cancelAdaptationExperiment(experimentId: String) {
+        modelAdaptationCoordinator.cancelExperiment(repository.activeOwnerId, experimentId)
+    }
+
+    fun runAdaptationHeldOutEvaluation(experimentId: String) {
+        val owner = repository.activeOwnerId
+        modelAdaptationCoordinator.runHeldOutEvaluation(owner, experimentId, split = "held_out")
+            .onFailure { _errorMessage.value = it.localizedMessage ?: "Evaluation failed." }
+    }
+
+    fun registerAdaptationCandidate(
+        experimentId: String,
+        artifactId: String = "cand39_${System.currentTimeMillis() % 10000}",
+        modelVersion: String = "v1.0-qlora",
+        artifactSha256: String = "0".repeat(64)
+    ) {
+        val owner = repository.activeOwnerId
+        modelAdaptationCoordinator.registerCandidateArtifact(
+            ownerUid = owner,
+            artifactId = artifactId,
+            modelVersion = modelVersion,
+            experimentId = experimentId,
+            artifactSha256 = artifactSha256
+        ).onFailure { _errorMessage.value = it.localizedMessage ?: "Candidate registration failed." }
+    }
+
+    fun submitAdaptationCandidateForApproval(artifactId: String) {
+        modelAdaptationCoordinator.submitCandidateForHumanApproval(repository.activeOwnerId, artifactId)
+            .onFailure { _errorMessage.value = it.localizedMessage ?: "Approval submission failed." }
+    }
+
+    fun approveAdaptationCandidatePromotion(artifactId: String) {
+        val owner = repository.activeOwnerId
+        modelAdaptationCoordinator.approveCandidatePromotion(owner, artifactId, approverUid = owner, humanApproved = true)
+            .onFailure { _errorMessage.value = it.localizedMessage ?: "Promotion approval failed." }
+    }
+
+    fun deployAdaptationCandidate(artifactId: String) {
+        modelAdaptationCoordinator.deployCandidate(repository.activeOwnerId, artifactId)
+            .onFailure { _errorMessage.value = it.localizedMessage ?: "Candidate deploy blocked." }
+    }
+
+    fun rollbackAdaptationCandidate(artifactId: String) {
+        modelAdaptationCoordinator.rollbackCandidate(repository.activeOwnerId, artifactId)
+            .onFailure { _errorMessage.value = it.localizedMessage ?: "Rollback failed." }
     }
 
     override fun onCleared() {

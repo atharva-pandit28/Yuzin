@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
+from app.conversation_intel.personality_spec import DEFAULT_PERSONALITY_SPEC, YuzinPersonalitySpec
 from app.schemas.contracts import ContextLimits, ContextTurn
 
 DEFAULT_YUZIN_SYSTEM_PROMPT = (
@@ -44,9 +45,25 @@ class DefaultPromptBuilder:
     - Strict character and turn bounds without fabricating missing history
     """
 
-    def __init__(self, system_prompt: str = DEFAULT_YUZIN_SYSTEM_PROMPT) -> None:
+    def __init__(
+        self,
+        system_prompt: str = DEFAULT_YUZIN_SYSTEM_PROMPT,
+        personality_spec: YuzinPersonalitySpec = DEFAULT_PERSONALITY_SPEC,
+    ) -> None:
         cleaned = (system_prompt or "").strip() or DEFAULT_YUZIN_SYSTEM_PROMPT
         self._system_prompt = cleaned
+        self._personality_spec = personality_spec
+
+    @property
+    def base_system_prompt(self) -> str:
+        return self._system_prompt
+
+    @property
+    def personality_spec(self) -> YuzinPersonalitySpec:
+        return self._personality_spec
+
+    def build_with_personality_spec(self) -> str:
+        return f"{self._system_prompt}\n\n{self._personality_spec.render_system_core()}"
 
     def build(
         self,
@@ -56,12 +73,16 @@ class DefaultPromptBuilder:
         limits: ContextLimits,
         system_prompt_override: str | None = None,
         memory_context: str | None = None,
+        knowledge_context: str | None = None,
     ) -> AssembledPrompt:
         current_msg = message.strip()
         effective_system = (system_prompt_override or "").strip() or self._system_prompt
         mem_block = (memory_context or "").strip()
         if mem_block:
             effective_system = f"{effective_system}\n\n{mem_block}"
+        know_block = (knowledge_context or "").strip()
+        if know_block:
+            effective_system = f"{effective_system}\n\n{know_block}"
 
         normalized_history: list[ChatMessage] = []
         for turn in history:

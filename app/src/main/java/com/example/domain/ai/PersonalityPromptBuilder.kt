@@ -3,6 +3,8 @@ package com.example.domain.ai
 import com.example.data.model.MemoryItem
 import com.example.data.model.PersonalityProfile
 import com.example.data.model.UserProfile
+import com.example.domain.conversation.ConversationAnalysisResult
+import com.example.domain.conversation.YuzinPersonalitySpec
 import com.example.domain.knowledge.KnowledgeQueryAnalysis
 import com.example.domain.research.ResearchPlan
 import com.example.domain.research.ResearchSource
@@ -89,7 +91,8 @@ object PersonalityPromptBuilder {
         reasoningAssessment: ReasoningAssessment? = null,
         knowledgeLibraryMatches: List<com.example.domain.knowledge.SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
         knowledgeReasoningReport: com.example.domain.knowledge.rag.KnowledgeReasoningReport? = null,
-        behaviourGuidanceDirective: String = ""
+        behaviourGuidanceDirective: String = "",
+        conversationAnalysis: ConversationAnalysisResult? = null
     ): String {
         val userName = profile.userName.ifBlank { "Friend" }
         val yuzinName = profile.aiNickname.ifBlank { "Yuzin" }
@@ -144,13 +147,14 @@ object PersonalityPromptBuilder {
             knowledgeLibraryMatches.isEmpty()
         ) {
             val compactCue = dialogueContext?.buildPromptDirective()?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""
+            val compactEmotionCue = conversationAnalysis?.buildAdaptationPromptDirective()?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""
             val compactBehaviour = behaviourGuidanceDirective.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""
             return """
 You are $yuzinName, a natural, warm, sharp personal companion to $userName (Gear: ${effectiveGear.name}).
 - Tone: ${profile.conversationTone}, Active Language: $resolvedLanguage (maintain this language consistently unless $userName switches).
 - Never use canned openers ("Great question!", "Walk me through your argument", "Nice logic", "Certainly!"), never parrot the prompt back, never say "How can I help you?" or internal prompts, and avoid overusing $userName's name.
 - Keep casual replies crisp, natural, and plain text (no markdown symbols). Never claim human feelings.
-- Humor=${personality.humor}, Directness=${personality.directness}, Verbosity=${personality.verbosity}.$compactCue$compactBehaviour
+- Humor=${personality.humor}, Directness=${personality.directness}, Verbosity=${personality.verbosity}.$compactCue$compactEmotionCue$compactBehaviour
 Memories:
 $memorySummary
 If $userName shares a lasting personal fact/goal/preference (not passing small-talk), optionally append on a final line: [MEMORY: Category | Summary]
@@ -297,6 +301,8 @@ $languageInstructions
 $reasoningBlock
 
 ${behaviourGuidanceDirective.trim()}
+
+${conversationAnalysis?.let { "${YuzinPersonalitySpec.DEFAULT.renderDirective(userName)}\n\n${it.buildAdaptationPromptDirective()}" }.orEmpty()}
 
 CONFIGURED PERSONALITY TUNING:
 - Tone: ${profile.conversationTone} | Adaptive Pacing: ${profile.adaptivePacing} | Code-Switching Style: ${profile.codeSwitchingStyle}

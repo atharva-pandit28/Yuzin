@@ -18,8 +18,12 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _SENSITIVE_KEY_NAMES = {
     "authorization",
     "x-firebase-appcheck",
+    "x-api-key",
     "api_key",
     "apikey",
+    "openai_api_key",
+    "anthropic_api_key",
+    "groq_api_key",
     "token",
     "id_token",
     "access_token",

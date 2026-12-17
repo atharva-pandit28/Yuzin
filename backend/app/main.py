@@ -4,10 +4,12 @@ import os
 import signal
 import sys
 
+from app.agent.engine import AgentOrchestrationEngine
 from app.api.dispatcher import RequestDispatcher
 from app.api.fastapi_app import create_fastapi_app
 from app.api.http_server import LocalBackendHttpServer
 from app.core.config import BackendSettings
+from app.conversation_intel.engine import ConversationIntelligenceEngine
 from app.evaluation.engine import EvaluationEngine
 from app.evaluation.history import EvaluationHistoryRepository
 from app.evaluation.models import EvaluationPolicyConfig
@@ -19,12 +21,15 @@ from app.middleware.rate_limit import SlidingWindowRateLimiter
 from app.observability.logger import StructuredLogger
 from app.providers.base import AiProviderAdapter
 from app.providers.registry import ProviderCapabilityRegistry, build_default_provider_registry
+from app.research.orchestrator import ResearchIntelligenceEngine
 from app.security.app_check import AppCheckVerifier, FirebaseAdminAppCheckVerifier
 from app.security.firebase_auth import FirebaseAdminIdTokenVerifier, IdTokenVerifier
 from app.security.ownership import ConversationOwnershipStore
 from app.services.extensions import ReservedExtensionHooks
 from app.services.orchestrator import ConversationOrchestrator
 from app.services.usage_control import ModelPricingRate, UsageAndQuotaController
+from app.model_adaptation.engine import ModelAdaptationEngine
+from app.teacher_council.engine import TeacherCouncilEngine
 from app.storage.eval_stores import InMemoryEvaluationStore
 from app.storage.firestore_store import build_firestore_storage_bundle
 from app.storage.interfaces import SecurityStorageBundle
@@ -61,7 +66,9 @@ def build_dispatcher(
     storage: SecurityStorageBundle | None = None,
 ) -> RequestDispatcher:
     cfg = settings or BackendSettings.from_env()
-    extra_secrets = (cfg.groq_api_key,) if cfg.groq_api_key else ()
+    extra_secrets = tuple(
+        s for s in (cfg.groq_api_key, cfg.openai_api_key, cfg.anthropic_api_key) if s
+    )
     log = logger or StructuredLogger(
         cfg.service_name,
         extra_secrets=extra_secrets,
@@ -94,6 +101,33 @@ def build_dispatcher(
     effective_hooks = hooks or ReservedExtensionHooks(
         memory=EngineBackedMemoryRetrieverHook(memory_engine)
     )
+    knowledge_store = storage_bundle.knowledge_store or InMemoryKnowledgeStore()
+    knowledge_engine = KnowledgeEngine(store=knowledge_store)
+    conversation_intel = ConversationIntelligenceEngine(
+        memory_engine=memory_engine,
+        knowledge_engine=knowledge_engine,
+        hooks=effective_hooks,
+    )
+    research_engine = ResearchIntelligenceEngine(
+        knowledge_engine=knowledge_engine,
+        conversation_intel_engine=conversation_intel,
+    )
+    agent_engine = AgentOrchestrationEngine(
+        knowledge_engine=knowledge_engine,
+        memory_engine=memory_engine,
+        conversation_intel_engine=conversation_intel,
+        research_engine=research_engine,
+    )
+    teacher_council_engine = TeacherCouncilEngine(
+        settings=cfg,
+        provider_registry=registry,
+        research_engine=research_engine,
+    )
+    if hooks is None:
+        effective_hooks = ReservedExtensionHooks(
+            memory=effective_hooks.memory,
+            teacher_council=teacher_council_engine,
+        )
     orchestrator = ConversationOrchestrator(
         settings=cfg,
         registry=registry,
@@ -101,6 +135,7 @@ def build_dispatcher(
         usage_controller=usage,
         logger=log,
         hooks=effective_hooks,
+        conversation_intel=conversation_intel,
     )
     rate_limiter = SlidingWindowRateLimiter(
         user_limit=cfg.user_rate_limit_requests,
@@ -130,8 +165,12 @@ def build_dispatcher(
         ),
         usage_controller=usage,
     )
-    knowledge_store = storage_bundle.knowledge_store or InMemoryKnowledgeStore()
-    knowledge_engine = KnowledgeEngine(store=knowledge_store)
+    model_adaptation_engine = ModelAdaptationEngine(
+        settings=cfg,
+        teacher_council_engine=teacher_council_engine,
+        eval_registry=eval_engine.dataset_registry,
+        eval_scoring=eval_engine.scoring_engine,
+    )
     cors_policy = CorsPolicy(cfg)
     return RequestDispatcher(
         settings=cfg,
@@ -148,6 +187,11 @@ def build_dispatcher(
         evaluation_engine=eval_engine,
         knowledge_engine=knowledge_engine,
         memory_engine=memory_engine,
+        conversation_intel_engine=conversation_intel,
+        agent_engine=agent_engine,
+        research_engine=research_engine,
+        teacher_council_engine=teacher_council_engine,
+        model_adaptation_engine=model_adaptation_engine,
     )
 
 

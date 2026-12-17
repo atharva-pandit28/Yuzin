@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -84,6 +85,12 @@ fun AdvancedStudioScreen(
     onNavigateToKnowledgeStudio: () -> Unit = {},
     onNavigateToEvaluations: () -> Unit = {},
     onNavigateToMemories: () -> Unit = {},
+    onNavigateToConversationIntel: () -> Unit = {},
+    onNavigateToAgentIntel: () -> Unit = {},
+    onNavigateToModelOrchestration: () -> Unit = {},
+    onNavigateToResearchIntel: () -> Unit = {},
+    onNavigateToTeacherCouncil: () -> Unit = {},
+    onNavigateToModelAdaptation: () -> Unit = {},
     onSelectStudioSection: ((StudioSection) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -98,6 +105,12 @@ fun AdvancedStudioScreen(
     val behaviourState by viewModel.behaviourTrainingState.collectAsStateWithLifecycle()
     val evalState by viewModel.studioEvaluationState.collectAsStateWithLifecycle()
     val memoryStatus by viewModel.memoryIntelligenceStatus.collectAsStateWithLifecycle()
+    val convIntelSnapshot by viewModel.conversationIntelDiagnostics.collectAsStateWithLifecycle()
+    val agentDiagnostics by viewModel.agentDiagnostics.collectAsStateWithLifecycle()
+    val modelOrchDiagnostics by viewModel.modelOrchestrationDiagnostics.collectAsStateWithLifecycle()
+    val researchDiagnostics by viewModel.researchDiagnostics.collectAsStateWithLifecycle()
+    val teacherCouncilDiagnostics by viewModel.teacherCouncilDiagnostics.collectAsStateWithLifecycle()
+    val modelAdaptationDiagnostics by viewModel.modelAdaptationDiagnostics.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.refreshSafeDiagnostics()
@@ -207,6 +220,107 @@ fun AdvancedStudioScreen(
                     badgeLabel = memoryStatus.engineState.label,
                     testTag = "studio_entry_memory_intelligence",
                     onClick = onNavigateToMemories
+                )
+
+                StudioWorkspaceEntryCard(
+                    title = "Conversation & Emotion Intel",
+                    subtitle = if (convIntelSnapshot.status == "active") {
+                        "${convIntelSnapshot.lastEmotion.displayLabel} • ${convIntelSnapshot.lastEffectiveLanguage} • ${convIntelSnapshot.lastRecommendedTone.displayLabel}"
+                    } else {
+                        "Spec v${convIntelSnapshot.specVersion} • Calibration & Tone Adaptation"
+                    },
+                    description = "Cautious emotional signal recognition, inline/manual corrections, multilingual Hindi/Hinglish calibration, voice spacing & context budget isolation.",
+                    icon = Icons.Rounded.AutoAwesome,
+                    accentColor = MaterialTheme.colorScheme.tertiary,
+                    healthState = if (convIntelSnapshot.lastTelemetry.degradedSubsystems.isNotEmpty()) {
+                        StudioHealthState.DEGRADED
+                    } else if (convIntelSnapshot.status == "active") {
+                        StudioHealthState.HEALTHY
+                    } else {
+                        StudioHealthState.UNKNOWN
+                    },
+                    badgeLabel = if (convIntelSnapshot.status == "active") convIntelSnapshot.lastAssessmentState.displayLabel else "Ready",
+                    testTag = "studio_entry_conversation_intelligence",
+                    onClick = onNavigateToConversationIntel
+                )
+
+                StudioWorkspaceEntryCard(
+                    title = "Agent & Action Orchestration",
+                    subtitle = "${agentDiagnostics.availableToolsCount}/${agentDiagnostics.registeredToolsCount} tools • ${agentDiagnostics.pendingConfirmationCount} pending • ${agentDiagnostics.failedOrPartialTaskCount} partial/failed",
+                    description = "Bounded multi-step planning, explicit human-gated risk confirmation, tool availability verification, redacted audit trail & offline safety evaluations.",
+                    icon = Icons.Rounded.Hub,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    healthState = when {
+                        agentDiagnostics.failedOrPartialTaskCount > 0 -> StudioHealthState.DEGRADED
+                        agentDiagnostics.registeredToolsCount > 0 -> StudioHealthState.HEALTHY
+                        else -> StudioHealthState.UNKNOWN
+                    },
+                    badgeLabel = agentDiagnostics.safetyPolicyStatus,
+                    testTag = "studio_entry_agent_orchestration",
+                    onClick = onNavigateToAgentIntel
+                )
+
+                val geminiAvailable = modelOrchDiagnostics.providerStatuses.any {
+                    it.providerId == "gemini" && it.isAvailable
+                }
+                StudioWorkspaceEntryCard(
+                    title = "Model Orchestration",
+                    subtitle = "${modelOrchDiagnostics.providerStatuses.size} providers • ${modelOrchDiagnostics.modelProfiles.size} models • Gemini Locked",
+                    description = "Unified provider registry (Gemini, Groq staging, OpenAI & Local slots), verified capability profiles, deterministic routing policy & offline evals.",
+                    icon = Icons.Rounded.Hub,
+                    accentColor = MaterialTheme.colorScheme.secondary,
+                    healthState = if (geminiAvailable) StudioHealthState.HEALTHY else StudioHealthState.UNKNOWN,
+                    badgeLabel = if (modelOrchDiagnostics.automaticSwitchingAllowed) "Unlocked" else "Gemini Locked",
+                    testTag = "studio_entry_model_orchestration",
+                    onClick = onNavigateToModelOrchestration
+                )
+
+                val availableAdapters = researchDiagnostics.adapters.count { it.available }
+                StudioWorkspaceEntryCard(
+                    title = "Research Intelligence",
+                    subtitle = "$availableAdapters/${researchDiagnostics.adapters.size} adapters • ${researchDiagnostics.totalResearchTasks} tasks • ${researchDiagnostics.pendingProposals.size} proposals",
+                    description = "Source-grounded web/doc investigation, source quality scoring, conflict & freshness verification, Knowledge review gate & research evals.",
+                    icon = Icons.Rounded.Public,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    healthState = when {
+                        researchDiagnostics.failedTasksCount > 0 -> StudioHealthState.DEGRADED
+                        availableAdapters > 0 -> StudioHealthState.HEALTHY
+                        else -> StudioHealthState.UNKNOWN
+                    },
+                    badgeLabel = if (researchDiagnostics.pendingProposals.isNotEmpty()) {
+                        "${researchDiagnostics.pendingProposals.size} Pending"
+                    } else {
+                        "Grounded"
+                    },
+                    testTag = "studio_entry_research_intelligence",
+                    onClick = onNavigateToResearchIntel
+                )
+
+                val configuredTeachers = teacherCouncilDiagnostics.teachers.count {
+                    it.runtimeState == com.example.domain.orchestration.ProviderRuntimeState.AVAILABLE
+                }
+                StudioWorkspaceEntryCard(
+                    title = "Teacher Council",
+                    subtitle = "$configuredTeachers/${teacherCouncilDiagnostics.teachers.size} configured • ${teacherCouncilDiagnostics.candidates.size} candidates • Scheduler ${teacherCouncilDiagnostics.schedulerStatus.lifecycleState.label}",
+                    description = "Multi-teacher comparison, quality review queue, 13-category curation, human-gated model promotion & daily learning budget guardrails.",
+                    icon = Icons.Rounded.AutoAwesome,
+                    accentColor = MaterialTheme.colorScheme.secondary,
+                    healthState = if (configuredTeachers > 0) StudioHealthState.HEALTHY else StudioHealthState.UNKNOWN,
+                    badgeLabel = if (configuredTeachers > 0) "Active" else "Not Configured",
+                    testTag = "studio_entry_teacher_council",
+                    onClick = onNavigateToTeacherCouncil
+                )
+
+                StudioWorkspaceEntryCard(
+                    title = "Model Adaptation",
+                    subtitle = "${modelAdaptationDiagnostics.modelCatalog.size} open models • ${modelAdaptationDiagnostics.experiments.size} experiments • ${modelAdaptationDiagnostics.candidates.size} candidates",
+                    description = "Train/val split prep, open-weight compatibility, LoRA/QLoRA vs RAG strategy, hardware & cost feasibility, 17-dim eval & human promotion.",
+                    icon = Icons.Rounded.Science,
+                    accentColor = MaterialTheme.colorScheme.tertiary,
+                    healthState = if (modelAdaptationDiagnostics.realWeightTrainingExecuted) StudioHealthState.HEALTHY else StudioHealthState.UNKNOWN,
+                    badgeLabel = if (modelAdaptationDiagnostics.realWeightTrainingExecuted) "Adapted" else "Dry-Run Ready",
+                    testTag = "studio_entry_model_adaptation",
+                    onClick = onNavigateToModelAdaptation
                 )
 
                 StudioRecentActivityCard(activities = summary.recentActivities)

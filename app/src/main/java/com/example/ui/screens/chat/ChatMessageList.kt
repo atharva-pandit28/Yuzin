@@ -73,6 +73,8 @@ fun ChatMessageList(
     onRetry: (ChatMessageItemUi) -> Unit,
     onReplay: (ConversationMessage) -> Unit,
     onCopy: (ConversationMessage) -> Unit,
+    researchStage: com.example.domain.research.ResearchLifecycleStage = com.example.domain.research.ResearchLifecycleStage.IDLE,
+    onProposeResearchKnowledge: ((ChatMessageItemUi) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -132,6 +134,7 @@ fun ChatMessageList(
                             } else null,
                             onReplay = { onReplay(item.message) },
                             onCopy = { onCopy(item.message) },
+                            onProposeResearchKnowledge = onProposeResearchKnowledge,
                             modifier = containerWidthModifier
                         )
                     }
@@ -142,6 +145,7 @@ fun ChatMessageList(
                                 yuzinName = yuzinName,
                                 streamingTextFlow = streamingTextFlow,
                                 onStop = onStopGeneration,
+                                researchStage = researchStage,
                                 modifier = containerWidthModifier
                             )
                         }

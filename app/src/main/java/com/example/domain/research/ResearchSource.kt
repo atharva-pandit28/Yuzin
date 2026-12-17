@@ -45,6 +45,8 @@ enum class SourceAuthorityTier(val label: String, val baseScore: Int) {
                 d.contains("wikipedia.org") || d.contains("britannica.com") ||
                     d.contains("developer.android.com") || d.contains("kotlinlang.org") ||
                     d.contains("docs.python.org") || d.contains("ietf.org") || d.contains("w3.org") ||
+                    d.contains("firebase.google.com") || d.contains("cloud.google.com") ||
+                    d.contains("developer.mozilla.org") || d.contains("fastapi.tiangolo.com") ||
                     d.contains("mayoclinic.org") || d.contains("clevelandclinic.org") -> REFERENCE_ENCYCLOPEDIA
 
                 d.contains("blogspot.") || d.contains("wordpress.com") || d.contains("medium.com") ||

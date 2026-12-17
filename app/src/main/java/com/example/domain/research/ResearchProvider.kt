@@ -28,6 +28,8 @@ object ResearchQueryClassifier {
         "research", "evidence", "study", "studies", "scientific", "clinical", "paper", "journal",
         "literature", "consensus", "proven", "mechanism", "mechanisms", "meta-analysis", "peer-reviewed",
         "crispr trial", "trial", "trials", "vaccine trial", "quantum breakthrough", "clinical trial",
+        "verify", "fact check", "documentation", "official docs",
+        "revenue", "valuation", "benchmark score",
         "संशोधन", "प्रमाण", "वैज्ञानिक", "अध्ययन"
     )
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 import threading
 import time
-from typing import Iterator
+from typing import Any, Iterator
 
 from app.core.config import BackendSettings
 from app.core.errors import (
@@ -35,10 +35,10 @@ from app.services.usage_control import UsageAndQuotaController
 
 class ConversationOrchestrator:
     """
-    Central Phase 29/30 conversation coordinator:
+    Central Phase 29/30/34 conversation coordinator:
     - Enforces ownership boundaries
     - Enforces per-user daily/monthly quotas
-    - Assembles bounded provider-independent prompt/context
+    - Applies Phase 34 Emotional & Conversation Intelligence + priority context assembly
     - Executes provider adapter calls under strict bounded timeouts, cancellation & bounded retries
     - Normalizes provider outputs and failures without exposing upstream secrets or stack traces
     """
@@ -52,6 +52,7 @@ class ConversationOrchestrator:
         logger: StructuredLogger,
         hooks: ReservedExtensionHooks | None = None,
         prompt_builder: DefaultPromptBuilder | None = None,
+        conversation_intel: Any = None,
     ) -> None:
         self._settings = settings
         self._registry = registry
@@ -60,6 +61,7 @@ class ConversationOrchestrator:
         self._logger = logger
         self._hooks = hooks or ReservedExtensionHooks()
         self._prompt_builder = prompt_builder or DefaultPromptBuilder()
+        self._conversation_intel = conversation_intel
         self._executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="yuzin-provider")
 
     def shutdown(self, wait: bool = False) -> None:
@@ -72,18 +74,43 @@ class ConversationOrchestrator:
         cancel_event: threading.Event,
         *,
         memory_context: str = "",
+        ext_ctx: ExtensionContext | None = None,
     ) -> NormalizedProviderRequest:
-        assembled = self._prompt_builder.build(
-            message=req.message,
-            history=req.history,
-            limits=req.context_limits,
-            memory_context=memory_context,
-        )
+        if self._conversation_intel is not None:
+            bundle = self._conversation_intel.prepare_turn(
+                owner_uid=owner_uid,
+                conversation_id=req.conversation_id,
+                request_id=req.request_id,
+                base_system_prompt=self._prompt_builder.build_with_personality_spec(),
+                user_message=req.message,
+                history=req.history,
+                limits=req.context_limits,
+                context_metadata=req.context_metadata,
+                ext_ctx=ext_ctx,
+            )
+            assembled = bundle.assembled_prompt
+            effective_message = bundle.analysis.normalized_input
+            if bundle.context_report.degraded_subsystems:
+                self._logger.log(
+                    "WARNING",
+                    "conversation_intel.degraded_subsystems",
+                    req.request_id,
+                    subsystems=",".join(bundle.context_report.degraded_subsystems),
+                )
+        else:
+            assembled = self._prompt_builder.build(
+                message=req.message,
+                history=req.history,
+                limits=req.context_limits,
+                memory_context=memory_context,
+            )
+            effective_message = req.message
+
         return NormalizedProviderRequest(
             request_id=req.request_id,
             conversation_id=req.conversation_id,
             owner_uid=owner_uid,
-            message=req.message,
+            message=effective_message,
             history=req.history,
             limits=req.context_limits,
             model_id=req.preferred_model,
@@ -113,31 +140,31 @@ class ConversationOrchestrator:
             )
             return GenerateConversationResponse.from_dict(reservation.cached_response)
 
+        ext_ctx = ExtensionContext(
+            owner_uid=owner_uid,
+            conversation_id=req.conversation_id,
+            request_id=req.request_id,
+            user_message=req.message,
+            metadata=req.context_metadata,
+        )
+        memory_context = ""
         try:
-            # Reserved Phase 31+ hooks (no-op unless attached)
-            ext_ctx = ExtensionContext(
-                owner_uid=owner_uid,
-                conversation_id=req.conversation_id,
-                request_id=req.request_id,
-                user_message=req.message,
-                metadata=req.context_metadata,
-            )
-            if self._hooks.knowledge is not None:
-                self._hooks.knowledge.retrieve_context(ext_ctx)
-            memory_context = ""
-            if self._hooks.memory is not None:
-                try:
-                    mem_items = self._hooks.memory.retrieve_memories(ext_ctx)
-                    if mem_items and isinstance(mem_items[0], dict):
-                        memory_context = str(mem_items[0].get("context_text") or "")
-                except Exception as mem_exc:
-                    self._logger.log(
-                        "WARNING",
-                        "memory.hook_fallback",
-                        req.request_id,
-                        exception_type=type(mem_exc).__name__,
-                    )
-                    memory_context = ""
+            if self._conversation_intel is None:
+                if self._hooks.knowledge is not None:
+                    self._hooks.knowledge.retrieve_context(ext_ctx)
+                if self._hooks.memory is not None:
+                    try:
+                        mem_items = self._hooks.memory.retrieve_memories(ext_ctx)
+                        if mem_items and isinstance(mem_items[0], dict):
+                            memory_context = str(mem_items[0].get("context_text") or "")
+                    except Exception as mem_exc:
+                        self._logger.log(
+                            "WARNING",
+                            "memory.hook_fallback",
+                            req.request_id,
+                            exception_type=type(mem_exc).__name__,
+                        )
+                        memory_context = ""
             if self._hooks.research is not None:
                 self._hooks.research.search_if_needed(ext_ctx)
 
@@ -155,7 +182,11 @@ class ConversationOrchestrator:
 
         cancel_event = threading.Event()
         provider_req = self._build_provider_request(
-            req, owner_uid, cancel_event, memory_context=memory_context
+            req,
+            owner_uid,
+            cancel_event,
+            memory_context=memory_context,
+            ext_ctx=ext_ctx,
         )
 
         response, elapsed_ms = self._invoke_with_timeout_and_bounded_retry(
@@ -206,6 +237,12 @@ class ConversationOrchestrator:
             tokens_reported_by_provider=response.usage.tokens_reported_by_provider,
             response_payload=out.to_dict(),
         )
+        self._registry.record_provider_outcome(
+            provider_id=response.provider_id,
+            success=True,
+            latency_ms=elapsed_ms,
+            total_tokens=response.usage.total_tokens,
+        )
 
         self._logger.log(
             "INFO",
@@ -241,30 +278,31 @@ class ConversationOrchestrator:
             request_id=req.request_id,
             allow_idempotent_replay=False,
         )
+        ext_ctx = ExtensionContext(
+            owner_uid=owner_uid,
+            conversation_id=req.conversation_id,
+            request_id=req.request_id,
+            user_message=req.message,
+            metadata=req.context_metadata,
+        )
+        stream_memory_context = ""
         try:
-            ext_ctx = ExtensionContext(
-                owner_uid=owner_uid,
-                conversation_id=req.conversation_id,
-                request_id=req.request_id,
-                user_message=req.message,
-                metadata=req.context_metadata,
-            )
-            if self._hooks.knowledge is not None:
-                self._hooks.knowledge.retrieve_context(ext_ctx)
-            stream_memory_context = ""
-            if self._hooks.memory is not None:
-                try:
-                    mem_items = self._hooks.memory.retrieve_memories(ext_ctx)
-                    if mem_items and isinstance(mem_items[0], dict):
-                        stream_memory_context = str(mem_items[0].get("context_text") or "")
-                except Exception as mem_exc:
-                    self._logger.log(
-                        "WARNING",
-                        "memory.hook_fallback",
-                        req.request_id,
-                        exception_type=type(mem_exc).__name__,
-                    )
-                    stream_memory_context = ""
+            if self._conversation_intel is None:
+                if self._hooks.knowledge is not None:
+                    self._hooks.knowledge.retrieve_context(ext_ctx)
+                if self._hooks.memory is not None:
+                    try:
+                        mem_items = self._hooks.memory.retrieve_memories(ext_ctx)
+                        if mem_items and isinstance(mem_items[0], dict):
+                            stream_memory_context = str(mem_items[0].get("context_text") or "")
+                    except Exception as mem_exc:
+                        self._logger.log(
+                            "WARNING",
+                            "memory.hook_fallback",
+                            req.request_id,
+                            exception_type=type(mem_exc).__name__,
+                        )
+                        stream_memory_context = ""
             if self._hooks.research is not None:
                 self._hooks.research.search_if_needed(ext_ctx)
 
@@ -282,7 +320,11 @@ class ConversationOrchestrator:
 
         effective_cancel = cancel_event or threading.Event()
         provider_req = self._build_provider_request(
-            req, owner_uid, effective_cancel, memory_context=stream_memory_context
+            req,
+            owner_uid,
+            effective_cancel,
+            memory_context=stream_memory_context,
+            ext_ctx=ext_ctx,
         )
 
         def _iterate() -> Iterator[NormalizedStreamChunk]:
@@ -386,6 +428,12 @@ class ConversationOrchestrator:
                 latency_ms=elapsed_ms,
                 tokens_reported_by_provider=final_usage.tokens_reported_by_provider if final_usage else False,
                 response_payload=None,
+            )
+            self._registry.record_provider_outcome(
+                provider_id=adapter.capabilities.provider_id,
+                success=True,
+                latency_ms=elapsed_ms,
+                total_tokens=final_usage.total_tokens if final_usage else None,
             )
 
         return _iterate()

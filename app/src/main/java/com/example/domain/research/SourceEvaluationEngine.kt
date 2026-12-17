@@ -120,14 +120,17 @@ object SourceEvaluationEngine {
             if (!seen.add(normKey)) continue
 
             val domain = src.domain.trim().ifBlank { ResearchSource.extractDomain(trimmedUrl) }
+            val (cleanTitle, _) = SourceSanitizer.sanitizeUntrustedText(src.title.trim().ifBlank { domain.ifBlank { "Web Source" } }, 220)
+            val (cleanSnippet, _) = SourceSanitizer.sanitizeUntrustedText(src.snippet, 1200)
             val inferredDate = src.publicationDate?.takeIf { it.isNotBlank() }
-                ?: extractDateHintFromText("${src.title} ${src.snippet}")
+                ?: extractDateHintFromText("$cleanTitle $cleanSnippet")
             val tier = SourceAuthorityTier.classify(domain, trimmedUrl)
 
             valid.add(
                 src.copy(
-                    title = src.title.trim().ifBlank { domain.ifBlank { "Web Source" } },
+                    title = cleanTitle.ifBlank { domain.ifBlank { "Web Source" } },
                     url = trimmedUrl,
+                    snippet = cleanSnippet,
                     domain = domain,
                     publicationDate = inferredDate,
                     authorityTier = tier

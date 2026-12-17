@@ -120,7 +120,8 @@ class MemoryIntelligenceCoordinator(
             val cleanOwner = ownerId.ifBlank { "local_user" }
             val nowMs = System.currentTimeMillis()
             var snap = store.loadOwnerSnapshot(cleanOwner)
-            if (snap.settings.memoryEnabled != profileMemoryEnabled) {
+            val settingsChanged = snap.settings.memoryEnabled != profileMemoryEnabled
+            if (settingsChanged) {
                 snap = snap.copy(
                     settings = snap.settings.copy(memoryEnabled = profileMemoryEnabled, updatedAtMs = nowMs)
                 )
@@ -194,7 +195,12 @@ class MemoryIntelligenceCoordinator(
                     publishSnapshot(cleanOwner, existingMemories, nextSnap, nowMs)
                 }
 
-                is PolicyFormationOutcome.Ignored -> Unit
+                is PolicyFormationOutcome.Ignored -> {
+                    if (settingsChanged) {
+                        store.saveOwnerSnapshot(cleanOwner, snap)
+                        publishSnapshot(cleanOwner, existingMemories, snap, nowMs)
+                    }
+                }
             }
         }
     }

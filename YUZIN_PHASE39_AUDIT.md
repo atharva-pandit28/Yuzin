@@ -1,0 +1,27 @@
+# YUZIN PHASE 39: REPOSITORY & ARCHITECTURE AUDIT
+
+## 1. Audit Scope & Methodology
+Direct source-level inspection of the Python FastAPI backend (`backend/app/`), existing test suites (`backend/tests/`), Android Jetpack Compose client (`app/src/main/java/com/example/`), Room database configuration, and provider/orchestration wiring. Zero assumptions were carried over from earlier summaries without source verification.
+
+---
+
+## 2. Actual Existing Architecture Verified at Source Level
+
+| Layer / Phase | Verified Source Location | Actual Capabilities Available for Phase 39 Reuse | Verified Boundaries & Gaps |
+| :--- | :--- | :--- | :--- |
+| **Phase 31 Evaluation** | `backend/app/evaluation/datasets.py`, `scoring.py`, `engine.py`, `policy.py`, `models.py` | `EvaluationDatasetRegistry` (`dev-v1`: 18 cases across 9 `BenchmarkCategory` values; `heldout-v1`: 9 cases), `EvaluationScoringEngine` (10 deterministic dimensions + Devanagari/Latin/code-switch & safety gates), `EvaluationPolicyManager` (live opt-in & auto-promotion block). | Does not yet score all 17 Phase 39 candidate-comparison dimensions (missing explicit research grounding, citation correctness, memory continuity, tool execution, latency/resource efficiency tradeoff scoring for baseline vs fine-tuned candidate). |
+| **Phase 32 Knowledge Engine** | `backend/app/knowledge/engine.py`, `evaluation.py` | Hybrid RAG collections/documents/chunks, owner isolation, index audit, zero-weight-change grounded query. | Must stay strictly separated from training weights; Knowledge updates must trigger RAG recommendation rather than fine-tuning. |
+| **Phase 33 Memory Engine** | `backend/app/memory/engine.py` | Consent-gated memories, retention policies, conflicts, owner-isolated deletion. | Private memories are blocked from unopted training curation. |
+| **Phase 34 Conversation & Emotion Intel** | `backend/app/conversation_intel/engine.py` | Emotional signals, Hindi/Hinglish/English language detection, tone rules, context budget isolation. | Used as domain target definition for `Yuzin Emotional Conversation` and `Yuzin Hindi and Hinglish` profiles. |
+| **Phase 35 Agent Orchestration** | `backend/app/agent/engine.py` | Bounded action planner, explicit confirmation gates, tool registry, `clear_owner_state`. | Used as domain target definition for `Yuzin Tool Orchestration` profile. |
+| **Phase 36 Model Orchestration** | `backend/app/providers/registry.py`, `app/src/main/java/com/example/domain/orchestration/` | Unified `ProviderCapabilityRegistry`, Gemini active chat (`allowAutomaticSwitching = false`), Groq backend adapter, OpenAI/Local slots, Room v16. | Automatic model switching remains intentionally locked OFF; Gemini remains production chat provider. |
+| **Phase 37 Research Intelligence** | `backend/app/research/orchestrator.py`, `evaluation.py` | Grounded web/source investigation, held-out cases (`_heldout_cases()`), explicit uncertainty tracking. | Reused for Teacher factual verification and held-out leakage prevention. |
+| **Phase 38 / 38.1 Teacher Council** | `backend/app/teacher_council/` (`dataset_curation.py`, `quality_control.py`, `comparison.py`, `experiments.py`, `scheduler.py`, `engine.py`) | OpenAI/Claude/Groq teacher adapters, `IndependentQualityController` (self-approval block, PII/secret quarantine, dedupe hashes), `DatasetCurationEngine` (13 categories, provenance, license classes, held-out leakage block across Phases 31/36/37/38, `manifest_sha256`, approved-only JSONL export), `LearningExperimentManager` (basic draft/dry-run), `ModelGovernanceRegistry` (8 promotion states, audit trail, rollback lineage), `DailyLearningScheduler` (disabled by default, `worker_configured=False`). | Lacks: open-weight foundation model catalog & license/VRAM matrix; RAG-vs-FT & LoRA/QLoRA/Preference-Opt Strategy Advisor; live host hardware/ML-stack probe & cost estimator; contradiction detection + deterministic train/validation splits + safe filesystem import/export confinement; 12-state controlled experiment execution approval gate; 17-dimension baseline-vs-candidate held-out eval engine; artifact SHA-256 verification; Yuzin 7-profile specialization planner; and Android Model Adaptation Studio UI. |
+| **Android Client & Persistence** | `YuzinNavigationShell.kt`, `AdvancedStudioScreen.kt`, `YuzinViewModel.kt`, `AppDatabase.kt` | `AppDatabase` at `version = 16`, 5-tab `StudioSection`, `YuzinDestination.TEACHER_COUNCIL`, Firebase Auth + App Check + `TeacherCouncilCoordinator`, zero client API keys. | Needs a dedicated `YuzinDestination.MODEL_ADAPTATION` Studio workspace + `ModelAdaptationCoordinator` without altering Room v16, production Gemini chat, or the 5-tab `StudioSection` enum. |
+
+---
+
+## 3. Environment & Runtime Realities Observed
+1. **Compute & ML Libraries:** The current cloud build container provides CPU and disk (`python3` stdlib) without live fine-tuning accelerator frameworks (`torch`, `peft`, `bitsandbytes`, `transformers`) or consumer teacher API keys pre-populated.
+2. **Android Constraint:** An Android mobile handset cannot train foundation models (1.5B–9B+ parameters) locally; `HardwareFeasibilityEngine` must classify handset targets truthfully as `INSUFFICIENT_RESOURCES`.
+3. **Security Constraint:** `RequestDispatcher` handles all HTTP routes (`fastapi_app.py` delegates cleanly) with Firebase ID Token, App Check, UID anti-spoofing, and `/v1/account/security-data` cleanup. Phase 39 must hook into this exact pipeline.

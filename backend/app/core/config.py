@@ -110,6 +110,33 @@ class BackendSettings:
     eval_max_cases_per_run: int = 27
     eval_max_requests_per_run: int = 30
 
+    # Phase 38: Teacher Council & Continuous Learning configuration (server-side only)
+    openai_api_key: str = field(default="", repr=False)
+    openai_enabled: bool = True
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_default_model: str = "gpt-4o-mini"
+    openai_allowed_models: tuple[str, ...] = field(
+        default_factory=lambda: ("gpt-4o-mini", "gpt-4.1-mini", "gpt-4o")
+    )
+    anthropic_api_key: str = field(default="", repr=False)
+    anthropic_enabled: bool = True
+    anthropic_base_url: str = "https://api.anthropic.com/v1"
+    anthropic_default_model: str = "claude-3-5-sonnet-20241022"
+    anthropic_allowed_models: tuple[str, ...] = field(
+        default_factory=lambda: ("claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022")
+    )
+    teacher_timeout_seconds: float = 20.0
+    teacher_max_output_tokens: int = 1024
+    teacher_max_retries: int = 1
+    teacher_daily_budget_usd: float = 1.50
+    teacher_monthly_budget_usd: float = 25.0
+    teacher_max_daily_requests: int = 20
+    teacher_scheduler_enabled: bool = False
+    teacher_scheduler_hour_utc: int = 2
+    teacher_scheduler_minute_utc: int = 0
+    teacher_scheduler_max_duration_seconds: float = 120.0
+    teacher_scheduler_retry_limit: int = 1
+
     def groq_config_issues(self) -> list[str]:
         issues: list[str] = []
         base = self.groq_base_url.strip()
@@ -288,5 +315,63 @@ class BackendSettings:
             ),
             eval_max_requests_per_run=_parse_int(
                 source.get("YUZIN_EVAL_MAX_REQUESTS_PER_RUN"), 30, minimum=1
+            ),
+            openai_api_key=(source.get("OPENAI_API_KEY") or "").strip(),
+            openai_enabled=_parse_bool(source.get("YUZIN_OPENAI_ENABLED"), True),
+            openai_base_url=(
+                source.get("YUZIN_OPENAI_BASE_URL") or "https://api.openai.com/v1"
+            ).strip().rstrip("/"),
+            openai_default_model=(
+                source.get("YUZIN_OPENAI_MODEL") or "gpt-4o-mini"
+            ).strip(),
+            openai_allowed_models=_parse_csv(
+                source.get("YUZIN_OPENAI_ALLOWED_MODELS"),
+                ("gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"),
+            ),
+            anthropic_api_key=(source.get("ANTHROPIC_API_KEY") or "").strip(),
+            anthropic_enabled=_parse_bool(source.get("YUZIN_ANTHROPIC_ENABLED"), True),
+            anthropic_base_url=(
+                source.get("YUZIN_ANTHROPIC_BASE_URL") or "https://api.anthropic.com/v1"
+            ).strip().rstrip("/"),
+            anthropic_default_model=(
+                source.get("YUZIN_ANTHROPIC_MODEL") or "claude-3-5-sonnet-20241022"
+            ).strip(),
+            anthropic_allowed_models=_parse_csv(
+                source.get("YUZIN_ANTHROPIC_ALLOWED_MODELS"),
+                ("claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"),
+            ),
+            teacher_timeout_seconds=_parse_float(
+                source.get("YUZIN_TEACHER_TIMEOUT_SECONDS"), 20.0, minimum=0.1
+            ),
+            teacher_max_output_tokens=min(
+                _parse_int(source.get("YUZIN_TEACHER_MAX_OUTPUT_TOKENS"), 1024, minimum=64),
+                8_192,
+            ),
+            teacher_max_retries=max(
+                0, min(_parse_int(source.get("YUZIN_TEACHER_MAX_RETRIES"), 1, minimum=0), 2)
+            ),
+            teacher_daily_budget_usd=_parse_float(
+                source.get("YUZIN_TEACHER_DAILY_BUDGET_USD"), 1.50, minimum=0.0
+            ),
+            teacher_monthly_budget_usd=_parse_float(
+                source.get("YUZIN_TEACHER_MONTHLY_BUDGET_USD"), 25.0, minimum=0.0
+            ),
+            teacher_max_daily_requests=_parse_int(
+                source.get("YUZIN_TEACHER_MAX_DAILY_REQUESTS"), 20, minimum=0
+            ),
+            teacher_scheduler_enabled=_parse_bool(
+                source.get("YUZIN_TEACHER_SCHEDULER_ENABLED"), False
+            ),
+            teacher_scheduler_hour_utc=max(
+                0, min(_parse_int(source.get("YUZIN_TEACHER_SCHEDULER_HOUR_UTC"), 2, minimum=0), 23)
+            ),
+            teacher_scheduler_minute_utc=max(
+                0, min(_parse_int(source.get("YUZIN_TEACHER_SCHEDULER_MINUTE_UTC"), 0, minimum=0), 59)
+            ),
+            teacher_scheduler_max_duration_seconds=_parse_float(
+                source.get("YUZIN_TEACHER_SCHEDULER_MAX_DURATION_SECONDS"), 120.0, minimum=1.0
+            ),
+            teacher_scheduler_retry_limit=max(
+                0, min(_parse_int(source.get("YUZIN_TEACHER_SCHEDULER_RETRY_LIMIT"), 1, minimum=0), 3)
             ),
         )

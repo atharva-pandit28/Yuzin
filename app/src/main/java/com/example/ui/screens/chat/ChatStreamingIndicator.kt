@@ -51,6 +51,7 @@ fun ChatStreamingIndicator(
     yuzinName: String,
     streamingTextFlow: StateFlow<String?>,
     onStop: () -> Unit,
+    researchStage: com.example.domain.research.ResearchLifecycleStage = com.example.domain.research.ResearchLifecycleStage.IDLE,
     modifier: Modifier = Modifier
 ) {
     val streamingText by streamingTextFlow.collectAsStateWithLifecycle()
@@ -152,8 +153,13 @@ fun ChatStreamingIndicator(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
+                        val activeLabel = if (!researchStage.isTerminal) {
+                            "${yuzinName.ifBlank { "Yuzin" }}: ${researchStage.displayLabel}"
+                        } else {
+                            "${yuzinName.ifBlank { "Yuzin" }} is thinking…"
+                        }
                         Text(
-                            text = "${yuzinName.ifBlank { "Yuzin" }} is thinking…",
+                            text = activeLabel,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

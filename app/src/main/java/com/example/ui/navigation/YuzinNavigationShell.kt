@@ -79,8 +79,14 @@ import com.example.ui.screens.settings.NotificationsSettingsScreen
 import com.example.ui.screens.settings.SettingsAccountScreen
 import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.screens.studio.KnowledgeStudioScreen
+import com.example.ui.screens.studio.StudioAgentIntelScreen
+import com.example.ui.screens.studio.StudioConversationIntelScreen
 import com.example.ui.screens.studio.StudioEvaluationScreen
+import com.example.ui.screens.studio.StudioModelAdaptationScreen
+import com.example.ui.screens.studio.StudioModelOrchestrationScreen
+import com.example.ui.screens.studio.StudioResearchIntelScreen
 import com.example.ui.screens.studio.StudioSection
+import com.example.ui.screens.studio.StudioTeacherCouncilScreen
 import com.example.ui.screens.voice.VoiceModeOverlay
 import com.example.ui.theme.YuzinMotion
 import com.example.ui.theme.YuzinTheme
@@ -103,6 +109,12 @@ enum class YuzinDestination(val route: String) {
     ADVANCED_STUDIO("advanced_studio"),
     KNOWLEDGE_STUDIO("knowledge_studio"),
     EVALUATIONS("evaluations"),
+    CONVERSATION_INTEL("conversation_intel"),
+    AGENT_INTEL("agent_intel"),
+    MODEL_ORCHESTRATION("model_orchestration"),
+    RESEARCH_INTEL("research_intel"),
+    TEACHER_COUNCIL("teacher_council"),
+    MODEL_ADAPTATION("model_adaptation"),
     ABOUT("about"),
     DIAGNOSTICS("diagnostics"),
     TRAINING_LAB("training_lab"),
@@ -395,6 +407,12 @@ private fun YuzinNavHost(
             YuzinDestination.KNOWLEDGE_STUDIO.route,
             YuzinDestination.TRAINING_LAB.route,
             YuzinDestination.EVALUATIONS.route,
+            YuzinDestination.CONVERSATION_INTEL.route,
+            YuzinDestination.AGENT_INTEL.route,
+            YuzinDestination.MODEL_ORCHESTRATION.route,
+            YuzinDestination.RESEARCH_INTEL.route,
+            YuzinDestination.TEACHER_COUNCIL.route,
+            YuzinDestination.MODEL_ADAPTATION.route,
             YuzinDestination.DIAGNOSTICS.route
         )
     }
@@ -513,6 +531,12 @@ private fun YuzinNavHost(
                 onNavigateToKnowledgeStudio = { onNavigateTo(YuzinDestination.KNOWLEDGE_STUDIO) },
                 onNavigateToEvaluations = { onNavigateTo(YuzinDestination.EVALUATIONS) },
                 onNavigateToMemories = { onNavigateTo(YuzinDestination.MEMORIES) },
+                onNavigateToConversationIntel = { onNavigateTo(YuzinDestination.CONVERSATION_INTEL) },
+                onNavigateToAgentIntel = { onNavigateTo(YuzinDestination.AGENT_INTEL) },
+                onNavigateToModelOrchestration = { onNavigateTo(YuzinDestination.MODEL_ORCHESTRATION) },
+                onNavigateToResearchIntel = { onNavigateTo(YuzinDestination.RESEARCH_INTEL) },
+                onNavigateToTeacherCouncil = { onNavigateTo(YuzinDestination.TEACHER_COUNCIL) },
+                onNavigateToModelAdaptation = { onNavigateTo(YuzinDestination.MODEL_ADAPTATION) },
                 onSelectStudioSection = switchStudioSection
             )
         }
@@ -529,6 +553,48 @@ private fun YuzinNavHost(
                 viewModel = viewModel,
                 onBack = onNavigateBack,
                 onNavigateToSignIn = { onNavigateTo(YuzinDestination.SIGN_IN) },
+                onSelectStudioSection = switchStudioSection
+            )
+        }
+        composable(YuzinDestination.CONVERSATION_INTEL.route) {
+            StudioConversationIntelScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onSelectStudioSection = switchStudioSection
+            )
+        }
+        composable(YuzinDestination.AGENT_INTEL.route) {
+            StudioAgentIntelScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onSelectStudioSection = switchStudioSection
+            )
+        }
+        composable(YuzinDestination.MODEL_ORCHESTRATION.route) {
+            StudioModelOrchestrationScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onSelectStudioSection = switchStudioSection
+            )
+        }
+        composable(YuzinDestination.RESEARCH_INTEL.route) {
+            StudioResearchIntelScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onSelectStudioSection = switchStudioSection
+            )
+        }
+        composable(YuzinDestination.TEACHER_COUNCIL.route) {
+            StudioTeacherCouncilScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onSelectStudioSection = switchStudioSection
+            )
+        }
+        composable(YuzinDestination.MODEL_ADAPTATION.route) {
+            StudioModelAdaptationScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
                 onSelectStudioSection = switchStudioSection
             )
         }
@@ -691,6 +757,12 @@ private fun YuzinAdaptiveNavigationRail(
                 currentDestination == YuzinDestination.KNOWLEDGE_STUDIO ||
                 currentDestination == YuzinDestination.TRAINING_LAB ||
                 currentDestination == YuzinDestination.EVALUATIONS ||
+                currentDestination == YuzinDestination.CONVERSATION_INTEL ||
+                currentDestination == YuzinDestination.AGENT_INTEL ||
+                currentDestination == YuzinDestination.MODEL_ORCHESTRATION ||
+                currentDestination == YuzinDestination.RESEARCH_INTEL ||
+                currentDestination == YuzinDestination.TEACHER_COUNCIL ||
+                currentDestination == YuzinDestination.MODEL_ADAPTATION ||
                 currentDestination == YuzinDestination.DIAGNOSTICS ||
                 currentDestination == YuzinDestination.ABOUT,
             onClick = { onNavigateTo(YuzinDestination.SETTINGS) },

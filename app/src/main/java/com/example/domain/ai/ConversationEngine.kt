@@ -30,6 +30,8 @@ import com.example.domain.knowledge.rag.QueryUnderstandingResult
 import com.example.domain.knowledge.rag.RagQueryUnderstander
 import com.example.domain.knowledge.rag.RetrievalDiagnosticsSummary
 import com.example.domain.knowledge.rag.StructuredKnowledgeCitation
+import com.example.domain.conversation.ConversationAnalysisResult
+import com.example.domain.conversation.ConversationIntelligenceEngine
 import com.example.domain.memory.ContextualMemoryRetriever
 import com.example.data.model.MemoryLayer
 import kotlinx.coroutines.flow.Flow
@@ -67,17 +69,28 @@ data class AiResponse(
     val structuredKnowledgeCitations: List<StructuredKnowledgeCitation> = emptyList(),
     val knowledgeReasoningSummary: String? = null,
     val knowledgeGapReport: KnowledgeGapReport? = null,
-    val knowledgeRetrievalDiagnostics: RetrievalDiagnosticsSummary? = null
+    val knowledgeRetrievalDiagnostics: RetrievalDiagnosticsSummary? = null,
+    val conversationAnalysis: ConversationAnalysisResult? = null
 )
 
 class ConversationEngine(
     private val geminiApiService: GeminiApiService,
     private val context: android.content.Context? = null,
-    val costAndCacheEngine: AiCostAndCacheEngine = AiCostAndCacheEngine(context)
+    val costAndCacheEngine: AiCostAndCacheEngine = AiCostAndCacheEngine(context),
+    val conversationIntelEngine: ConversationIntelligenceEngine = ConversationIntelligenceEngine()
 ) {
 
     @Volatile
     var onKnowledgeIntelligenceTurn: ((RetrievalDiagnosticsSummary?, KnowledgeReasoningReport?, KnowledgeGapReport?) -> Unit)? = null
+
+    @Volatile
+    var onConversationIntelligenceTurn: ((ownerId: String, ConversationAnalysisResult) -> Unit)? = null
+
+    @Volatile
+    var onProviderExecutionOutcome: ((ownerId: String, providerId: String, success: Boolean, latencyMs: Long, tokens: Long, diagnostic: AiDiagnostic) -> Unit)? = null
+
+    @Volatile
+    var onResearchLifecycleUpdate: ((ownerId: String, taskId: String, query: String, stage: com.example.domain.research.ResearchLifecycleStage, response: AiResponse?) -> Unit)? = null
 
     @Volatile
     var approvedBehaviourExamplesProvider: (suspend (ownerId: String) -> List<com.example.domain.training.behaviour.BehaviourExampleRecord>)? = null
@@ -192,7 +205,8 @@ class ConversationEngine(
         reasoningAssessment: ReasoningAssessment? = null,
         knowledgeLibraryMatches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
         knowledgeReasoningReport: KnowledgeReasoningReport? = null,
-        behaviourGuidanceDirective: String = ""
+        behaviourGuidanceDirective: String = "",
+        conversationAnalysis: ConversationAnalysisResult? = null
     ): String {
         return PersonalityPromptBuilder.buildSystemPrompt(
             profile = profile,
@@ -208,7 +222,8 @@ class ConversationEngine(
             reasoningAssessment = reasoningAssessment,
             knowledgeLibraryMatches = knowledgeLibraryMatches,
             knowledgeReasoningReport = knowledgeReasoningReport,
-            behaviourGuidanceDirective = behaviourGuidanceDirective
+            behaviourGuidanceDirective = behaviourGuidanceDirective,
+            conversationAnalysis = conversationAnalysis
         )
     }
 
@@ -366,6 +381,20 @@ class ConversationEngine(
             isDistress = isDistress,
             profile = profile
         )
+        val conversationAnalysis = conversationIntelEngine.analyzeTurn(
+            userMessage = userMessage,
+            recentMessages = recentMessages,
+            ownerUid = ownerId,
+            conversationId = "active_chat",
+            preferredLanguage = resolvedLang,
+            dialogueContext = resolvedDialogueContext,
+            fromVoice = profile.voiceConversationEnabled,
+            spokenOutput = profile.voiceConversationEnabled || profile.autoSpeakResponse,
+            conciseRequested = profile.adaptivePacing.equals("Concise", true),
+            memoryItemsCount = contextualMemories.size,
+            knowledgeChunksCount = libraryMatches.size
+        )
+        onConversationIntelligenceTurn?.invoke(ownerId, conversationAnalysis)
 
         val systemPrompt = buildSystemPrompt(
             profile = profile,
@@ -381,7 +410,8 @@ class ConversationEngine(
             reasoningAssessment = reasoningAssessment,
             knowledgeLibraryMatches = libraryMatches,
             knowledgeReasoningReport = ragBundle.reasoningReport,
-            behaviourGuidanceDirective = behaviourDirective
+            behaviourGuidanceDirective = behaviourDirective,
+            conversationAnalysis = conversationAnalysis
         )
 
         val rawHistoryPairs = recentMessages.takeLast(12).map {
@@ -441,6 +471,7 @@ class ConversationEngine(
             val budgetDiag = AiDiagnostic.budgetExceeded(
                 "Daily (${usageSnapshot.todayTokens}/${usageSnapshot.budgetMode.dailyTokenLimit}) or monthly token budget reached."
             )
+            onProviderExecutionOutcome?.invoke(ownerId, "gemini", false, 0L, 0L, budgetDiag)
             return generateLocalFallbackResponse(
                 userMessage = userMessage,
                 profile = profile,
@@ -457,7 +488,8 @@ class ConversationEngine(
                 reasoningAssessment = reasoningAssessment,
                 startedMs = startedMs,
                 libraryMatches = libraryMatches,
-                ragBundle = ragBundle
+                ragBundle = ragBundle,
+                conversationAnalysis = conversationAnalysis
             )
         }
 
@@ -486,6 +518,16 @@ class ConversationEngine(
                 costAndCacheEngine.recordDedupHit(ownerId)
             }
         ) {
+            val researchTaskId = "chat_rsh_${ownerId.take(6)}_${startedMs}"
+            if (shouldSearch) {
+                onResearchLifecycleUpdate?.invoke(
+                    ownerId,
+                    researchTaskId,
+                    userMessage,
+                    com.example.domain.research.ResearchLifecycleStage.RESEARCHING,
+                    null
+                )
+            }
             val diagResult = geminiApiService.generateContentWithProfile(
                 context = context,
                 systemInstruction = systemPrompt,
@@ -493,6 +535,15 @@ class ConversationEngine(
                 userMessage = userMessage,
                 profile = modelProfile
             )
+            if (shouldSearch) {
+                onResearchLifecycleUpdate?.invoke(
+                    ownerId,
+                    researchTaskId,
+                    userMessage,
+                    com.example.domain.research.ResearchLifecycleStage.REVIEWING_SOURCES,
+                    null
+                )
+            }
 
             finalizeDiagResult(
                 diagResult = diagResult,
@@ -518,7 +569,8 @@ class ConversationEngine(
                 startedMs = startedMs,
                 reasoningAssessment = reasoningAssessment,
                 libraryMatches = libraryMatches,
-                ragBundle = ragBundle
+                ragBundle = ragBundle,
+                conversationAnalysis = conversationAnalysis
             )
         }
     }
@@ -652,6 +704,20 @@ class ConversationEngine(
             isDistress = isDistress,
             profile = profile
         )
+        val conversationAnalysis = conversationIntelEngine.analyzeTurn(
+            userMessage = userMessage,
+            recentMessages = recentMessages,
+            ownerUid = ownerId,
+            conversationId = "active_chat",
+            preferredLanguage = resolvedLang,
+            dialogueContext = resolvedDialogueContext,
+            fromVoice = profile.voiceConversationEnabled,
+            spokenOutput = profile.voiceConversationEnabled || profile.autoSpeakResponse,
+            conciseRequested = profile.adaptivePacing.equals("Concise", true),
+            memoryItemsCount = contextualMemories.size,
+            knowledgeChunksCount = libraryMatches.size
+        )
+        onConversationIntelligenceTurn?.invoke(ownerId, conversationAnalysis)
 
         val systemPrompt = buildSystemPrompt(
             profile = profile,
@@ -667,7 +733,8 @@ class ConversationEngine(
             reasoningAssessment = reasoningAssessment,
             knowledgeLibraryMatches = libraryMatches,
             knowledgeReasoningReport = ragBundle.reasoningReport,
-            behaviourGuidanceDirective = behaviourDirective
+            behaviourGuidanceDirective = behaviourDirective,
+            conversationAnalysis = conversationAnalysis
         )
 
         val rawHistoryPairs = recentMessages.takeLast(12).map {
@@ -730,6 +797,7 @@ class ConversationEngine(
             val budgetDiag = AiDiagnostic.budgetExceeded(
                 "Daily (${usageSnapshot.todayTokens}/${usageSnapshot.budgetMode.dailyTokenLimit}) or monthly token budget reached."
             )
+            onProviderExecutionOutcome?.invoke(ownerId, "gemini", false, 0L, 0L, budgetDiag)
             emit(
                 ConversationStreamEvent.Completed(
                     generateLocalFallbackResponse(
@@ -748,7 +816,8 @@ class ConversationEngine(
                         reasoningAssessment = reasoningAssessment,
                         startedMs = startedMs,
                         libraryMatches = libraryMatches,
-                        ragBundle = ragBundle
+                        ragBundle = ragBundle,
+                        conversationAnalysis = conversationAnalysis
                     )
                 )
             )
@@ -769,6 +838,17 @@ class ConversationEngine(
             concisePreferred = concisePreferred
         )
 
+        val streamResearchTaskId = "chat_rsh_${ownerId.take(6)}_${startedMs}"
+        if (shouldSearch) {
+            onResearchLifecycleUpdate?.invoke(
+                ownerId,
+                streamResearchTaskId,
+                userMessage,
+                com.example.domain.research.ResearchLifecycleStage.RESEARCHING,
+                null
+            )
+        }
+
         var completedResult: GeminiDiagnosticResult? = null
         var firstPartialAtMs = 0L
         geminiApiService.generateContentStreamWithProfile(
@@ -787,6 +867,15 @@ class ConversationEngine(
                     if (sanitized.isNotBlank()) {
                         if (firstPartialAtMs == 0L) {
                             firstPartialAtMs = System.currentTimeMillis()
+                            if (shouldSearch) {
+                                onResearchLifecycleUpdate?.invoke(
+                                    ownerId,
+                                    streamResearchTaskId,
+                                    userMessage,
+                                    com.example.domain.research.ResearchLifecycleStage.PREPARING_FINDINGS,
+                                    null
+                                )
+                            }
                         }
                         emit(ConversationStreamEvent.Partial(sanitized, update.modelUsed))
                     }
@@ -829,7 +918,8 @@ class ConversationEngine(
             reasoningAssessment = reasoningAssessment,
             firstPartialAtMs = firstPartialAtMs,
             libraryMatches = libraryMatches,
-            ragBundle = ragBundle
+            ragBundle = ragBundle,
+            conversationAnalysis = conversationAnalysis
         )
         emit(ConversationStreamEvent.Completed(finalAiResponse))
     }
@@ -859,7 +949,8 @@ class ConversationEngine(
         reasoningAssessment: ReasoningAssessment? = null,
         firstPartialAtMs: Long = 0L,
         libraryMatches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
-        ragBundle: PreparedKnowledgeRagBundle? = null
+        ragBundle: PreparedKnowledgeRagBundle? = null,
+        conversationAnalysis: ConversationAnalysisResult? = null
     ): AiResponse {
         if (diagResult.isSuccess && !diagResult.text.isNullOrBlank()) {
             val rawText = diagResult.text
@@ -949,6 +1040,20 @@ class ConversationEngine(
                 researchPlan = researchPlan,
                 verificationReport = evalReport
             )
+            if (shouldSearch || finalIsResearched) {
+                val doneStage = when (finalStatus) {
+                    ResearchStatus.VERIFIED -> com.example.domain.research.ResearchLifecycleStage.COMPLETED
+                    ResearchStatus.ERROR -> com.example.domain.research.ResearchLifecycleStage.FAILED
+                    else -> com.example.domain.research.ResearchLifecycleStage.PARTIALLY_COMPLETED
+                }
+                onResearchLifecycleUpdate?.invoke(
+                    ownerId,
+                    "chat_rsh_${ownerId.take(6)}_${startedMs}",
+                    userMessage,
+                    doneStage,
+                    parsed
+                )
+            }
 
             val estimatedPrompt = costAndCacheEngine.estimateTokens(systemPrompt) +
                 trimmedHistory.sumOf { costAndCacheEngine.estimateTokens(it.second) + 4 } +
@@ -1018,17 +1123,45 @@ class ConversationEngine(
                 structuredKnowledgeCitations = validatedCitations,
                 knowledgeReasoningSummary = ragBundle?.reasoningReport?.synthesisSummary,
                 knowledgeGapReport = ragBundle?.gapReport,
-                knowledgeRetrievalDiagnostics = ragBundle?.diagnostics
+                knowledgeRetrievalDiagnostics = ragBundle?.diagnostics,
+                conversationAnalysis = conversationAnalysis
             )
 
             if (cacheEligible && parsed.extractedMemory == null && !shouldSearch && finalStatus == ResearchStatus.NOT_ATTEMPTED) {
                 costAndCacheEngine.putCachedStaticReply(ownerId, cacheKey, finalResponse, allowCache = true)
             }
 
+            onProviderExecutionOutcome?.invoke(
+                ownerId,
+                "gemini",
+                true,
+                totalLatency,
+                finalUsage.totalTokens.toLong(),
+                diagWithKnowledge
+            )
             return finalResponse
         }
 
         // Intelligent intent-driven local fallback when offline or live AI is unavailable
+        val failureLatency = diagResult.latencyMs.takeIf { it > 0L }
+            ?: (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+        onProviderExecutionOutcome?.invoke(
+            ownerId,
+            "gemini",
+            false,
+            failureLatency,
+            0L,
+            diagResult.diagnostic
+        )
+        if (shouldSearch) {
+            onResearchLifecycleUpdate?.invoke(
+                ownerId,
+                "chat_rsh_${ownerId.take(6)}_${startedMs}",
+                userMessage,
+                com.example.domain.research.ResearchLifecycleStage.FAILED,
+                null
+            )
+        }
         return generateLocalFallbackResponse(
             userMessage = userMessage,
             profile = profile,
@@ -1045,7 +1178,8 @@ class ConversationEngine(
             reasoningAssessment = reasoningAssessment,
             startedMs = startedMs,
             libraryMatches = libraryMatches,
-            ragBundle = ragBundle
+            ragBundle = ragBundle,
+            conversationAnalysis = conversationAnalysis
         )
     }
 
@@ -1122,7 +1256,8 @@ class ConversationEngine(
         reasoningAssessment: ReasoningAssessment? = null,
         startedMs: Long = System.currentTimeMillis(),
         libraryMatches: List<SemanticKnowledgeRetriever.LibraryRetrievalMatch> = emptyList(),
-        ragBundle: PreparedKnowledgeRagBundle? = null
+        ragBundle: PreparedKnowledgeRagBundle? = null,
+        conversationAnalysis: ConversationAnalysisResult? = null
     ): AiResponse {
         val name = profile.userName.ifBlank { "Friend" }
         val yuzin = profile.aiNickname.ifBlank { "Yuzin" }
@@ -1311,7 +1446,8 @@ class ConversationEngine(
             structuredKnowledgeCitations = validatedCitations,
             knowledgeReasoningSummary = ragBundle?.reasoningReport?.synthesisSummary,
             knowledgeGapReport = ragBundle?.gapReport,
-            knowledgeRetrievalDiagnostics = ragBundle?.diagnostics
+            knowledgeRetrievalDiagnostics = ragBundle?.diagnostics,
+            conversationAnalysis = conversationAnalysis
         )
     }
 
