@@ -323,18 +323,11 @@ class BoundedTaskPlanner:
                         "expected_outcome": "Text shared via system share sheet after confirmation.",
                     }
                 )
-            elif re.search(r"\bremind\b", cl):
-                title = re.sub(r"(?i)\b(remind\s+me\s+to|set\s+a?\s*reminder\s*(?:for|to)?)\b", "", clause).strip() or clause
-                planned.append(
-                    {
-                        "step_id": sid,
-                        "tool_id": "reminder.create",
-                        "title": f"Create reminder '{title[:48]}'",
-                        "arguments": {"title": title[:160]},
-                        "depends_on": [],
-                        "expected_outcome": "Reminder scheduled.",
-                    }
-                )
+            elif re.search(r"\bremind", cl):
+                step_spec = self._plan_reminder_clause(sid, clause, cl)
+                planned.append(step_spec)
+                if step_spec["arguments"].get("operation") == "LIST":
+                    last_read_step_ids.append(sid)
 
         if not planned and classification.intent == AgentIntentType.KNOWLEDGE_RETRIEVAL:
             planned.append(
@@ -357,3 +350,130 @@ class BoundedTaskPlanner:
                 }
             )
         return planned
+
+    def _plan_reminder_clause(self, step_id: str, clause: str, cl: str) -> dict[str, Any]:
+        # 1. List reminders
+        if re.search(r"\b(list|show|what\s+are)\b.*\breminders?\b", cl):
+            scope = "MISSED" if "missed" in cl else ("COMPLETED" if "completed" in cl else "UPCOMING")
+            return {
+                "step_id": step_id,
+                "tool_id": "reminder.manage",
+                "title": f"List {scope.lower()} reminders",
+                "arguments": {"operation": "LIST", "scope": scope},
+                "depends_on": [],
+                "expected_outcome": "Matching scheduled reminders returned.",
+            }
+
+        # 2. Repeat / Remind me again / Snooze
+        if re.search(r"\b(remind\s+me\s+again|snooze)\b", cl):
+            op = "REPEAT_OR_SNOOZE" if "again" in cl else "SNOOZE"
+            mins = 15
+            m = re.search(r"\b(?:in|for)\s+(\d+)\s*(minutes?|mins?|hours?|hrs?)\b", cl)
+            if m:
+                amount = int(m.group(1))
+                mins = amount * 60 if m.group(2).startswith("h") else amount
+            mins = max(1, min(1440, mins))
+            args: dict[str, Any] = {"operation": op, "snooze_minutes": mins}
+            about_m = re.search(r"\b(?:about|for)\s+(.+?)(?:\s+in\s+\d+|\s*$)", clause, flags=re.IGNORECASE)
+            if about_m:
+                q = about_m.group(1).strip(" .?!\"'")
+                if q and not re.match(r"^(?:the|this|that|last)\s+reminder$", q, flags=re.IGNORECASE):
+                    args["query"] = q[:120]
+            return {
+                "step_id": step_id,
+                "tool_id": "reminder.manage",
+                "title": f"Snooze reminder for {mins}m",
+                "arguments": args,
+                "depends_on": [],
+                "expected_outcome": "Reminder rescheduled cleanly for requested snooze interval.",
+            }
+
+        # 3. Cancel / Delete reminders
+        if re.search(r"\b(cancel|delete|remove)\b.*\breminders?\b", cl):
+            scope = "ALL" if re.search(r"\ball\b", cl) else "UPCOMING"
+            q = re.sub(r"(?i)\b(cancel|delete|remove|all|my|the|reminders?|for|about)\b", "", clause).strip(" .?!")
+            args = {"operation": "CANCEL", "scope": scope}
+            if q:
+                args["query"] = q[:120]
+            return {
+                "step_id": step_id,
+                "tool_id": "reminder.manage",
+                "title": "Cancel scheduled reminder" if not q else f"Cancel reminder '{q[:40]}'",
+                "arguments": args,
+                "depends_on": [],
+                "expected_outcome": "Target reminder cancelled and alarm cleared after confirmation.",
+            }
+
+        # 4. Complete reminder
+        if re.search(r"\b(complete|finish|mark\s+.*\s*done)\b.*\breminders?\b|\bmark\s+my\s+.*\breminder\b.*\bdone\b", cl):
+            q = re.sub(r"(?i)\b(complete|finish|mark|as|done|my|the|reminder|reminders)\b", "", clause).strip(" .?!")
+            args = {"operation": "COMPLETE"}
+            if q:
+                args["query"] = q[:120]
+            return {
+                "step_id": step_id,
+                "tool_id": "reminder.manage",
+                "title": "Mark reminder completed",
+                "arguments": args,
+                "depends_on": [],
+                "expected_outcome": "Reminder marked completed.",
+            }
+
+        # 5. Move / Reschedule / Edit reminder
+        if re.search(r"\b(move|reschedule|edit|update|change)\b.*\breminders?\b", cl):
+            due_m = re.search(r"\b(?:to|for|at)\s+(.+)$", clause, flags=re.IGNORECASE)
+            args = {"operation": "EDIT"}
+            if due_m:
+                args["due_time"] = due_m.group(1).strip(" .?!")[:64]
+            return {
+                "step_id": step_id,
+                "tool_id": "reminder.manage",
+                "title": "Reschedule reminder",
+                "arguments": args,
+                "depends_on": [],
+                "expected_outcome": "Reminder due time updated.",
+            }
+
+        # 6. Create reminder (extract recurrence & due time hint)
+        recurrence = "NONE"
+        days_m = re.search(r"\bevery\s+(\d{1,3})\s+days?\b", cl)
+        hours_m = re.search(r"\bevery\s+(\d{1,3})\s+hours?\b", cl)
+        if days_m:
+            n = max(1, min(365, int(days_m.group(1))))
+            recurrence = "DAILY" if n == 1 else f"CUSTOM:DAYS:{n}"
+        elif hours_m:
+            n = max(1, min(168, int(hours_m.group(1))))
+            recurrence = f"CUSTOM:HOURS:{n}"
+        elif "weekday" in cl:
+            recurrence = "WEEKDAYS"
+        elif "every month" in cl or "monthly" in cl:
+            recurrence = "MONTHLY"
+        elif "every week" in cl or "weekly" in cl:
+            recurrence = "WEEKLY"
+        elif re.search(r"\b(every\s+morning|every\s+evening|every\s+night|every\s+day|everyday|daily)\b", cl):
+            recurrence = "DAILY"
+
+        due_m = re.search(
+            r"(?i)(\bin\s+\d+\s*(?:minutes?|mins?|hours?|hrs?|seconds?|secs?)|\b(?:today|tomorrow)\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?|\b(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)|\bevery\s+(?:morning|evening|night|day))",
+            clause,
+        )
+        title = re.sub(r"(?i)^(?:please\s+)?(?:remind\s+me|set\s+a?\s*reminder)\s*", "", clause).strip()
+        if due_m:
+            title = title.replace(due_m.group(0), " ")
+        title = re.sub(r"(?i)\bevery\s+\d{1,3}\s+(?:days?|hours?)\b", " ", title)
+        title = re.sub(r"(?i)\b(?:to|about|for)\b\s*", "", title, count=1).strip(" .?!,-:") or clause
+
+        create_args: dict[str, Any] = {"title": title[:160]}
+        if due_m:
+            create_args["due_time"] = due_m.group(0).strip()[:64]
+        if recurrence != "NONE":
+            create_args["recurrence_rule"] = recurrence
+
+        return {
+            "step_id": step_id,
+            "tool_id": "reminder.create",
+            "title": f"Create reminder '{title[:48]}'",
+            "arguments": create_args,
+            "depends_on": [],
+            "expected_outcome": "Reminder scheduled.",
+        }

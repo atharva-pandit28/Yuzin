@@ -123,6 +123,7 @@ fun VoiceLanguageScreen(
     val availableVoices by viewModel.ttsService.availableVoices.collectAsStateWithLifecycle()
     val speechState by viewModel.speechState.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val spokenBehavior by viewModel.spokenResponseBehavior.collectAsStateWithLifecycle()
     val inspectBeforeSend by viewModel.inspectTranscriptBeforeSend.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val wakeStatus by WakePhraseManager.status.collectAsStateWithLifecycle()
@@ -1004,6 +1005,37 @@ fun VoiceLanguageScreen(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("voice_picker_${voice.id}")
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text(
+                            text = "Spoken Response Behavior",
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = spokenBehavior.description,
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.example.domain.speech.SpokenResponseBehavior.entries.forEach { option ->
+                                FilterChip(
+                                    selected = spokenBehavior == option,
+                                    onClick = { viewModel.setSpokenResponseBehavior(option) },
+                                    label = { Text(option.displayLabel, style = MaterialTheme.typography.labelMedium) },
+                                    colors = chipColors,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("spoken_behavior_${option.name.lowercase()}")
                                 )
                             }
                         }

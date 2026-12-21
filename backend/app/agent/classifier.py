@@ -49,7 +49,7 @@ class AgentIntentClassifier:
     _ACTION_TRIGGERS = (
         ("timer", r"\b(set|start|cancel|stop|pause|resume|reset|check)\b.*\btimer\b|\btimer\s+(?:for|lagao|cancel)\b"),
         ("alarm", r"\b(set|create)\b.*\balarm\b"),
-        ("reminder", r"\b(remind\s+me|set\s+a?\s*reminder|cancel\s+my\s+reminder|move\s+my\s+reminder|list\s+my\s+reminders?)\b"),
+        ("reminder", r"\b(remind\s+me(?:\s+again)?|set\s+a?\s*reminder|snooze\s+(?:my\s+|this\s+|last\s+)?reminder|cancel\s+(?:all\s+my\s+|my\s+)?reminders?|delete\s+(?:all\s+my\s+|my\s+)?reminders?|move\s+my\s+reminder|reschedule\s+my\s+reminder|list\s+my\s+reminders?|show\s+(?:my\s+)?(?:missed\s+|upcoming\s+)?reminders?|complete\s+my\s+reminder|mark\s+.*reminder\s+done)\b"),
         ("note", r"\b(save|create|write|take|add|find|search|list|edit|update|delete|remove)\b.*\bnotes?\b"),
         ("task", r"\b(add|complete|finish|list|show|delete|remove)\b.*\b(tasks?|to-?do)\b"),
         ("calendar", r"\b(show|check|view)\b.*\b(calendar|schedule)\b|\bwhat(?:'s|s|\s+do\s+i\s+have)\s+(?:on\s+my\s+calendar|planned)\b"),
@@ -219,6 +219,16 @@ class AgentIntentClassifier:
             )
 
         if len(matched_caps) == 1:
+            if matched_caps[0] == "reminder" and self._is_reminder_missing_time(lower):
+                return IntentClassificationResult(
+                    intent=AgentIntentType.CLARIFICATION_REQUIRED,
+                    confidence=0.86,
+                    required_capabilities=("reminder",),
+                    conversation_context_used=has_recent_context,
+                    requires_clarification=True,
+                    clarification_prompt="What time would you like that reminder?",
+                    rationale="Date-only reminder request lacks an explicit clock time or part of day; asking clarifying question instead of guessing.",
+                )
             return IntentClassificationResult(
                 intent=AgentIntentType.ACTION_REQUEST,
                 confidence=0.88,
@@ -256,3 +266,18 @@ class AgentIntentClassifier:
             conversation_context_used=has_recent_context,
             rationale="Defaulting safely to general conversation when no explicit action is requested.",
         )
+
+    @staticmethod
+    def _is_reminder_missing_time(lower: str) -> bool:
+        if re.search(r"\b(cancel|delete|remove|list|show|snooze|complete|mark|again|move|reschedule|edit|missed)\b", lower):
+            return False
+        if re.search(r"\bin\s+\d+\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b", lower):
+            return False
+        if re.search(r"\b\d{1,2}(:\d{2})?\s*(a\.?m\.?|p\.?m\.?|baje)\b", lower) or re.search(r"\b(at|by|for)\s+\d{1,2}(:\d{2})?\b", lower):
+            return False
+        if re.search(r"\b(morning|evening|night|tonight|afternoon|noon|midnight|subah|shaam|sham|raat)\b", lower):
+            return False
+        has_date_only = bool(
+            re.search(r"\b(today|tomorrow|kal|parso|next\s+week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lower)
+        )
+        return has_date_only

@@ -35,6 +35,12 @@ _HINGLISH_PHRASES = (
     "fail ho gaya",
     "clear ho gaya",
     "ab batao",
+    "ek example",
+    "aur batao",
+    "aur samjhao",
+    "iska matlab",
+    "short mein",
+    "simple mein",
 )
 _STRONG_SINGLE_HINGLISH = frozenset(
     {
@@ -66,8 +72,9 @@ _STRONG_SINGLE_HINGLISH = frozenset(
     }
 )
 _TECH_TERM_RE = re.compile(
-    r"\b(?:API|REST|JSON|SQL|NoSQL|HTTP|HTTPS|SSE|Room|Compose|Kotlin|Python|FastAPI|"
-    r"Firestore|Firebase|Groq|Gemini|Docker|GitHub|OAuth|JWT|UID|AppCheck)\b|`[^`]+`"
+    r"\b(?:Yuzin|API|REST|JSON|SQL|NoSQL|HTTP|HTTPS|SSE|Room|Compose|Jetpack|Kotlin|Python|FastAPI|"
+    r"Firestore|Firebase|Groq|Gemini|ChatGPT|OpenAI|Claude|TensorFlow|PyTorch|Docker|Kubernetes|"
+    r"GitHub|TypeScript|JavaScript|OAuth|JWT|UID|AppCheck|TTS|STT)\b|`[^`]+`"
 )
 
 

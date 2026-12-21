@@ -220,6 +220,106 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     val modelAdaptationDiagnostics: StateFlow<com.example.domain.adaptation.ModelAdaptationDiagnosticsSnapshot> =
         modelAdaptationCoordinator.diagnostics
 
+    internal val personalAssistantStore = com.example.data.local.PersonalAssistantStore(application)
+    internal val personalAssistantCoordinator = com.example.domain.assistant.PersonalAssistantCoordinator(
+        repository = repository,
+        store = personalAssistantStore,
+        memoryCoordinator = memoryIntelligenceCoordinator,
+        clockMillisProvider = { clockMillisProvider() }
+    )
+    val richTasks: StateFlow<List<com.example.domain.assistant.RichTaskItem>> =
+        personalAssistantCoordinator.richTasks
+    val personalGoals: StateFlow<List<com.example.domain.assistant.PersonalGoal>> =
+        personalAssistantCoordinator.goals
+    val dailyPlan: StateFlow<com.example.domain.assistant.DailyPlanSummary?> =
+        personalAssistantCoordinator.dailyPlan
+    val proactiveAssistantPrefs: StateFlow<com.example.domain.assistant.ProactiveAssistantPrefs> =
+        personalAssistantCoordinator.prefs
+    val proactiveSuggestions: StateFlow<List<com.example.domain.assistant.ProactiveSuggestion>> =
+        personalAssistantCoordinator.proactiveSuggestions
+    val pendingAssistantConfirmation: StateFlow<com.example.domain.assistant.PendingAssistantConfirmation?> =
+        personalAssistantCoordinator.pendingConfirmation
+    val assistantDiagnostics: StateFlow<com.example.domain.assistant.AssistantDiagnosticsSnapshot> =
+        personalAssistantCoordinator.diagnostics
+
+    internal val unifiedKnowledgeCoordinator = com.example.domain.knowledge.intel.UnifiedKnowledgeCoordinator(
+        knowledgeStudioManager = knowledgeStudioManager,
+        researchCoordinator = researchIntelligenceCoordinator,
+        assistantCoordinator = personalAssistantCoordinator,
+        clockMillisProvider = { clockMillisProvider() }
+    )
+    val unifiedKnowledgeGraph: StateFlow<com.example.domain.knowledge.intel.KnowledgeGraphSnapshot?> =
+        unifiedKnowledgeCoordinator.graphSnapshot
+    val unifiedKnowledgeQuality: StateFlow<com.example.domain.knowledge.intel.KnowledgeCorpusQualityReport?> =
+        unifiedKnowledgeCoordinator.qualityReport
+    val knowledgeActionSuggestions: StateFlow<List<com.example.domain.knowledge.intel.KnowledgeActionSuggestion>> =
+        unifiedKnowledgeCoordinator.pendingActionSuggestions
+    val knowledgeBenchmarkDev: StateFlow<com.example.domain.knowledge.intel.KnowledgeBenchmarkReport?> =
+        unifiedKnowledgeCoordinator.lastBenchmarkDev
+    val knowledgeBenchmarkHeldOut: StateFlow<com.example.domain.knowledge.intel.KnowledgeBenchmarkReport?> =
+        unifiedKnowledgeCoordinator.lastBenchmarkHeldOut
+    val unifiedKnowledgeDiagnostics: StateFlow<com.example.domain.knowledge.intel.UnifiedKnowledgeDiagnosticsSnapshot> =
+        unifiedKnowledgeCoordinator.diagnostics
+
+    internal val specializedIntelligenceEngine = com.example.domain.specialized.SpecializedIntelligenceEngine(
+        unifiedKnowledgeCoordinator = unifiedKnowledgeCoordinator,
+        researchCoordinator = researchIntelligenceCoordinator,
+        assistantAvailableProvider = { true },
+        memoryEnabledProvider = { memoryIntelligenceStatus.value.engineState == com.example.domain.memory.MemoryEngineState.ACTIVE },
+        geminiRouteAvailableProvider = { true },
+        clockMillisProvider = { clockMillisProvider() }
+    )
+    val specializedDiagnostics: StateFlow<com.example.domain.specialized.SpecializedDiagnosticsSnapshot> =
+        specializedIntelligenceEngine.diagnostics
+    val lastSpecializedPlan: StateFlow<com.example.domain.specialized.MultiDomainPlan?> =
+        specializedIntelligenceEngine.lastPlan
+    val specializedEvalDev: StateFlow<com.example.domain.specialized.SpecializedEvalReport?> =
+        specializedIntelligenceEngine.lastEvalDev
+    val specializedEvalHeldOut: StateFlow<com.example.domain.specialized.SpecializedEvalReport?> =
+        specializedIntelligenceEngine.lastEvalHeldOut
+
+    internal val advancedReasoningEngine = com.example.domain.reasoning.AdvancedReasoningEngine(
+        unifiedKnowledgeCoordinator = unifiedKnowledgeCoordinator,
+        researchCoordinator = researchIntelligenceCoordinator,
+        assistantAvailableProvider = { true },
+        memoryEnabledProvider = { memoryIntelligenceStatus.value.engineState == com.example.domain.memory.MemoryEngineState.ACTIVE },
+        geminiRouteAvailableProvider = { true },
+        clockMillisProvider = { clockMillisProvider() }
+    )
+    val reasoningCodingDiagnostics: StateFlow<com.example.domain.reasoning.ReasoningCodingDiagnosticsSnapshot> =
+        advancedReasoningEngine.diagnostics
+    val lastReasoningResult: StateFlow<com.example.domain.reasoning.ReasoningPlanResult?> =
+        advancedReasoningEngine.lastResult
+    val reasoningEvalDev: StateFlow<com.example.domain.reasoning.ReasoningEvalReport?> =
+        advancedReasoningEngine.lastEvalDev
+    val reasoningEvalHeldOut: StateFlow<com.example.domain.reasoning.ReasoningEvalReport?> =
+        advancedReasoningEngine.lastEvalHeldOut
+
+    internal val personalizationCoordinator = com.example.domain.personalization.PersonalizationIntelligenceCoordinator(
+        personalAssistantCoordinator = personalAssistantCoordinator,
+        unifiedKnowledgeCoordinator = unifiedKnowledgeCoordinator,
+        researchCoordinator = researchIntelligenceCoordinator,
+        memoryEnabledProvider = { memoryIntelligenceStatus.value.engineState == com.example.domain.memory.MemoryEngineState.ACTIVE },
+        geminiRouteAvailableProvider = { true },
+        clockMillisProvider = { clockMillisProvider() }
+    )
+    val personalizationDiagnostics: StateFlow<com.example.domain.personalization.PersonalizationDiagnosticsSnapshot> =
+        personalizationCoordinator.diagnostics
+    val personalizationPreferences: StateFlow<List<com.example.domain.personalization.UserPreferenceRecord>> =
+        personalizationCoordinator.preferences
+    val proactiveGovernancePrefs: StateFlow<com.example.domain.personalization.ProactiveGovernancePrefs> =
+        personalizationCoordinator.governancePrefs
+    val governedSuggestions: StateFlow<List<com.example.domain.personalization.GovernedProactiveSuggestion>> =
+        personalizationCoordinator.suggestions
+    val trackedGoalsAndCommitments: StateFlow<List<com.example.domain.personalization.GoalHabitRecord>> =
+        personalizationCoordinator.goalsAndCommitments
+    val personalizationFeedbackEvents: StateFlow<List<com.example.domain.personalization.PersonalizationFeedbackEvent>> =
+        personalizationCoordinator.feedbackEvents
+    val personalizationEvalDev: StateFlow<com.example.domain.personalization.PersonalizationEvalReport?> =
+        personalizationCoordinator.lastEvalDev
+    val personalizationEvalHeldOut: StateFlow<com.example.domain.personalization.PersonalizationEvalReport?> =
+        personalizationCoordinator.lastEvalHeldOut
+
     private val _speechService = MutableStateFlow(SpeechRecognitionService(application))
     var speechService: SpeechRecognitionService
         get() = _speechService.value
@@ -351,6 +451,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     val spokenTimersEnabled: StateFlow<Boolean> = repository.activeOwnerIdFlow
         .flatMapLatest { owner -> phase28_7Store.spokenTimersEnabledFlow(owner) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val hideSensitiveReminderOnLockScreen: StateFlow<Boolean> = repository.activeOwnerIdFlow
+        .flatMapLatest { owner -> phase28_7Store.hideSensitiveReminderOnLockScreenFlow(owner) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val schedulerTelemetry: StateFlow<com.example.data.local.ReminderSchedulerTelemetry> = repository.activeOwnerIdFlow
+        .flatMapLatest { owner -> phase28_7Store.schedulerTelemetryFlow(owner) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, com.example.data.local.ReminderSchedulerTelemetry())
 
     val reminderAnnouncementRecords: StateFlow<Map<Long, com.example.data.local.ReminderAnnouncementRecord>> =
         repository.activeOwnerIdFlow
@@ -571,6 +679,24 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { it.isSpeaking }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    val spokenResponseBehavior: StateFlow<com.example.domain.speech.SpokenResponseBehavior> = authState
+        .flatMapLatest { state ->
+            val ownerId = (state as? com.example.data.model.AuthState.SignedIn)?.uid ?: repository.activeOwnerId
+            conversationPrefsStore.spokenResponseBehavior(ownerId)
+        }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            com.example.domain.speech.SpokenResponseBehavior.BALANCED
+        )
+
+    fun setSpokenResponseBehavior(behavior: com.example.domain.speech.SpokenResponseBehavior) {
+        val ownerId = repository.activeOwnerId
+        viewModelScope.launch {
+            conversationPrefsStore.setSpokenResponseBehavior(behavior, ownerId)
+        }
+    }
+
     fun updateComposerText(text: String) {
         _composerText.value = text
     }
@@ -739,6 +865,21 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         conversationEngine.approvedBehaviourExamplesProvider = { ownerId ->
             behaviourTrainingManager.getApprovedExamplesForRuntime(ownerId)
         }
+        // Phase 47 cross-system integration: feed Phase 46 adaptive communication guidance into chat turns
+        conversationEngine.personalizationDirectiveProvider = { ownerId, userMessage, memories, emotion, isVoiceOutput ->
+            if (ownerId == repository.activeOwnerId) {
+                val plan = personalizationCoordinator.buildCommunicationPlanForTurn(
+                    ownerId = ownerId,
+                    userMessage = userMessage,
+                    memories = memories,
+                    emotion = emotion,
+                    isVoiceOutput = isVoiceOutput
+                )
+                if (plan.directiveSummary.isNotBlank()) "PERSONALIZATION GUIDANCE: ${plan.directiveSummary}" else ""
+            } else {
+                ""
+            }
+        }
 
         cloudSyncEngine.onRemindersConverged = {
             viewModelScope.launch {
@@ -779,6 +920,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 modelOrchestrationCoordinator.refreshDiagnostics(initialOwner)
                 teacherCouncilCoordinator.refreshDiagnostics(initialOwner)
                 modelAdaptationCoordinator.refreshDiagnostics(initialOwner)
+                personalAssistantCoordinator.refreshState(ownerId = initialOwner)
             } catch (_: Exception) {
             }
             if (initialAuth is com.example.data.model.AuthState.SignedIn) {
@@ -1274,6 +1416,18 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            // 1b-1. Phase 42 Personal Assistant natural-language planning, task & reference turn handling
+            val assistantOutcome = personalAssistantCoordinator.tryHandleNaturalTurn(
+                userMessage = trimmed,
+                conversationId = sessionId,
+                ownerId = requestOwnerId,
+                profileMemoryEnabled = profile.memoryEnabled
+            )
+            if (assistantOutcome.handled) {
+                replyAndSpeak(sessionId, profile, assistantOutcome.replyText)
+                return@launch
+            }
+
             // 1b. Check if user prompt is a phone action command
             val actionRequest = com.example.domain.action.ActionParser.parseCommand(trimmed, clockMillisProvider())
             if (actionRequest != null) {
@@ -1514,7 +1668,9 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     text = aiResponse.replyText,
                     profile = latestProfile,
                     languageCode = aiResponse.effectiveLanguage.ifBlank { latestProfile.primaryLanguage },
-                    dedupeKey = "turn_${sessionId}_$turnId"
+                    dedupeKey = "turn_${sessionId}_$turnId",
+                    emotionAnalysis = aiResponse.conversationAnalysis?.emotion,
+                    stylePlan = aiResponse.conversationAnalysis?.stylePlan
                 )
             } else {
                 resumePausedWakeIfSafe()
@@ -1534,6 +1690,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         profile: UserProfile,
         languageCode: String,
         dedupeKey: String? = null,
+        emotionAnalysis: com.example.domain.conversation.EmotionAnalysisResult? = null,
+        stylePlan: com.example.domain.conversation.ResponseStylePlan? = null,
         onError: ((String) -> Unit)? = null
     ) {
         pendingVoiceStartJob?.cancel()
@@ -1550,15 +1708,22 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             pausedWakeForTtsPlayback = true
             com.example.domain.wake.WakePhraseManager.stopWakeService(getApplication(), explicitUserStop = false)
         }
+        val behavior = spokenResponseBehavior.value
+        val prosody = com.example.domain.speech.NaturalSpeechPreparer.resolveProsody(
+            emotion = emotionAnalysis,
+            stylePlan = stylePlan
+        )
         val spokenText = if (profile.voiceConversationEnabled) {
-            com.example.domain.speech.SpokenResponseFormatter.format(text).ifBlank { text }
+            com.example.domain.speech.SpokenResponseFormatter.formatForBehavior(text, behavior).ifBlank { text }
         } else {
-            text
+            com.example.domain.speech.NaturalSpeechPreparer.cleanForSpeech(text).ifBlank { text }
         }
+        val effectiveSpeed = prosody.applyToSpeed(profile.speakingSpeed)
+        val effectivePitch = prosody.applyToPitch(profile.speakingPitch)
         ttsService.speak(
             text = spokenText,
-            speed = profile.speakingSpeed,
-            pitch = profile.speakingPitch,
+            speed = effectiveSpeed,
+            pitch = effectivePitch,
             voiceName = profile.voiceName,
             voiceGender = profile.voiceGender,
             languageCode = languageCode,
@@ -1982,6 +2147,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            try {
+                com.example.domain.proactive.ProactiveManager.rescheduleAllActiveReminders(
+                    appCtx,
+                    repository,
+                    clockMillisProvider()
+                )
+            } catch (_: Exception) {
+            }
             checkDueAnnouncementsOnForeground()
         }
     }
@@ -2010,7 +2183,8 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             val withinWindow = effectiveDue <= now && (now - effectiveDue) in 0L..REMINDER_ANNOUNCEMENT_TTL_MS
             val activeStatus = !rem.isDeleted && !rem.isCompleted &&
                 !rem.status.equals("CANCELLED", ignoreCase = true) &&
-                !rem.status.equals("COMPLETED", ignoreCase = true)
+                !rem.status.equals("COMPLETED", ignoreCase = true) &&
+                !rem.status.equals("MISSED", ignoreCase = true)
             val rec = reminderRecords[rem.id]
             val notYetSpoken = rec == null || (!rec.state.isTerminal && rec.state != com.example.data.local.AnnouncementDeliveryState.SPOKEN)
             val cooldownOk = (now - (reminderAnnouncementCooldowns[rem.id] ?: 0L)) >= 60_000L
@@ -2019,6 +2193,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
         if (dueUnannounced.isEmpty()) return
 
+        val hideSensitive = phase28_7Store.isHideSensitiveReminderOnLockScreen(ownerId)
         dueUnannounced.forEach { rem ->
             val dueAt = rem.snoozeUntilEpochMillis ?: rem.dueTimeEpochMillis
             phase28_7Store.markReminderDue(ownerId, rem.id, dueAt, now)
@@ -2026,7 +2201,35 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
         val canSpeak = com.example.domain.proactive.ProactiveManager.canSpeakReminderAnnouncement(appCtx, profile, now) &&
             profile.spokenResponseEnabled
-        if (!canSpeak) return
+        if (!canSpeak) {
+            val outcomeCode = when {
+                com.example.domain.proactive.ProactiveManager.isMediaVolumeMuted(appCtx) -> "MUTED_FALLBACK"
+                com.example.domain.proactive.ProactiveManager.isDoNotDisturbSuppressingSpeech(appCtx) -> "DND_FALLBACK"
+                else -> "NOTIFICATION_FALLBACK"
+            }
+            phase28_7Store.recordPlaybackOutcome(ownerId, outcomeCode, null, now)
+            if (com.example.domain.proactive.ProactiveManager.canDeliverProactiveNotification(appCtx, profile, isUrgent = true, category = "REMINDER", nowMillis = now)) {
+                dueUnannounced.forEach { rem ->
+                    val rec = reminderRecords[rem.id]
+                    if (rec?.notificationDeliveredAtMillis == null) {
+                        val dueAt = rem.snoozeUntilEpochMillis ?: rem.dueTimeEpochMillis
+                        com.example.domain.proactive.ProactiveManager.postReminderNotification(
+                            context = appCtx,
+                            reminderId = rem.id,
+                            title = rem.title,
+                            contactDisplayName = rem.contactDisplayName,
+                            contactPhoneNumber = rem.contactPhoneNumber,
+                            userName = profile.userName,
+                            languageCode = profile.primaryLanguage,
+                            hideSensitiveOnLockScreen = hideSensitive,
+                            defaultSnoozeMinutes = rec?.lastSnoozeMinutes ?: 15
+                        )
+                        phase28_7Store.markReminderNotificationDelivered(ownerId, rem.id, dueAt, now)
+                    }
+                }
+            }
+            return
+        }
 
         if (dueUnannounced.size == 1) {
             triggerDueReminderPrompt(dueUnannounced.first().id)
@@ -2034,11 +2237,19 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             dueUnannounced.forEach { reminderAnnouncementCooldowns[it.id] = now }
             val sorted = dueUnannounced.sortedBy { it.snoozeUntilEpochMillis ?: it.dueTimeEpochMillis }
             val ids = sorted.map { it.id }
-            val spoken = com.example.domain.proactive.AnnouncementCopyBuilder.buildBatchDueRemindersSpeech(
-                reminders = sorted,
-                languageCode = profile.primaryLanguage,
-                userName = profile.userName
-            )
+            val isLockedRedacted = hideSensitive && com.example.domain.proactive.ProactiveManager.isDeviceLocked(appCtx)
+            val spoken = if (isLockedRedacted) {
+                com.example.domain.proactive.ProactiveManager.ConversationalReminderFormatter.formatLockedGeneric(
+                    userName = profile.userName,
+                    languageCode = profile.primaryLanguage
+                )
+            } else {
+                com.example.domain.proactive.AnnouncementCopyBuilder.buildBatchDueRemindersSpeech(
+                    reminders = sorted,
+                    languageCode = profile.primaryLanguage,
+                    userName = profile.userName
+                )
+            }
             if (spoken.isBlank()) return
             speechAnnouncementCoordinator.enqueueAndEvaluate(
                 com.example.domain.speech.AnnouncementRequest(
@@ -2061,6 +2272,32 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                         sorted.forEach { rem ->
                             val dueAt = rem.snoozeUntilEpochMillis ?: rem.dueTimeEpochMillis
                             phase28_7Store.markReminderSpoken(ownerId, rem.id, dueAt, doneNow)
+                        }
+                        phase28_7Store.recordPlaybackOutcome(
+                            ownerId,
+                            if (isLockedRedacted) "LOCKSCREEN_REDACTED" else "SPOKEN_DONE",
+                            null,
+                            doneNow
+                        )
+                    },
+                    onCancelledOrExpired = { err ->
+                        val failNow = clockMillisProvider()
+                        if (err.startsWith("TTS_ERROR")) {
+                            phase28_7Store.recordPlaybackOutcome(ownerId, "TTS_ERROR_FALLBACK", err, failNow)
+                            if (com.example.domain.proactive.ProactiveManager.canDeliverProactiveNotification(appCtx, profile, isUrgent = true, category = "REMINDER", nowMillis = failNow)) {
+                                sorted.forEach { rem ->
+                                    com.example.domain.proactive.ProactiveManager.postReminderNotification(
+                                        context = appCtx,
+                                        reminderId = rem.id,
+                                        title = rem.title,
+                                        contactDisplayName = rem.contactDisplayName,
+                                        contactPhoneNumber = rem.contactPhoneNumber,
+                                        userName = profile.userName,
+                                        languageCode = profile.primaryLanguage,
+                                        hideSensitiveOnLockScreen = hideSensitive
+                                    )
+                                }
+                            }
                         }
                     }
                 )
@@ -3269,10 +3506,33 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         val sessionId = ensureActiveSessionId()
         val profile = userProfile.value
         val appCtx = getApplication<Application>()
+        val hideSensitive = phase28_7Store.isHideSensitiveReminderOnLockScreen(requestOwnerId)
+        val isLockedRedacted = hideSensitive && com.example.domain.proactive.ProactiveManager.isDeviceLocked(appCtx)
         val formatted = com.example.domain.proactive.AnnouncementCopyBuilder.buildSingleReminderSpeech(
             reminder = rem,
             profile = profile
         )
+
+        suspend fun recordFallbackNotification(reasonCode: String, errText: String? = null) {
+            phase28_7Store.recordPlaybackOutcome(requestOwnerId, reasonCode, errText, clockMillisProvider())
+            val rec = phase28_7Store.getReminderRecord(requestOwnerId, rem.id)
+            if (rec?.notificationDeliveredAtMillis == null &&
+                com.example.domain.proactive.ProactiveManager.canDeliverProactiveNotification(appCtx, profile, isUrgent = true, category = "REMINDER", nowMillis = now)
+            ) {
+                com.example.domain.proactive.ProactiveManager.postReminderNotification(
+                    context = appCtx,
+                    reminderId = rem.id,
+                    title = rem.title,
+                    contactDisplayName = rem.contactDisplayName,
+                    contactPhoneNumber = rem.contactPhoneNumber,
+                    userName = profile.userName,
+                    languageCode = profile.primaryLanguage,
+                    hideSensitiveOnLockScreen = hideSensitive,
+                    defaultSnoozeMinutes = rec?.lastSnoozeMinutes ?: 15
+                )
+                phase28_7Store.markReminderNotificationDelivered(requestOwnerId, rem.id, effectiveDue, clockMillisProvider())
+            }
+        }
 
         if (!isContactLinked) {
             if (activeOwnerGeneration.get() != requestGeneration || repository.activeOwnerId != requestOwnerId) {
@@ -3284,13 +3544,30 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 now
             ) && profile.spokenResponseEnabled
             if (allowSpeak) {
+                val spokenPhrase = if (isLockedRedacted) {
+                    com.example.domain.proactive.ProactiveManager.ConversationalReminderFormatter.formatLockedGeneric(
+                        userName = profile.userName,
+                        languageCode = profile.primaryLanguage
+                    )
+                } else {
+                    formatted.spokenAnnouncement
+                }
                 enqueueReminderSpeechAnnouncement(
                     ownerId = requestOwnerId,
                     reminder = rem,
-                    spokenText = formatted.spokenAnnouncement,
+                    spokenText = spokenPhrase,
                     profile = profile,
-                    now = now
+                    now = now,
+                    isLockedRedacted = isLockedRedacted,
+                    hideSensitiveOnLockScreen = hideSensitive
                 )
+            } else {
+                val code = when {
+                    com.example.domain.proactive.ProactiveManager.isMediaVolumeMuted(appCtx) -> "MUTED_FALLBACK"
+                    com.example.domain.proactive.ProactiveManager.isDoNotDisturbSuppressingSpeech(appCtx) -> "DND_FALLBACK"
+                    else -> "NOTIFICATION_FALLBACK"
+                }
+                recordFallbackNotification(code)
             }
             if (sessionId.isNotBlank()) {
                 repository.insertMessage(
@@ -3331,13 +3608,25 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                     contactPhoneNumber = verification.phoneNumber
                 )
                 if (canSpeakAnnouncement) {
+                    val spokenPhrase = if (isLockedRedacted) {
+                        com.example.domain.proactive.ProactiveManager.ConversationalReminderFormatter.formatLockedGeneric(
+                            userName = profile.userName,
+                            languageCode = profile.primaryLanguage
+                        )
+                    } else {
+                        verifiedCopy.spokenAnnouncement
+                    }
                     enqueueReminderSpeechAnnouncement(
                         ownerId = requestOwnerId,
                         reminder = rem,
-                        spokenText = verifiedCopy.spokenAnnouncement,
+                        spokenText = spokenPhrase,
                         profile = profile,
-                        now = now
+                        now = now,
+                        isLockedRedacted = isLockedRedacted,
+                        hideSensitiveOnLockScreen = hideSensitive
                     )
+                } else if (!isDuplicateAnnouncement) {
+                    recordFallbackNotification("NOTIFICATION_FALLBACK")
                 }
                 if (!isDuplicateAnnouncement && sessionId.isNotBlank()) {
                     repository.insertMessage(
@@ -3361,13 +3650,25 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val msg = "${formatted.notificationBody} $reason Please grant Contacts permission or update the reminder."
                 if (canSpeakAnnouncement) {
+                    val spokenPhrase = if (isLockedRedacted) {
+                        com.example.domain.proactive.ProactiveManager.ConversationalReminderFormatter.formatLockedGeneric(
+                            userName = profile.userName,
+                            languageCode = profile.primaryLanguage
+                        )
+                    } else {
+                        msg
+                    }
                     enqueueReminderSpeechAnnouncement(
                         ownerId = requestOwnerId,
                         reminder = rem,
-                        spokenText = msg,
+                        spokenText = spokenPhrase,
                         profile = profile,
-                        now = now
+                        now = now,
+                        isLockedRedacted = isLockedRedacted,
+                        hideSensitiveOnLockScreen = hideSensitive
                     )
+                } else if (!isDuplicateAnnouncement) {
+                    recordFallbackNotification("NOTIFICATION_FALLBACK")
                 }
                 if (!isDuplicateAnnouncement && sessionId.isNotBlank()) {
                     repository.insertMessage(
@@ -3390,13 +3691,25 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val msg = "${formatted.notificationBody} ${verification.reason}"
                 if (canSpeakAnnouncement) {
+                    val spokenPhrase = if (isLockedRedacted) {
+                        com.example.domain.proactive.ProactiveManager.ConversationalReminderFormatter.formatLockedGeneric(
+                            userName = profile.userName,
+                            languageCode = profile.primaryLanguage
+                        )
+                    } else {
+                        msg
+                    }
                     enqueueReminderSpeechAnnouncement(
                         ownerId = requestOwnerId,
                         reminder = rem,
-                        spokenText = msg,
+                        spokenText = spokenPhrase,
                         profile = profile,
-                        now = now
+                        now = now,
+                        isLockedRedacted = isLockedRedacted,
+                        hideSensitiveOnLockScreen = hideSensitive
                     )
+                } else if (!isDuplicateAnnouncement) {
+                    recordFallbackNotification("NOTIFICATION_FALLBACK")
                 }
                 if (!isDuplicateAnnouncement && sessionId.isNotBlank()) {
                     repository.insertMessage(
@@ -3416,9 +3729,12 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         reminder: com.example.data.model.ScheduledReminder,
         spokenText: String,
         profile: UserProfile,
-        now: Long
+        now: Long,
+        isLockedRedacted: Boolean = false,
+        hideSensitiveOnLockScreen: Boolean = true
     ) {
         val effectiveDue = reminder.snoozeUntilEpochMillis ?: reminder.dueTimeEpochMillis
+        val appCtx = getApplication<Application>()
         speechAnnouncementCoordinator.enqueueAndEvaluate(
             com.example.domain.speech.AnnouncementRequest(
                 id = "reminder_${ownerId}_${reminder.id}_$now",
@@ -3436,21 +3752,55 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 voiceName = profile.voiceName,
                 voiceGender = profile.voiceGender,
                 onSpokenCompleted = {
+                    val doneNow = clockMillisProvider()
                     phase28_7Store.markReminderSpoken(
                         ownerId = ownerId,
                         reminderId = reminder.id,
                         dueEpochMillis = effectiveDue,
-                        nowMillis = clockMillisProvider()
+                        nowMillis = doneNow
+                    )
+                    phase28_7Store.recordPlaybackOutcome(
+                        ownerId = ownerId,
+                        outcomeCode = if (isLockedRedacted) "LOCKSCREEN_REDACTED" else "SPOKEN_DONE",
+                        error = null,
+                        nowMillis = doneNow
                     )
                 },
                 onCancelledOrExpired = { err ->
+                    val errNow = clockMillisProvider()
                     if (err.startsWith("TTS_ERROR")) {
                         phase28_7Store.markReminderSpeechError(
                             ownerId = ownerId,
                             reminderId = reminder.id,
                             error = err,
-                            nowMillis = clockMillisProvider()
+                            nowMillis = errNow
                         )
+                        phase28_7Store.recordPlaybackOutcome(
+                            ownerId = ownerId,
+                            outcomeCode = "TTS_ERROR_FALLBACK",
+                            error = err,
+                            nowMillis = errNow
+                        )
+                        if (com.example.domain.proactive.ProactiveManager.canDeliverProactiveNotification(
+                                context = appCtx,
+                                profile = profile,
+                                isUrgent = true,
+                                category = "REMINDER",
+                                nowMillis = errNow
+                            )
+                        ) {
+                            com.example.domain.proactive.ProactiveManager.postReminderNotification(
+                                context = appCtx,
+                                reminderId = reminder.id,
+                                title = reminder.title,
+                                contactDisplayName = reminder.contactDisplayName,
+                                contactPhoneNumber = reminder.contactPhoneNumber,
+                                userName = profile.userName,
+                                languageCode = profile.primaryLanguage,
+                                hideSensitiveOnLockScreen = hideSensitiveOnLockScreen
+                            )
+                            phase28_7Store.markReminderNotificationDelivered(ownerId, reminder.id, effectiveDue, errNow)
+                        }
                     }
                 }
             )
@@ -3537,23 +3887,45 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         val sessionId = _currentSessionId.value
         val profile = userProfile.value
         val ownerId = repository.activeOwnerId
+        val safeMinutes = snoozeMinutes.coerceIn(1, 1440)
         viewModelScope.launch {
             _dueCallReminderPrompt.value = null
             speechAnnouncementCoordinator.cancelMatchingTargetId(prompt.reminder.id, "REMINDER_SNOOZED")
             com.example.domain.proactive.ProactiveManager.dismissReminderNotification(getApplication(), prompt.reminder.id)
             val now = clockMillisProvider()
-            repository.snoozeReminder(prompt.reminder.id, snoozeMinutes, now)
+            repository.snoozeReminder(prompt.reminder.id, safeMinutes, now)
             val updated = repository.getReminderById(prompt.reminder.id)
             if (updated != null) {
-                com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), updated, now)
+                val targetDueMillis = updated.snoozeUntilEpochMillis ?: updated.dueTimeEpochMillis
+                val wall = com.example.domain.proactive.ProactiveManager.wallClockSpecFor(targetDueMillis)
+                phase28_7Store.saveReminderWallClockMeta(
+                    ownerId = ownerId,
+                    reminderId = updated.id,
+                    dueEpochMillis = targetDueMillis,
+                    zoneId = wall.zoneId,
+                    wallHour = wall.hour,
+                    wallMinute = wall.minute,
+                    snoozeMinutes = safeMinutes,
+                    nowMillis = now
+                )
+                val outcome = com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), updated, now)
                 phase28_7Store.resetReminderForReschedule(
                     ownerId,
                     prompt.reminder.id,
-                    updated.snoozeUntilEpochMillis ?: updated.dueTimeEpochMillis,
+                    targetDueMillis,
                     now
                 )
+                phase28_7Store.recordScheduleOutcome(
+                    ownerId = ownerId,
+                    reminderId = updated.id,
+                    scheduled = outcome.scheduled,
+                    isExact = outcome.isExact,
+                    requiresExactAlarmPermission = outcome.requiresExactAlarmPermission,
+                    reason = outcome.reason,
+                    nowMillis = now
+                )
             }
-            val msg = "Snoozed reminder to call ${prompt.displayName} for $snoozeMinutes minutes."
+            val msg = "Snoozed reminder to call ${prompt.displayName} for $safeMinutes minutes."
             _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
             replyAndSpeak(sessionId, profile, msg)
         }
@@ -3987,6 +4359,15 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             val reminder = repository.getReminderById(id)
             if (reminder != null) {
                 val alarmResult = com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), reminder, now)
+                phase28_7Store.recordScheduleOutcome(
+                    ownerId = reminder.ownerId,
+                    reminderId = id,
+                    scheduled = alarmResult.scheduled,
+                    isExact = alarmResult.isExact,
+                    requiresExactAlarmPermission = alarmResult.requiresExactAlarmPermission,
+                    reason = alarmResult.reason,
+                    nowMillis = now
+                )
                 if (!alarmResult.scheduled) {
                     repository.deleteReminder(id)
                     _latestActionFeedback.value = com.example.domain.action.ExecutionResult(false, alarmResult.reason)
@@ -3994,7 +4375,17 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     val note = if (!alarmResult.isExact) " (approximate alarm; grant exact alarm permission for exact timing)" else ""
                     val msg = "Scheduled reminder \"$title\"$note."
+                    val wall = com.example.domain.proactive.ProactiveManager.wallClockSpecFor(reminder.dueTimeEpochMillis)
                     phase28_7Store.markReminderPending(reminder.ownerId, id, reminder.dueTimeEpochMillis, now)
+                    phase28_7Store.saveReminderWallClockMeta(
+                        ownerId = reminder.ownerId,
+                        reminderId = id,
+                        dueEpochMillis = reminder.dueTimeEpochMillis,
+                        zoneId = wall.zoneId,
+                        wallHour = wall.hour,
+                        wallMinute = wall.minute,
+                        nowMillis = now
+                    )
                     _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, msg)
                     recordAction("CREATE_REMINDER", "Create Reminder: $title", "COMPLETED", msg)
                 }
@@ -4033,25 +4424,53 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 recordAction("MANAGE_REMINDER", "Edit Reminder: ${reminder.title}", "FAILED", msg)
                 return@launch
             }
-            speechAnnouncementCoordinator.cancelMatchingTargetId(reminder.id, "REMINDER_RESCHEDULED")
-            repository.updateReminder(reminder)
-            val alarmResult = com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), reminder, now)
+            val reactivated = reminder.copy(
+                isCompleted = false,
+                isSnoozed = false,
+                snoozeUntilEpochMillis = null,
+                deliveredAt = null,
+                deliveredByDeviceId = null,
+                status = "SCHEDULED"
+            )
+            speechAnnouncementCoordinator.cancelMatchingTargetId(reactivated.id, "REMINDER_RESCHEDULED")
+            repository.updateReminder(reactivated)
+            val alarmResult = com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), reactivated, now)
+            val ownerId = reactivated.ownerId.ifBlank { repository.activeOwnerId }
+            phase28_7Store.recordScheduleOutcome(
+                ownerId = ownerId,
+                reminderId = reactivated.id,
+                scheduled = alarmResult.scheduled,
+                isExact = alarmResult.isExact,
+                requiresExactAlarmPermission = alarmResult.requiresExactAlarmPermission,
+                reason = alarmResult.reason,
+                nowMillis = now
+            )
             if (alarmResult.scheduled) {
+                val wall = com.example.domain.proactive.ProactiveManager.wallClockSpecFor(reactivated.dueTimeEpochMillis)
                 phase28_7Store.resetReminderForReschedule(
-                    reminder.ownerId.ifBlank { repository.activeOwnerId },
-                    reminder.id,
-                    reminder.snoozeUntilEpochMillis ?: reminder.dueTimeEpochMillis,
+                    ownerId,
+                    reactivated.id,
+                    reactivated.dueTimeEpochMillis,
                     now
+                )
+                phase28_7Store.saveReminderWallClockMeta(
+                    ownerId = ownerId,
+                    reminderId = reactivated.id,
+                    dueEpochMillis = reactivated.dueTimeEpochMillis,
+                    zoneId = wall.zoneId,
+                    wallHour = wall.hour,
+                    wallMinute = wall.minute,
+                    nowMillis = now
                 )
             }
             val msg = if (alarmResult.scheduled) {
                 val note = if (!alarmResult.isExact) " (approximate alarm)" else ""
-                "Updated reminder \"${reminder.title}\"$note."
+                "Updated reminder \"${reactivated.title}\"$note."
             } else {
                 "Reminder saved, but alarm failed: ${alarmResult.reason}"
             }
             _latestActionFeedback.value = com.example.domain.action.ExecutionResult(alarmResult.scheduled, msg)
-            recordAction("MANAGE_REMINDER", "Edit Reminder: ${reminder.title}", if (alarmResult.scheduled) "COMPLETED" else "FAILED", msg)
+            recordAction("MANAGE_REMINDER", "Edit Reminder: ${reactivated.title}", if (alarmResult.scheduled) "COMPLETED" else "FAILED", msg)
         }
     }
 
@@ -4075,19 +4494,37 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val owner = repository.activeOwnerId
             val now = clockMillisProvider()
+            val safeMins = snoozeMinutes.coerceIn(1, 1440)
             speechAnnouncementCoordinator.cancelMatchingTargetId(id, "REMINDER_SNOOZED")
-            repository.snoozeReminder(id, snoozeMinutes, now)
+            com.example.domain.proactive.ProactiveManager.dismissReminderNotification(getApplication(), id)
+            repository.snoozeReminder(id, safeMins, now)
             val updated = repository.getReminderById(id)
             if (updated != null) {
-                com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), updated, now)
-                phase28_7Store.resetReminderForReschedule(
-                    owner,
-                    id,
-                    updated.snoozeUntilEpochMillis ?: updated.dueTimeEpochMillis,
-                    now
+                val res = com.example.domain.proactive.ProactiveManager.scheduleReminderAlarm(getApplication(), updated, now)
+                val targetDue = updated.snoozeUntilEpochMillis ?: updated.dueTimeEpochMillis
+                phase28_7Store.resetReminderForReschedule(owner, id, targetDue, now)
+                val wall = com.example.domain.proactive.ProactiveManager.wallClockSpecFor(updated.dueTimeEpochMillis)
+                phase28_7Store.saveReminderWallClockMeta(
+                    ownerId = owner,
+                    reminderId = id,
+                    dueEpochMillis = targetDue,
+                    zoneId = wall.zoneId,
+                    wallHour = wall.hour,
+                    wallMinute = wall.minute,
+                    snoozeMinutes = safeMins,
+                    nowMillis = now
+                )
+                phase28_7Store.recordScheduleOutcome(
+                    ownerId = owner,
+                    reminderId = id,
+                    scheduled = res.scheduled,
+                    isExact = res.isExact,
+                    requiresExactAlarmPermission = res.requiresExactAlarmPermission,
+                    reason = res.reason,
+                    nowMillis = now
                 )
             }
-            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Snoozed reminder for $snoozeMinutes minutes.")
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(true, "Snoozed reminder for $safeMins minutes.")
         }
     }
 
@@ -4228,6 +4665,14 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     fun setSpokenRemindersEnabled(enabled: Boolean) {
         val curr = userProfile.value
         updateProfile(curr.copy(spokenRemindersEnabled = enabled))
+    }
+
+    fun setHideSensitiveReminderOnLockScreen(hidden: Boolean) {
+        val owner = repository.activeOwnerId
+        viewModelScope.launch {
+            phase28_7Store.setHideSensitiveReminderOnLockScreen(owner, hidden)
+            refreshSafeDiagnostics()
+        }
     }
 
     fun setCalendarAccessForBriefingEnabled(enabled: Boolean) {
@@ -4635,6 +5080,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 researchIntelligenceCoordinator.refreshDiagnostics(user.uid)
                 teacherCouncilCoordinator.refreshDiagnostics(user.uid)
                 modelAdaptationCoordinator.refreshDiagnostics(user.uid)
+                personalAssistantCoordinator.refreshState(ownerId = user.uid)
             } catch (_: Exception) {
             }
 
@@ -4990,11 +5436,40 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             _lastDiagnosticErrorTimestamp.value = clockMillisProvider()
         }
         val activeOwner = repository.activeOwnerId
+        val recordsMap = reminderAnnouncementRecords.value
+        val nowMillis = clockMillisProvider()
+        val activeRemindersSnapshot = allReminders.value.filter {
+            !it.isCompleted && !it.isDeleted && !it.status.equals("CANCELLED", ignoreCase = true)
+        }
         val initialRemindersCount = if (allReminders.value.isNotEmpty()) {
-            allReminders.value.count { !it.isCompleted && !it.isDeleted }
+            activeRemindersSnapshot.size
         } else {
             _safeDiagnostics.value.pendingRemindersCount
         }
+        val initialMissedCount = if (allReminders.value.isNotEmpty()) {
+            activeRemindersSnapshot.count { rem ->
+                val target = rem.snoozeUntilEpochMillis ?: rem.dueTimeEpochMillis
+                val st = recordsMap[rem.id]?.state
+                rem.status.equals("MISSED", ignoreCase = true) ||
+                    st == com.example.data.local.AnnouncementDeliveryState.MISSED ||
+                    (target < nowMillis - com.example.domain.proactive.ProactiveManager.MISSED_GRACE_WINDOW_MS &&
+                        st != com.example.data.local.AnnouncementDeliveryState.SPOKEN &&
+                        st != com.example.data.local.AnnouncementDeliveryState.DISMISSED)
+            }
+        } else {
+            _safeDiagnostics.value.missedRemindersCount
+        }
+        val nextUpcomingReminder = activeRemindersSnapshot
+            .filter { rem ->
+                val target = rem.snoozeUntilEpochMillis ?: rem.dueTimeEpochMillis
+                target >= nowMillis - com.example.domain.proactive.ProactiveManager.MISSED_GRACE_WINDOW_MS &&
+                    !rem.status.equals("MISSED", ignoreCase = true) &&
+                    recordsMap[rem.id]?.state != com.example.data.local.AnnouncementDeliveryState.MISSED
+            }
+            .minByOrNull { it.snoozeUntilEpochMillis ?: it.dueTimeEpochMillis }
+        val nextRecord = nextUpcomingReminder?.let { recordsMap[it.id] }
+        val recoveryScheduled = com.example.domain.proactive.ReminderRecoveryJobService.isRecoveryJobScheduled(getApplication())
+
         val initialTimersCount = if (activeTimers.value.isNotEmpty()) {
             activeTimers.value.size
         } else {
@@ -5025,8 +5500,25 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
             voiceTelemetry = voiceTelemetrySnapshot,
             ttsSpeakingState = isSpeaking.value,
             audioFocusState = ttsService.audioFocusState.value,
-            nowMillis = clockMillisProvider(),
-            ttsPlaybackTelemetry = ttsService.playbackTelemetry.value
+            nowMillis = nowMillis,
+            ttsPlaybackTelemetry = ttsService.playbackTelemetry.value,
+            reminderSchedulerTelemetry = schedulerTelemetry.value,
+            hideSensitiveReminderOnLockScreen = hideSensitiveReminderOnLockScreen.value,
+            recoveryJobScheduled = recoveryScheduled,
+            missedRemindersCount = initialMissedCount,
+            nextReminderDueAtMillis = nextUpcomingReminder?.let { it.snoozeUntilEpochMillis ?: it.dueTimeEpochMillis },
+            nextReminderIsExact = nextRecord?.scheduledExact ?: if (nextUpcomingReminder != null) {
+                com.example.domain.proactive.ProactiveManager.canScheduleExactAlarms(getApplication())
+            } else {
+                null
+            },
+            nextReminderRecurrence = nextUpcomingReminder?.recurrenceRule ?: "NONE",
+            ttsEngineName = ttsService.defaultEngine.value,
+            ttsSelectedVoiceId = ttsService.selectedVoiceId.value,
+            ttsSelectedLanguageTag = ttsService.selectedLanguageTag.value,
+            ttsInitStatus = ttsService.engineInitState.value.name,
+            ttsLastPlaybackError = ttsService.lastPlaybackError.value,
+            spokenResponseBehavior = spokenResponseBehavior.value.name
         ).copy(
             ragKnowledgeGapsCount = knowledgeStudioState.value.intelligence.detectedKnowledgeGaps.size,
             behaviourTrainingReadiness = behaviourHealth.readinessStatus.name,
@@ -5038,15 +5530,38 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         teacherCouncilCoordinator.refreshDiagnostics(activeOwner)
         modelAdaptationCoordinator.refreshDiagnostics(activeOwner)
         viewModelScope.launch {
+            runCatching { personalAssistantCoordinator.refreshState(ownerId = activeOwner) }
+        }
+        viewModelScope.launch {
             try {
                 if (repository.activeOwnerId != activeOwner) return@launch
-                val liveReminders = repository.getRemindersRawSync(activeOwner)
-                    .count { !it.isCompleted && !it.isDeleted }
+                val liveReminderList = repository.getRemindersRawSync(activeOwner)
+                    .filter { !it.isCompleted && !it.isDeleted && !it.status.equals("CANCELLED", ignoreCase = true) }
+                val liveReminders = liveReminderList.size
+                val liveMissed = liveReminderList.count { rem ->
+                    val target = rem.snoozeUntilEpochMillis ?: rem.dueTimeEpochMillis
+                    val st = recordsMap[rem.id]?.state
+                    rem.status.equals("MISSED", ignoreCase = true) ||
+                        st == com.example.data.local.AnnouncementDeliveryState.MISSED ||
+                        (target < nowMillis - com.example.domain.proactive.ProactiveManager.MISSED_GRACE_WINDOW_MS &&
+                            st != com.example.data.local.AnnouncementDeliveryState.SPOKEN &&
+                            st != com.example.data.local.AnnouncementDeliveryState.DISMISSED)
+                }
+                val liveNext = liveReminderList
+                    .filter { rem ->
+                        val target = rem.snoozeUntilEpochMillis ?: rem.dueTimeEpochMillis
+                        target >= nowMillis - com.example.domain.proactive.ProactiveManager.MISSED_GRACE_WINDOW_MS &&
+                            !rem.status.equals("MISSED", ignoreCase = true)
+                    }
+                    .minByOrNull { it.snoozeUntilEpochMillis ?: it.dueTimeEpochMillis }
                 val liveTimers = repository.getTimersForOwnerSync(activeOwner).size
                 if (repository.activeOwnerId == activeOwner) {
                     _safeDiagnostics.value = snapshot.copy(
                         pendingRemindersCount = liveReminders,
-                        activeTimersCount = liveTimers
+                        activeTimersCount = liveTimers,
+                        missedRemindersCount = liveMissed,
+                        nextReminderDueAtMillis = liveNext?.let { it.snoozeUntilEpochMillis ?: it.dueTimeEpochMillis },
+                        nextReminderRecurrence = liveNext?.recurrenceRule ?: "NONE"
                     )
                 }
             } catch (_: Exception) {
@@ -6107,6 +6622,297 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
     fun rollbackAdaptationCandidate(artifactId: String) {
         modelAdaptationCoordinator.rollbackCandidate(repository.activeOwnerId, artifactId)
             .onFailure { _errorMessage.value = it.localizedMessage ?: "Rollback failed." }
+    }
+
+    // Phase 42: Personal Assistant Intelligence delegators
+    fun refreshPersonalAssistant() {
+        viewModelScope.launch {
+            val quiet = runCatching {
+                com.example.domain.proactive.ProactiveManager.isCurrentlyInQuietHours(userProfile.value, clockMillisProvider())
+            }.getOrDefault(false)
+            personalAssistantCoordinator.refreshState(
+                ownerId = repository.activeOwnerId,
+                isQuietHoursActive = quiet
+            )
+        }
+    }
+
+    fun createRichTask(
+        title: String,
+        dueTimeEpochMillis: Long? = null,
+        priority: com.example.domain.assistant.TaskPriority = com.example.domain.assistant.TaskPriority.MEDIUM,
+        category: String? = null,
+        description: String = "",
+        recurrence: com.example.domain.assistant.TaskRecurrence = com.example.domain.assistant.TaskRecurrence.NONE,
+        goalId: String? = null,
+        estimatedMinutes: Int? = null
+    ) {
+        viewModelScope.launch {
+            val res = personalAssistantCoordinator.createTask(
+                title = title,
+                dueTimeEpochMillis = dueTimeEpochMillis,
+                priority = priority,
+                category = category,
+                description = description,
+                recurrence = recurrence,
+                goalId = goalId,
+                estimatedMinutes = estimatedMinutes,
+                ownerId = repository.activeOwnerId
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(res.isSuccess, res.message)
+        }
+    }
+
+    fun updateRichTaskStatus(taskId: Long, status: com.example.domain.assistant.TaskStatus) {
+        viewModelScope.launch {
+            val res = personalAssistantCoordinator.updateTaskDetails(
+                taskId = taskId,
+                newStatus = status,
+                ownerId = repository.activeOwnerId
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(res.isSuccess, res.message)
+        }
+    }
+
+    fun editRichTask(
+        taskId: Long,
+        newTitle: String? = null,
+        newDueTimeMillis: Long? = null,
+        newPriority: com.example.domain.assistant.TaskPriority? = null,
+        newStatus: com.example.domain.assistant.TaskStatus? = null,
+        newCategory: String? = null,
+        newRecurrence: com.example.domain.assistant.TaskRecurrence? = null,
+        newEstimatedMinutes: Int? = null,
+        newDescription: String? = null
+    ) {
+        viewModelScope.launch {
+            val res = personalAssistantCoordinator.updateTaskDetails(
+                taskId = taskId,
+                newTitle = newTitle,
+                newDueTimeMillis = newDueTimeMillis,
+                newPriority = newPriority,
+                newStatus = newStatus,
+                newCategory = newCategory,
+                newDescription = newDescription,
+                newRecurrence = newRecurrence,
+                newEstimatedMinutes = newEstimatedMinutes,
+                ownerId = repository.activeOwnerId
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(res.isSuccess, res.message)
+        }
+    }
+
+    fun requestDeleteAssistantTask(taskId: Long) {
+        viewModelScope.launch {
+            val res = personalAssistantCoordinator.requestDeleteTaskWithConfirmation(
+                taskIds = listOf(taskId),
+                ownerId = repository.activeOwnerId
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(res.isSuccess, res.message)
+        }
+    }
+
+    fun confirmPendingAssistantAction() {
+        viewModelScope.launch {
+            val res = personalAssistantCoordinator.confirmPendingAssistantAction(repository.activeOwnerId)
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(res.isSuccess, res.message)
+        }
+    }
+
+    fun cancelPendingAssistantAction() {
+        viewModelScope.launch {
+            val res = personalAssistantCoordinator.cancelPendingAssistantAction(repository.activeOwnerId)
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(res.isSuccess, res.message)
+        }
+    }
+
+    fun createPersonalGoal(title: String, category: String = "Personal", notes: String = "") {
+        viewModelScope.launch {
+            val goal = personalAssistantCoordinator.createGoal(
+                title = title,
+                category = category,
+                notes = notes,
+                ownerId = repository.activeOwnerId
+            )
+            val msg = if (goal != null) "Saved goal \"${goal.title}\"." else "Goal title cannot be empty."
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(goal != null, msg)
+        }
+    }
+
+    fun togglePersonalGoal(goalId: String, completed: Boolean) {
+        viewModelScope.launch {
+            personalAssistantCoordinator.toggleGoalCompleted(goalId, completed, repository.activeOwnerId)
+        }
+    }
+
+    fun deletePersonalGoal(goalId: String) {
+        viewModelScope.launch {
+            personalAssistantCoordinator.deleteGoal(goalId, repository.activeOwnerId)
+        }
+    }
+
+    fun updateProactiveAssistantPrefs(prefs: com.example.domain.assistant.ProactiveAssistantPrefs) {
+        viewModelScope.launch {
+            personalAssistantCoordinator.updateProactivePrefs(prefs, repository.activeOwnerId)
+        }
+    }
+
+    fun refreshUnifiedKnowledgeIntel() {
+        viewModelScope.launch {
+            val memories = runCatching {
+                repository.getAllMemoriesSync().filter { it.ownerId == repository.activeOwnerId }
+            }.getOrDefault(emptyList())
+            unifiedKnowledgeCoordinator.refresh(
+                ownerId = repository.activeOwnerId,
+                approvedMemories = memories
+            )
+        }
+    }
+
+    fun runKnowledgeBenchmarks() {
+        viewModelScope.launch {
+            unifiedKnowledgeCoordinator.runBenchmarks()
+            refreshUnifiedKnowledgeIntel()
+        }
+    }
+
+    suspend fun groundKnowledgeChatPacket(
+        query: String
+    ): com.example.domain.knowledge.intel.GroundedConversationPacket {
+        return unifiedKnowledgeCoordinator.groundChatTurn(
+            query = query,
+            ownerId = repository.activeOwnerId
+        )
+    }
+
+    fun acceptKnowledgeSuggestionAsTask(suggestionId: String, confirmed: Boolean = true) {
+        viewModelScope.launch {
+            val result = unifiedKnowledgeCoordinator.acceptSuggestionAsTask(
+                suggestionId = suggestionId,
+                userConfirmed = confirmed,
+                ownerId = repository.activeOwnerId
+            )
+            _latestActionFeedback.value = com.example.domain.action.ExecutionResult(result.isSuccess, result.message)
+        }
+    }
+
+    fun dismissKnowledgeSuggestion(suggestionId: String) {
+        unifiedKnowledgeCoordinator.dismissSuggestion(suggestionId)
+    }
+
+    fun refreshSpecializedIntelligence() {
+        specializedIntelligenceEngine.refreshDiagnostics(repository.activeOwnerId)
+    }
+
+    fun runSpecializedEvaluations() {
+        specializedIntelligenceEngine.runEvaluations()
+        specializedIntelligenceEngine.refreshDiagnostics(repository.activeOwnerId)
+    }
+
+    suspend fun planSpecializedTurn(
+        query: String
+    ): com.example.domain.specialized.MultiDomainPlan {
+        val memories = runCatching {
+            repository.getAllMemoriesSync().filter { it.ownerId == repository.activeOwnerId }
+        }.getOrDefault(emptyList())
+        return specializedIntelligenceEngine.planTurn(
+            query = query,
+            ownerId = repository.activeOwnerId,
+            approvedMemories = memories
+        )
+    }
+
+    fun refreshReasoningCoding() {
+        advancedReasoningEngine.refreshDiagnostics(repository.activeOwnerId)
+    }
+
+    fun runReasoningCodingEvaluationsAsync() {
+        viewModelScope.launch {
+            runReasoningCodingEvaluations()
+        }
+    }
+
+    suspend fun runReasoningCodingEvaluations(): Pair<com.example.domain.reasoning.ReasoningEvalReport, com.example.domain.reasoning.ReasoningEvalReport> {
+        val reports = advancedReasoningEngine.runEvaluations()
+        advancedReasoningEngine.refreshDiagnostics(repository.activeOwnerId)
+        return reports
+    }
+
+    suspend fun analyzeReasoningAndCoding(
+        query: String,
+        workflowOverride: com.example.domain.reasoning.ReasoningWorkflowKind? = null
+    ): com.example.domain.reasoning.ReasoningPlanResult {
+        val memories = runCatching {
+            repository.getAllMemoriesSync().filter { it.ownerId == repository.activeOwnerId }
+        }.getOrDefault(emptyList())
+        return advancedReasoningEngine.analyze(
+            query = query,
+            ownerId = repository.activeOwnerId,
+            approvedMemories = memories,
+            workflowOverride = workflowOverride
+        )
+    }
+
+    fun refreshPersonalization() {
+        viewModelScope.launch {
+            val memories = runCatching {
+                repository.getAllMemoriesSync().filter { it.ownerId == repository.activeOwnerId }
+            }.getOrDefault(emptyList())
+            personalizationCoordinator.refresh(repository.activeOwnerId, memories)
+        }
+    }
+
+    fun updateProactiveGovernancePrefs(prefs: com.example.domain.personalization.ProactiveGovernancePrefs) {
+        viewModelScope.launch {
+            val memories = runCatching {
+                repository.getAllMemoriesSync().filter { it.ownerId == repository.activeOwnerId }
+            }.getOrDefault(emptyList())
+            personalizationCoordinator.updateGovernancePrefs(repository.activeOwnerId, prefs, memories)
+        }
+    }
+
+    fun dismissGovernedSuggestion(suggestionId: String) {
+        viewModelScope.launch {
+            val memories = runCatching {
+                repository.getAllMemoriesSync().filter { it.ownerId == repository.activeOwnerId }
+            }.getOrDefault(emptyList())
+            personalizationCoordinator.dismissSuggestion(repository.activeOwnerId, suggestionId, memories)
+        }
+    }
+
+    fun snoozeGovernedSuggestion(suggestionId: String, durationMillis: Long = 2L * 3600L * 1000L) {
+        viewModelScope.launch {
+            val memories = runCatching {
+                repository.getAllMemoriesSync().filter { it.ownerId == repository.activeOwnerId }
+            }.getOrDefault(emptyList())
+            personalizationCoordinator.snoozeSuggestion(repository.activeOwnerId, suggestionId, durationMillis, memories)
+        }
+    }
+
+    fun submitPersonalizationFeedback(
+        kind: com.example.domain.personalization.PersonalizationFeedbackKind,
+        targetPreferenceId: String? = null,
+        targetSuggestionId: String? = null,
+        note: String = ""
+    ) {
+        viewModelScope.launch {
+            val memories = runCatching {
+                repository.getAllMemoriesSync().filter { it.ownerId == repository.activeOwnerId }
+            }.getOrDefault(emptyList())
+            personalizationCoordinator.submitFeedback(
+                ownerId = repository.activeOwnerId,
+                kind = kind,
+                targetPreferenceId = targetPreferenceId,
+                targetSuggestionId = targetSuggestionId,
+                note = note,
+                memories = memories
+            )
+        }
+    }
+
+    fun runPersonalizationEvaluations() {
+        personalizationCoordinator.runEvaluations()
+        refreshPersonalization()
     }
 
     override fun onCleared() {

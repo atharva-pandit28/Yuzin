@@ -58,6 +58,7 @@ fun NotificationsSettingsScreen(
 ) {
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
     val spokenTimersEnabled by viewModel.spokenTimersEnabled.collectAsStateWithLifecycle()
+    val hideSensitiveOnLockScreen by viewModel.hideSensitiveReminderOnLockScreen.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
 
     Scaffold(
@@ -182,6 +183,16 @@ fun NotificationsSettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     NotificationSwitchRow(
+                        title = "Hide reminder details on lock screen",
+                        subtitle = "Speak and show only generic reminder alerts while the device is locked.",
+                        checked = hideSensitiveOnLockScreen,
+                        onCheckedChange = { viewModel.setHideSensitiveReminderOnLockScreen(it) },
+                        testTag = "notif_settings_lockscreen_privacy_switch"
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    NotificationSwitchRow(
                         title = "Follow-up & check-in alerts",
                         subtitle = "Gentle notifications for approved plans and commitments.",
                         checked = profile.followUpNotificationsEnabled,
@@ -300,7 +311,9 @@ private fun NotificationSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag)
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag(testTag)
         )
     }
 }

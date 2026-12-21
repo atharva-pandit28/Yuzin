@@ -429,12 +429,14 @@ object ActionExecutor {
             val all = repository.getAllTasksSync()
             val filtered = when (filter) {
                 "PENDING" -> all.filter { !it.isCompleted }
+                "OVERDUE" -> all.filter { !it.isCompleted && it.dueTimeEpochMillis != null && it.dueTimeEpochMillis!! < nowMillis }
                 "COMPLETED" -> all.filter { it.isCompleted }
                 else -> all
             }
             return if (filtered.isEmpty()) {
                 val label = when (filter) {
                     "PENDING" -> "pending"
+                    "OVERDUE" -> "overdue"
                     "COMPLETED" -> "completed"
                     else -> ""
                 }
@@ -445,7 +447,11 @@ object ActionExecutor {
             } else {
                 val df = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
                 val lines = filtered.take(12).joinToString("\n") { t ->
-                    val status = if (t.isCompleted) "[Done]" else "[Pending]"
+                    val status = when {
+                        t.isCompleted -> "[Done]"
+                        t.dueTimeEpochMillis != null && t.dueTimeEpochMillis!! < nowMillis -> "[Overdue]"
+                        else -> "[Pending]"
+                    }
                     val due = t.dueTimeEpochMillis?.let { " (Due ${df.format(Date(it))})" } ?: ""
                     "• $status ${t.title}$due"
                 }
@@ -463,6 +469,17 @@ object ActionExecutor {
         return when (op) {
             "ADD" -> {
                 val due = request.parameters["dueTime"]?.toLongOrNull()
+                val normalizedCandidate = com.example.domain.assistant.SmartTaskManager.normalizeTitle(title)
+                val existingDup = repository.getAllTasksSync().firstOrNull {
+                    !it.isCompleted &&
+                        com.example.domain.assistant.SmartTaskManager.normalizeTitle(it.title) == normalizedCandidate
+                }
+                if (existingDup != null) {
+                    return ExecutionResult(
+                        isSuccess = true,
+                        message = "You already have an active task named \"${existingDup.title}\", so I didn't create a duplicate."
+                    )
+                }
                 val id = repository.addTask(title, dueTimeEpochMillis = due)
                 if (id > 0) ExecutionResult(isSuccess = true, message = "Added \"$title\" to your to-do list.")
                 else ExecutionResult(isSuccess = false, message = "Failed to add task to database.")
@@ -517,6 +534,15 @@ object ActionExecutor {
         repository: YuzinRepository,
         nowMillis: Long
     ): ExecutionResult {
+        val ambiguityReason = request.parameters["ambiguityReason"].orEmpty().trim()
+        if (ambiguityReason.isNotBlank()) {
+            return ExecutionResult(
+                isSuccess = false,
+                message = request.confirmationMessage?.ifBlank { null }
+                    ?: "Please specify an exact future date and time before scheduling this reminder."
+            )
+        }
+
         val title = request.parameters["title"].orEmpty().trim()
         if (title.isBlank()) {
             return ExecutionResult(isSuccess = false, message = "Reminder title cannot be empty.")
@@ -551,7 +577,17 @@ object ActionExecutor {
                 message = "Failed to save reminder to database."
             )
 
+        val stateStore = com.example.data.local.Phase28_7StateStore.getInstance(context)
         val alarmResult = ProactiveManager.scheduleReminderAlarm(context, reminder, nowMillis)
+        stateStore.recordScheduleOutcome(
+            ownerId = reminder.ownerId,
+            reminderId = reminderId,
+            scheduled = alarmResult.scheduled,
+            isExact = alarmResult.isExact,
+            requiresExactAlarmPermission = alarmResult.requiresExactAlarmPermission,
+            reason = alarmResult.reason,
+            nowMillis = nowMillis
+        )
         if (!alarmResult.scheduled) {
             repository.deleteReminder(reminderId)
             return ExecutionResult(
@@ -561,8 +597,20 @@ object ActionExecutor {
             )
         }
 
+        val wall = ProactiveManager.wallClockSpecFor(dueTime)
+        stateStore.markReminderPending(reminder.ownerId, reminderId, dueTime, nowMillis)
+        stateStore.saveReminderWallClockMeta(
+            ownerId = reminder.ownerId,
+            reminderId = reminderId,
+            dueEpochMillis = dueTime,
+            zoneId = wall.zoneId,
+            wallHour = wall.hour,
+            wallMinute = wall.minute,
+            nowMillis = nowMillis
+        )
+
         val formattedDate = SimpleDateFormat("h:mm a, MMM d", Locale.getDefault()).format(Date(dueTime))
-        val recurrenceNote = if (recurrenceRule != "NONE") " (${recurrenceRule.lowercase()})" else ""
+        val recurrenceNote = if (recurrenceRule != "NONE") " (${ProactiveManager.formatRecurrenceRule(recurrenceRule).lowercase(Locale.ROOT)})" else ""
         val contactNote = if (!contactPhoneNumber.isNullOrBlank()) {
             val label = contactDisplayName ?: title
             " linked to $label ($contactPhoneNumber)"
@@ -592,7 +640,10 @@ object ActionExecutor {
     ): ExecutionResult {
         val op = request.parameters["operation"]?.uppercase() ?: "LIST"
         val query = request.parameters["query"].orEmpty().trim()
-        val activeReminders = repository.getActiveRemindersSync()
+        val ownerId = repository.activeOwnerId
+        val ownerAllReminders = repository.getRemindersRawSync(ownerId).filter { !it.isDeleted }
+        val activeReminders = ownerAllReminders.filter { !it.isCompleted && !it.status.equals("CANCELLED", ignoreCase = true) }
+        val stateStore = com.example.data.local.Phase28_7StateStore.getInstance(context)
 
         return when (op) {
             "LIST" -> {
@@ -617,8 +668,9 @@ object ActionExecutor {
                     val df = SimpleDateFormat("h:mm a, MMM d", Locale.getDefault())
                     val lines = filtered.take(12).joinToString("\n") { r ->
                         val effective = r.snoozeUntilEpochMillis ?: r.dueTimeEpochMillis
-                        val rec = if (r.recurrenceRule != "NONE") " [${r.recurrenceRule.lowercase()}]" else ""
-                        "• ${r.title} at ${df.format(Date(effective))}$rec"
+                        val rec = if (r.recurrenceRule != "NONE") " [${ProactiveManager.formatRecurrenceRule(r.recurrenceRule)}]" else ""
+                        val statusTag = if (r.status.equals("MISSED", ignoreCase = true)) " (Missed)" else ""
+                        "• ${r.title} at ${df.format(Date(effective))}$rec$statusTag"
                     }
                     ExecutionResult(isSuccess = true, message = "Your reminders (${filtered.size}):\n$lines")
                 }
@@ -638,12 +690,24 @@ object ActionExecutor {
 
                 val updated = target.copy(
                     dueTimeEpochMillis = newDue,
+                    isCompleted = false,
                     isSnoozed = false,
                     snoozeUntilEpochMillis = null,
+                    deliveredAt = null,
+                    deliveredByDeviceId = null,
                     status = "SCHEDULED"
                 )
                 repository.updateReminder(updated)
                 val alarmResult = ProactiveManager.scheduleReminderAlarm(context, updated, nowMillis)
+                stateStore.recordScheduleOutcome(
+                    ownerId = ownerId,
+                    reminderId = target.id,
+                    scheduled = alarmResult.scheduled,
+                    isExact = alarmResult.isExact,
+                    requiresExactAlarmPermission = alarmResult.requiresExactAlarmPermission,
+                    reason = alarmResult.reason,
+                    nowMillis = nowMillis
+                )
                 if (!alarmResult.scheduled) {
                     repository.updateReminder(target)
                     return ExecutionResult(
@@ -651,6 +715,17 @@ object ActionExecutor {
                         message = "Failed to reschedule alarm: ${alarmResult.reason}"
                     )
                 }
+                val wall = ProactiveManager.wallClockSpecFor(newDue)
+                stateStore.resetReminderForReschedule(ownerId, target.id, newDue, nowMillis)
+                stateStore.saveReminderWallClockMeta(
+                    ownerId = ownerId,
+                    reminderId = target.id,
+                    dueEpochMillis = newDue,
+                    zoneId = wall.zoneId,
+                    wallHour = wall.hour,
+                    wallMinute = wall.minute,
+                    nowMillis = nowMillis
+                )
                 val formatted = SimpleDateFormat("h:mm a, MMM d", Locale.getDefault()).format(Date(newDue))
                 val approxNote = if (!alarmResult.isExact) " (approximate alarm; exact alarm permission is disabled)" else ""
                 ExecutionResult(
@@ -659,24 +734,95 @@ object ActionExecutor {
                     requiresPermission = if (alarmResult.requiresExactAlarmPermission) Manifest.permission.SCHEDULE_EXACT_ALARM else null
                 )
             }
-            "SNOOZE" -> {
-                val target = if (query.isBlank()) activeReminders.firstOrNull() else findMatchingReminder(activeReminders, query)
+            "SNOOZE", "REPEAT_OR_SNOOZE" -> {
+                val prioritizedActive = activeReminders.sortedWith(
+                    compareBy<com.example.data.model.ScheduledReminder> {
+                        when (it.status.uppercase(Locale.ROOT)) {
+                            "MISSED" -> 0
+                            "SNOOZED" -> 1
+                            "TRIGGERED", "DELIVERED" -> 2
+                            else -> 3
+                        }
+                    }.thenBy { it.snoozeUntilEpochMillis ?: it.dueTimeEpochMillis }
+                )
+                val recentDelivered = ownerAllReminders
+                    .filter {
+                        !it.status.equals("CANCELLED", ignoreCase = true) &&
+                            (it.deliveredAt != null || it.status.equals("DELIVERED", ignoreCase = true)) &&
+                            (nowMillis - (it.deliveredAt ?: it.dueTimeEpochMillis)) <= 24L * 3600_000L
+                    }
+                    .sortedByDescending { it.deliveredAt ?: it.dueTimeEpochMillis }
+
+                val target = if (query.isBlank()) {
+                    prioritizedActive.firstOrNull() ?: recentDelivered.firstOrNull()
+                } else {
+                    findMatchingReminder(prioritizedActive, query)
+                        ?: findMatchingReminder(recentDelivered, query)
+                }
                 if (target == null) {
-                    return ExecutionResult(isSuccess = false, message = "No active reminder found to snooze.")
+                    val emptyMsg = if (query.isBlank()) {
+                        "I couldn't find an active or recent reminder to remind you about again."
+                    } else {
+                        "No active or recent reminder found matching \"$query\"."
+                    }
+                    return ExecutionResult(isSuccess = false, message = emptyMsg)
                 }
-                val mins = request.parameters["snoozeMinutes"]?.toIntOrNull() ?: 15
-                repository.snoozeReminder(target.id, mins, baseTimeMillis = nowMillis)
-                val updated = repository.getReminderById(target.id)
-                if (updated != null) {
-                    ProactiveManager.scheduleReminderAlarm(context, updated, nowMillis)
-                }
-                ExecutionResult(isSuccess = true, message = "Snoozed reminder \"${target.title}\" for $mins minutes.")
+                val mins = (request.parameters["snoozeMinutes"]?.toIntOrNull() ?: 15).coerceIn(1, 1440)
+                val snoozeUntil = nowMillis + (mins * 60_000L)
+                val snoozedReminder = target.copy(
+                    isCompleted = false,
+                    isSnoozed = true,
+                    snoozeCount = target.snoozeCount + 1,
+                    snoozeUntilEpochMillis = snoozeUntil,
+                    deliveredAt = null,
+                    deliveredByDeviceId = null,
+                    status = "SNOOZED"
+                )
+                repository.updateReminder(snoozedReminder)
+                ProactiveManager.dismissReminderNotification(context, target.id)
+                val alarmResult = ProactiveManager.scheduleReminderAlarm(context, snoozedReminder, nowMillis)
+                stateStore.recordScheduleOutcome(
+                    ownerId = ownerId,
+                    reminderId = target.id,
+                    scheduled = alarmResult.scheduled,
+                    isExact = alarmResult.isExact,
+                    requiresExactAlarmPermission = alarmResult.requiresExactAlarmPermission,
+                    reason = alarmResult.reason,
+                    nowMillis = nowMillis
+                )
+                val wall = ProactiveManager.wallClockSpecFor(target.dueTimeEpochMillis)
+                stateStore.resetReminderForReschedule(ownerId, target.id, snoozeUntil, nowMillis)
+                stateStore.saveReminderWallClockMeta(
+                    ownerId = ownerId,
+                    reminderId = target.id,
+                    dueEpochMillis = snoozeUntil,
+                    zoneId = wall.zoneId,
+                    wallHour = wall.hour,
+                    wallMinute = wall.minute,
+                    snoozeMinutes = mins,
+                    nowMillis = nowMillis
+                )
+                val approxNote = if (alarmResult.scheduled && !alarmResult.isExact) " (approximate alarm)" else ""
+                ExecutionResult(
+                    isSuccess = alarmResult.scheduled,
+                    message = if (alarmResult.scheduled) {
+                        "I'll remind you again about \"${target.title}\" in $mins minutes.$approxNote"
+                    } else {
+                        "Could not snooze reminder: ${alarmResult.reason}"
+                    }
+                )
             }
             "COMPLETE" -> {
                 val target = findMatchingReminder(activeReminders, query)
                     ?: return ExecutionResult(isSuccess = false, message = "No active reminder found matching \"$query\".")
                 repository.markReminderCompleted(target.id)
                 ProactiveManager.cancelReminderAlarm(context, target.id)
+                stateStore.markReminderTerminal(
+                    ownerId,
+                    target.id,
+                    com.example.data.local.AnnouncementDeliveryState.COMPLETED,
+                    nowMillis
+                )
                 ExecutionResult(isSuccess = true, message = "Marked reminder \"${target.title}\" as completed.")
             }
             "CANCEL", "DELETE" -> {
@@ -684,6 +830,12 @@ object ActionExecutor {
                     ?: return ExecutionResult(isSuccess = false, message = "No active reminder found matching \"$query\".")
                 repository.cancelReminder(target.id)
                 ProactiveManager.cancelReminderAlarm(context, target.id)
+                stateStore.markReminderTerminal(
+                    ownerId,
+                    target.id,
+                    com.example.data.local.AnnouncementDeliveryState.CANCELLED,
+                    nowMillis
+                )
                 ExecutionResult(isSuccess = true, message = "Cancelled reminder \"${target.title}\".")
             }
             else -> ExecutionResult(isSuccess = false, message = "Unsupported reminder operation: $op")

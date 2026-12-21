@@ -191,9 +191,32 @@ internal fun ReminderEditorDialog(
 
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var customScheduleText by remember { mutableStateOf("") }
-    var selectedOffsetMinutes by remember { mutableStateOf(if (existing == null) 60 else -1) }
+    var selectedOffsetMinutes by remember { mutableStateOf(-1) }
+    var selectedDateTimeMillis by remember {
+        mutableStateOf(
+            existing?.let { it.snoozeUntilEpochMillis ?: it.dueTimeEpochMillis }
+                ?: (System.currentTimeMillis() + 3_600_000L)
+        )
+    }
     var recurrenceRule by remember { mutableStateOf(existing?.recurrenceRule ?: "NONE") }
+    var customDaysCount by remember {
+        val existingDays = existing?.recurrenceRule
+            ?.takeIf { it.startsWith("CUSTOM:DAYS:") }
+            ?.removePrefix("CUSTOM:DAYS:")
+            ?.toIntOrNull()
+            ?: 3
+        mutableStateOf(existingDays.coerceIn(2, 90))
+    }
     var parseError by remember { mutableStateOf<String?>(null) }
+
+    val selectedPreviewText = remember(selectedDateTimeMillis, selectedOffsetMinutes, customScheduleText) {
+        if (customScheduleText.isNotBlank() || selectedOffsetMinutes > 0) {
+            null
+        } else {
+            java.text.SimpleDateFormat("EEE, MMM d • h:mm a", java.util.Locale.getDefault())
+                .format(java.util.Date(selectedDateTimeMillis))
+        }
+    }
 
     var contactLookupUri by remember { mutableStateOf(existing?.contactLookupUri) }
     var contactDisplayName by remember { mutableStateOf(existing?.contactDisplayName) }
@@ -250,8 +273,11 @@ internal fun ReminderEditorDialog(
                             }
                         }
                         selectedOffsetMinutes > 0 -> now + (selectedOffsetMinutes * 60_000L)
-                        existing != null -> existing.dueTimeEpochMillis
-                        else -> now + 3_600_000L
+                        selectedDateTimeMillis > now -> selectedDateTimeMillis
+                        else -> {
+                            parseError = "Selected date and time must be in the future."
+                            null
+                        }
                     }
                     if (resolvedDue != null) {
                         onConfirm(
@@ -312,6 +338,87 @@ internal fun ReminderEditorDialog(
         }
 
         Text(
+            text = "Exact Date & Time:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val cal = java.util.Calendar.getInstance().apply { timeInMillis = selectedDateTimeMillis }
+                    android.app.DatePickerDialog(
+                        context,
+                        { _, year, month, dayOfMonth ->
+                            val nextCal = java.util.Calendar.getInstance().apply {
+                                timeInMillis = selectedDateTimeMillis
+                                set(java.util.Calendar.YEAR, year)
+                                set(java.util.Calendar.MONTH, month)
+                                set(java.util.Calendar.DAY_OF_MONTH, dayOfMonth)
+                            }
+                            selectedDateTimeMillis = nextCal.timeInMillis
+                            selectedOffsetMinutes = -1
+                            customScheduleText = ""
+                            parseError = null
+                        },
+                        cal.get(java.util.Calendar.YEAR),
+                        cal.get(java.util.Calendar.MONTH),
+                        cal.get(java.util.Calendar.DAY_OF_MONTH)
+                    ).show()
+                },
+                shape = YuzinComponentShapes.Chip,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("reminder_date_picker_button")
+            ) {
+                Text("Pick Date", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = {
+                    val cal = java.util.Calendar.getInstance().apply { timeInMillis = selectedDateTimeMillis }
+                    android.app.TimePickerDialog(
+                        context,
+                        { _, hourOfDay, minute ->
+                            val nextCal = java.util.Calendar.getInstance().apply {
+                                timeInMillis = selectedDateTimeMillis
+                                set(java.util.Calendar.HOUR_OF_DAY, hourOfDay)
+                                set(java.util.Calendar.MINUTE, minute)
+                                set(java.util.Calendar.SECOND, 0)
+                                set(java.util.Calendar.MILLISECOND, 0)
+                            }
+                            selectedDateTimeMillis = nextCal.timeInMillis
+                            selectedOffsetMinutes = -1
+                            customScheduleText = ""
+                            parseError = null
+                        },
+                        cal.get(java.util.Calendar.HOUR_OF_DAY),
+                        cal.get(java.util.Calendar.MINUTE),
+                        false
+                    ).show()
+                },
+                shape = YuzinComponentShapes.Chip,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("reminder_time_picker_button")
+            ) {
+                Text("Pick Time", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        if (selectedPreviewText != null) {
+            Text(
+                text = "Scheduled: $selectedPreviewText",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.testTag("reminder_selected_schedule_preview")
+            )
+        }
+
+        Text(
             text = "Or quick schedule:",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -343,13 +450,66 @@ internal fun ReminderEditorDialog(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            listOf("NONE" to "Once", "DAILY" to "Daily", "WEEKDAYS" to "Weekdays", "WEEKLY" to "Weekly").forEach { (rule, label) ->
+            listOf(
+                "NONE" to "Once",
+                "DAILY" to "Daily",
+                "WEEKDAYS" to "Weekdays",
+                "WEEKLY" to "Weekly",
+                "MONTHLY" to "Monthly",
+                "CUSTOM:DAYS:$customDaysCount" to "Every ${customDaysCount}d"
+            ).forEach { (rule, label) ->
+                val isSelected = if (rule.startsWith("CUSTOM:DAYS:")) {
+                    recurrenceRule.startsWith("CUSTOM:DAYS:")
+                } else {
+                    recurrenceRule == rule
+                }
                 FilterChip(
-                    selected = recurrenceRule == rule,
+                    selected = isSelected,
                     onClick = { recurrenceRule = rule },
                     label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.minimumInteractiveComponentSize()
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("reminder_recurrence_${rule.substringBefore(':').lowercase()}_chip")
                 )
+            }
+        }
+        if (recurrenceRule.startsWith("CUSTOM:DAYS:")) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Repeat interval:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = {
+                        customDaysCount = (customDaysCount - 1).coerceIn(2, 90)
+                        recurrenceRule = "CUSTOM:DAYS:$customDaysCount"
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("custom_days_decrement_btn")
+                ) {
+                    Text("-1d", style = MaterialTheme.typography.labelSmall)
+                }
+                Text(
+                    text = "Every $customDaysCount days",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium
+                )
+                OutlinedButton(
+                    onClick = {
+                        customDaysCount = (customDaysCount + 1).coerceIn(2, 90)
+                        recurrenceRule = "CUSTOM:DAYS:$customDaysCount"
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("custom_days_increment_btn")
+                ) {
+                    Text("+1d", style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
 

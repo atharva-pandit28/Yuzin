@@ -270,6 +270,48 @@ object ActionParser {
     }
 
     private fun parseManageReminder(clean: String, lower: String, baseTimeMillis: Long): ActionRequest? {
+        // 0. REPEAT / REMIND AGAIN / SNOOZE LAST OR NAMED REMINDER (before parseReminder steals "in 10 minutes")
+        val isRepeatOrAgain = Regex("""(?i)\bremind\s+(?:me\s+)?again\b""").containsMatchIn(lower) ||
+            Regex("""(?i)\b(?:repeat|snooze|delay|push\s+back)\s+(?:that|this|the|my|last|previous)?\s*(?:reminder|alert|it)?\b""").containsMatchIn(lower) ||
+            lower.contains("phir se yaad") || lower.contains("phir se remind") || lower.contains("dobara yaad") ||
+            clean.contains("फिर से याद") || clean.contains("थोड़ी देर बाद याद")
+
+        val hasExplicitNewTaskBody = Regex("""(?i)\bremind\s+(?:me\s+)?again\s+(?:to|about)\s+\S+""").containsMatchIn(lower)
+        if (isRepeatOrAgain && !hasExplicitNewTaskBody && !lower.contains("set a reminder") && !lower.contains("create a reminder")) {
+            val amountMatch = Regex("""(\d+)\s*(hours?|hrs?|ghante|mins?|minutes?|घंटे|मिनट)?""", RegexOption.IGNORE_CASE).find(clean)
+            val mins = if (amountMatch != null) {
+                val rawAmt = amountMatch.groupValues[1].toIntOrNull() ?: 15
+                val unit = amountMatch.groupValues[2].lowercase()
+                when {
+                    unit.startsWith("h") || unit.startsWith("g") || unit == "घंटे" -> (rawAmt * 60).coerceIn(1, 1440)
+                    else -> rawAmt.coerceIn(1, 1440)
+                }
+            } else {
+                15
+            }
+            val query = clean
+                .replace(Regex("""(?i)\b(?:remind\s+(?:me\s+)?again|repeat|snooze|delay|push\s+back|that|this|last|previous|the|my|reminder|reminders|alert|it|in|for|after|baad|phir\s+se|yaad\s+dilana|dobara)\b"""), " ")
+                .replace(Regex("""(?i)\b\d+\s*(?:hours?|hrs?|ghante|mins?|minutes?)\b"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .trim(',', '.', ':', '-', ' ')
+            val op = if (lower.contains("snooze")) "SNOOZE" else "REPEAT_OR_SNOOZE"
+            return ActionRequest(
+                actionType = ActionType.MANAGE_REMINDER,
+                parameters = mapOf(
+                    "operation" to op,
+                    "query" to query,
+                    "snoozeMinutes" to mins.toString()
+                ),
+                summary = if (op == "SNOOZE") {
+                    "Snooze reminder${if (query.isNotBlank()) " \"$query\"" else ""} for $mins minutes"
+                } else {
+                    "Remind again${if (query.isNotBlank()) " for \"$query\"" else ""} in $mins minutes"
+                },
+                requiresConfirmation = false
+            )
+        }
+
         val mentionsReminder = lower.contains("reminder") || lower.contains("reminders") ||
             clean.contains("रिमाइंडर")
         if (!mentionsReminder) return null
@@ -364,7 +406,7 @@ object ActionParser {
         // 3. SNOOZE reminder: "Snooze my gym reminder", "Snooze reminder for 10 minutes"
         if (lower.contains("snooze")) {
             val minsMatch = Regex("""(\d+)\s*(?:min|minute|minutes)""", RegexOption.IGNORE_CASE).find(clean)
-            val mins = minsMatch?.groupValues?.get(1)?.toIntOrNull() ?: 15
+            val mins = (minsMatch?.groupValues?.get(1)?.toIntOrNull() ?: 15).coerceIn(1, 1440)
             val query = clean.replace(Regex("""(?i)\b(?:snooze|my|the|reminder|reminders|for|\d+\s*(?:min|minutes?))\b"""), "")
                 .trim()
             return ActionRequest(
@@ -696,14 +738,16 @@ object ActionParser {
     }
 
     private fun parseTask(clean: String, lower: String, baseTimeMillis: Long): ActionRequest? {
-        // 1. LIST tasks: "What tasks are still pending?", "Show pending tasks", "Show completed tasks", "List my to-do list"
+        // 1. LIST tasks: "What tasks are still pending?", "Show pending tasks", "Show overdue tasks", "Show completed tasks", "List my to-do list"
         val isListTasks = listOf(
             "what tasks", "which tasks", "pending tasks", "tasks are pending", "tasks are still pending",
-            "completed tasks", "show my tasks", "list my tasks", "list tasks", "show to-do", "show todo",
+            "completed tasks", "overdue tasks", "what's overdue", "whats overdue",
+            "show my tasks", "list my tasks", "list tasks", "show to-do", "show todo",
             "kaunse tasks", "pending tasks dikhao", "task list dikhao", "टास्क दिखाओ", "पेंडिंग टास्क"
         ).any { lower.contains(it) || clean.contains(it) }
         if (isListTasks) {
             val filter = when {
+                lower.contains("overdue") -> "OVERDUE"
                 lower.contains("completed") || lower.contains("done") || lower.contains("finished") -> "COMPLETED"
                 lower.contains("pending") || lower.contains("incomplete") || lower.contains("remaining") ||
                     lower.contains("open") || lower.contains("baaki") || clean.contains("पेंडिंग") -> "PENDING"

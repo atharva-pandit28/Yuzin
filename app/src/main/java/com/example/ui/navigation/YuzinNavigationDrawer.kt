@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Psychology
@@ -182,6 +183,15 @@ fun YuzinNavigationDrawerContent(
                     Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                 },
                 modifier = Modifier.testTag("drawer_quick_chat_btn")
+            )
+            FilterChip(
+                selected = currentDestination == YuzinDestination.ASSISTANT,
+                onClick = { onNavigateToDestination(YuzinDestination.ASSISTANT) },
+                label = { Text("Assistant") },
+                leadingIcon = {
+                    Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                modifier = Modifier.testTag("drawer_quick_assistant_btn")
             )
             FilterChip(
                 selected = currentDestination == YuzinDestination.ACTIONS,

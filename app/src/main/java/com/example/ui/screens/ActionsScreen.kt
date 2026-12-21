@@ -72,6 +72,8 @@ fun ActionsScreen(
     val pendingAction by viewModel.pendingAction.collectAsStateWithLifecycle()
     val latestFeedback by viewModel.latestActionFeedback.collectAsStateWithLifecycle()
     val dailySummary by viewModel.dailySummaryPreview.collectAsStateWithLifecycle()
+    val schedulerTelemetry by viewModel.schedulerTelemetry.collectAsStateWithLifecycle()
+    val hideSensitiveOnLockScreen by viewModel.hideSensitiveReminderOnLockScreen.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableStateOf(ActionsTab.QUICK_TOOLS) }
     LaunchedEffect(requestedActionsTab) {
@@ -211,7 +213,10 @@ fun ActionsScreen(
                         onSnooze = { id -> viewModel.snoozeReminder(id, 15) },
                         onEdit = { reminderToEdit = it },
                         onDeleteRequest = { reminderPendingDelete = it },
-                        onAddReminder = { showAddReminderDialog = true }
+                        onAddReminder = { showAddReminderDialog = true },
+                        schedulerTelemetry = schedulerTelemetry,
+                        hideSensitiveOnLockScreen = hideSensitiveOnLockScreen,
+                        onSnoozeDuration = { id, mins -> viewModel.snoozeReminder(id, mins) }
                     )
                     ActionsTab.PROACTIVE -> ProactiveSettingsView(
                         profile = profile,

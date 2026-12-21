@@ -95,6 +95,47 @@ class ConversationEngine(
     @Volatile
     var approvedBehaviourExamplesProvider: (suspend (ownerId: String) -> List<com.example.domain.training.behaviour.BehaviourExampleRecord>)? = null
 
+    /**
+     * Phase 47 cross-system seam: optional Phase 46 personalization communication directive provider.
+     * Kept optional and non-blocking so existing callers/tests stay untouched and no duplicate store is created.
+     */
+    @Volatile
+    var personalizationDirectiveProvider: ((
+        ownerId: String,
+        userMessage: String,
+        memories: List<MemoryItem>,
+        emotion: com.example.domain.conversation.EmotionAnalysisResult?,
+        isVoiceOutput: Boolean
+    ) -> String)? = null
+
+    private fun resolvePersonalizationDirective(
+        ownerId: String,
+        userMessage: String,
+        memories: List<MemoryItem>,
+        emotion: com.example.domain.conversation.EmotionAnalysisResult?,
+        isVoiceOutput: Boolean,
+        isDistress: Boolean
+    ): String {
+        if (isDistress) return ""
+        return try {
+            personalizationDirectiveProvider
+                ?.invoke(ownerId, userMessage, memories, emotion, isVoiceOutput)
+                ?.trim()
+                ?.take(400)
+                .orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun mergeDirectives(behaviourDirective: String, personalizationDirective: String): String {
+        return when {
+            behaviourDirective.isBlank() -> personalizationDirective
+            personalizationDirective.isBlank() -> behaviourDirective
+            else -> "$behaviourDirective\n$personalizationDirective"
+        }
+    }
+
     private suspend fun prepareBehaviourGuidanceDirective(
         ownerId: String,
         userMessage: String,
@@ -245,10 +286,62 @@ class ConversationEngine(
         )
         if (!isDistress && classification?.category == AiTaskCategory.MATHEMATICS) {
             val mathCheck = OfflineKnowledgeBase.evaluateMathQuery(userMessage, "User")
-            if (!mathCheck.isNullOrBlank()) {
+            val verifiedMath = try {
+                com.example.domain.reasoning.AdvancedMathVerifier.verify(userMessage)
+            } catch (_: Exception) {
+                null
+            }
+            val mathNotes = buildList {
+                if (!mathCheck.isNullOrBlank()) {
+                    add(mathCheck.replace("\n", " ").take(140))
+                } else if (verifiedMath != null && verifiedMath.verifiedExpressions.isNotEmpty()) {
+                    add(verifiedMath.verifiedExpressions.joinToString("; ").take(140))
+                }
+                if (verifiedMath != null && verifiedMath.mismatches.isNotEmpty()) {
+                    add("Mismatch: ${verifiedMath.mismatches.first().take(100)}")
+                }
+                if (verifiedMath != null && verifiedMath.boundaryWarnings.isNotEmpty()) {
+                    add("Boundary: ${verifiedMath.boundaryWarnings.first().take(80)}")
+                }
+            }
+            if (mathNotes.isNotEmpty()) {
                 return base.copy(
-                    mathVerificationNote = mathCheck.replace("\n", " ").take(160)
+                    mathVerificationNote = mathNotes.joinToString(" | ").take(220)
                 )
+            }
+        }
+        // Phase 47 seam: bounded static code inspection on coding turns (never executes code; redacts secrets)
+        if (!isDistress && classification?.category == AiTaskCategory.PROGRAMMING_CODE && userMessage.length <= 12_000) {
+            val looksLikeCodeOrTrace = userMessage.contains("```") ||
+                userMessage.contains("Exception") ||
+                userMessage.contains("Traceback") ||
+                userMessage.contains("SELECT ") ||
+                userMessage.contains("fun ") ||
+                userMessage.contains("def ") ||
+                userMessage.contains("class ") ||
+                userMessage.contains("catch(") ||
+                userMessage.contains("catch (")
+            if (looksLikeCodeOrTrace) {
+                val report = try {
+                    com.example.domain.reasoning.StaticCodeAndDebugAnalyzer.analyze(userMessage)
+                } catch (_: Exception) {
+                    null
+                }
+                if (report != null && (report.securityFindings.isNotEmpty() || report.stackTrace.detected)) {
+                    val codeHintParts = buildList {
+                        if (report.stackTrace.detected && report.stackTrace.errorType.isNotBlank()) {
+                            add("Stack trace: ${report.stackTrace.errorType}")
+                        }
+                        report.securityFindings.take(2).forEach { f ->
+                            add("Static warning (${f.severity.name}): ${f.category}")
+                        }
+                    }
+                    if (codeHintParts.isNotEmpty()) {
+                        return base.copy(
+                            steps = (base.steps + "Review static code check: ${codeHintParts.joinToString("; ").take(160)}").distinct()
+                        )
+                    }
+                }
             }
         }
         return base
@@ -395,6 +488,15 @@ class ConversationEngine(
             knowledgeChunksCount = libraryMatches.size
         )
         onConversationIntelligenceTurn?.invoke(ownerId, conversationAnalysis)
+        val personalizationDirective = resolvePersonalizationDirective(
+            ownerId = ownerId,
+            userMessage = userMessage,
+            memories = contextualMemories,
+            emotion = conversationAnalysis.emotion,
+            isVoiceOutput = profile.voiceConversationEnabled || profile.autoSpeakResponse,
+            isDistress = isDistress
+        )
+        val combinedGuidanceDirective = mergeDirectives(behaviourDirective, personalizationDirective)
 
         val systemPrompt = buildSystemPrompt(
             profile = profile,
@@ -410,7 +512,7 @@ class ConversationEngine(
             reasoningAssessment = reasoningAssessment,
             knowledgeLibraryMatches = libraryMatches,
             knowledgeReasoningReport = ragBundle.reasoningReport,
-            behaviourGuidanceDirective = behaviourDirective,
+            behaviourGuidanceDirective = combinedGuidanceDirective,
             conversationAnalysis = conversationAnalysis
         )
 
@@ -718,6 +820,15 @@ class ConversationEngine(
             knowledgeChunksCount = libraryMatches.size
         )
         onConversationIntelligenceTurn?.invoke(ownerId, conversationAnalysis)
+        val personalizationDirective = resolvePersonalizationDirective(
+            ownerId = ownerId,
+            userMessage = userMessage,
+            memories = contextualMemories,
+            emotion = conversationAnalysis.emotion,
+            isVoiceOutput = profile.voiceConversationEnabled || profile.autoSpeakResponse,
+            isDistress = isDistress
+        )
+        val combinedGuidanceDirective = mergeDirectives(behaviourDirective, personalizationDirective)
 
         val systemPrompt = buildSystemPrompt(
             profile = profile,
@@ -733,7 +844,7 @@ class ConversationEngine(
             reasoningAssessment = reasoningAssessment,
             knowledgeLibraryMatches = libraryMatches,
             knowledgeReasoningReport = ragBundle.reasoningReport,
-            behaviourGuidanceDirective = behaviourDirective,
+            behaviourGuidanceDirective = combinedGuidanceDirective,
             conversationAnalysis = conversationAnalysis
         )
 

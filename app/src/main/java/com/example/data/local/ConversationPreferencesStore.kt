@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.CoroutineScope
@@ -110,10 +111,35 @@ class ConversationPreferencesStore private constructor(
         }
     }
 
+    fun spokenResponseBehavior(ownerId: String): Flow<com.example.domain.speech.SpokenResponseBehavior> {
+        val key = spokenBehaviorKeyFor(ownerId)
+        return dataStore.data
+            .catch { exception ->
+                if (exception is IOException) {
+                    emit(emptyPreferences())
+                } else {
+                    throw exception
+                }
+            }
+            .map { prefs -> com.example.domain.speech.SpokenResponseBehavior.fromName(prefs[key]) }
+    }
+
+    suspend fun setSpokenResponseBehavior(
+        behavior: com.example.domain.speech.SpokenResponseBehavior,
+        ownerId: String
+    ) {
+        val key = spokenBehaviorKeyFor(ownerId)
+        dataStore.edit { prefs ->
+            prefs[key] = behavior.name
+        }
+    }
+
     suspend fun clearOwnerPreferences(ownerId: String) {
         val key = pinnedKeyFor(ownerId)
+        val speechKey = spokenBehaviorKeyFor(ownerId)
         dataStore.edit { prefs ->
             prefs.remove(key)
+            prefs.remove(speechKey)
         }
     }
 
@@ -133,6 +159,12 @@ class ConversationPreferencesStore private constructor(
             val sanitized = ownerId.ifBlank { "local_user" }
                 .replace(Regex("[^A-Za-z0-9_.-]"), "_")
             return stringSetPreferencesKey("pinned_sessions_$sanitized")
+        }
+
+        private fun spokenBehaviorKeyFor(ownerId: String): Preferences.Key<String> {
+            val sanitized = ownerId.ifBlank { "local_user" }
+                .replace(Regex("[^A-Za-z0-9_.-]"), "_")
+            return stringPreferencesKey("spoken_behavior_$sanitized")
         }
 
         fun getInstance(context: Context): ConversationPreferencesStore {

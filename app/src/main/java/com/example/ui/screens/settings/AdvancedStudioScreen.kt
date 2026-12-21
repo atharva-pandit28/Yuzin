@@ -111,9 +111,25 @@ fun AdvancedStudioScreen(
     val researchDiagnostics by viewModel.researchDiagnostics.collectAsStateWithLifecycle()
     val teacherCouncilDiagnostics by viewModel.teacherCouncilDiagnostics.collectAsStateWithLifecycle()
     val modelAdaptationDiagnostics by viewModel.modelAdaptationDiagnostics.collectAsStateWithLifecycle()
+    val specializedDiagnostics by viewModel.specializedDiagnostics.collectAsStateWithLifecycle()
+    val specializedEvalDev by viewModel.specializedEvalDev.collectAsStateWithLifecycle()
+    val specializedEvalHeldOut by viewModel.specializedEvalHeldOut.collectAsStateWithLifecycle()
+    val reasoningCodingDiagnostics by viewModel.reasoningCodingDiagnostics.collectAsStateWithLifecycle()
+    val reasoningEvalDev by viewModel.reasoningEvalDev.collectAsStateWithLifecycle()
+    val reasoningEvalHeldOut by viewModel.reasoningEvalHeldOut.collectAsStateWithLifecycle()
+    val personalizationDiagnostics by viewModel.personalizationDiagnostics.collectAsStateWithLifecycle()
+    val personalizationPrefs by viewModel.personalizationPreferences.collectAsStateWithLifecycle()
+    val proactiveGovernancePrefs by viewModel.proactiveGovernancePrefs.collectAsStateWithLifecycle()
+    val governedSuggestions by viewModel.governedSuggestions.collectAsStateWithLifecycle()
+    val trackedGoals by viewModel.trackedGoalsAndCommitments.collectAsStateWithLifecycle()
+    val personalizationEvalDev by viewModel.personalizationEvalDev.collectAsStateWithLifecycle()
+    val personalizationEvalHeldOut by viewModel.personalizationEvalHeldOut.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.refreshSafeDiagnostics()
+        viewModel.refreshSpecializedIntelligence()
+        viewModel.refreshReasoningCoding()
+        viewModel.refreshPersonalization()
     }
 
     val summary = remember(
@@ -324,6 +340,40 @@ fun AdvancedStudioScreen(
                 )
 
                 StudioRecentActivityCard(activities = summary.recentActivities)
+
+                com.example.ui.screens.studio.SpecializedIntelligencePhase44Card(
+                    diagnostics = specializedDiagnostics,
+                    devEval = specializedEvalDev,
+                    heldOutEval = specializedEvalHeldOut,
+                    onRefresh = { viewModel.refreshSpecializedIntelligence() },
+                    onRunEvaluations = { viewModel.runSpecializedEvaluations() }
+                )
+
+                com.example.ui.screens.studio.ReasoningCodingPhase45Card(
+                    diagnostics = reasoningCodingDiagnostics,
+                    devEval = reasoningEvalDev,
+                    heldOutEval = reasoningEvalHeldOut,
+                    onRefresh = { viewModel.refreshReasoningCoding() },
+                    onRunEvaluations = { viewModel.runReasoningCodingEvaluationsAsync() }
+                )
+
+                com.example.ui.screens.studio.PersonalizationPhase46Card(
+                    diagnostics = personalizationDiagnostics,
+                    preferences = personalizationPrefs,
+                    governancePrefs = proactiveGovernancePrefs,
+                    suggestions = governedSuggestions,
+                    goals = trackedGoals,
+                    devEval = personalizationEvalDev,
+                    heldOutEval = personalizationEvalHeldOut,
+                    onRefresh = { viewModel.refreshPersonalization() },
+                    onUpdateGovernance = { viewModel.updateProactiveGovernancePrefs(it) },
+                    onDismissSuggestion = { viewModel.dismissGovernedSuggestion(it) },
+                    onSnoozeSuggestion = { viewModel.snoozeGovernedSuggestion(it) },
+                    onFeedback = { kind, prefId, sugId ->
+                        viewModel.submitPersonalizationFeedback(kind, prefId, sugId)
+                    },
+                    onRunEvaluations = { viewModel.runPersonalizationEvaluations() }
+                )
 
                 AiBudgetAndTelemetrySection(
                     usage = aiUsage,

@@ -226,15 +226,33 @@ class AgentToolRegistry {
         AgentToolDefinition(
             toolId = "task.manage",
             name = "Manage Tasks",
-            description = "Add, list, complete, or delete to-do items.",
+            description = "Add, list, edit, start, reschedule, prioritize, complete, cancel, or delete to-do items.",
             inputSchema = listOf(
-                AgentToolSchemaField("operation", SchemaFieldType.STRING, required = true, allowedValues = setOf("ADD", "LIST", "COMPLETE", "DELETE")),
+                AgentToolSchemaField(
+                    "operation",
+                    SchemaFieldType.STRING,
+                    required = true,
+                    allowedValues = setOf("ADD", "LIST", "COMPLETE", "EDIT", "START", "CANCEL", "UPDATE_DEADLINE", "SET_PRIORITY", "DELETE")
+                ),
                 AgentToolSchemaField("title", SchemaFieldType.STRING, required = false, maxLength = 200),
-                AgentToolSchemaField("filter", SchemaFieldType.STRING, required = false, allowedValues = setOf("PENDING", "COMPLETED", "ALL"))
+                AgentToolSchemaField("priority", SchemaFieldType.STRING, required = false, allowedValues = setOf("LOW", "MEDIUM", "HIGH", "URGENT")),
+                AgentToolSchemaField("filter", SchemaFieldType.STRING, required = false, allowedValues = setOf("PENDING", "IN_PROGRESS", "OVERDUE", "COMPLETED", "ALL"))
             ),
             outputSchema = listOf("status", "message"),
             baseRiskLevel = ActionRiskLevel.MEDIUM,
             mappedActionType = ActionType.MANAGE_TASK
+        ),
+        AgentToolDefinition(
+            toolId = "assistant.plan_day",
+            name = "Plan Day",
+            description = "Generate a deterministic daily plan separating actual reminders from suggested task priorities.",
+            inputSchema = listOf(
+                AgentToolSchemaField("windowStart", SchemaFieldType.STRING, required = false, maxLength = 64),
+                AgentToolSchemaField("windowEnd", SchemaFieldType.STRING, required = false, maxLength = 64)
+            ),
+            outputSchema = listOf("summary", "overdueCount", "conflictCount"),
+            baseRiskLevel = ActionRiskLevel.LOW,
+            defaultRequiresConfirmation = false
         ),
         AgentToolDefinition(
             toolId = "reminder.create",

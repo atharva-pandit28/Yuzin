@@ -79,17 +79,27 @@ object ConversationInputNormalizer {
  * markdown/URLs/code blocks and bounding sentence count without changing meaning.
  */
 object SpokenResponseFormatter {
-    fun format(rawReply: String, maxSentences: Int = 4): String {
-        val clean = rawReply
-            .replace(Regex("""```[\s\S]*?```"""), " code snippet ")
-            .replace(Regex("""\[([^\]]+)\]\([^\)]+\)"""), "$1")
-            .replace(Regex("""https?://\S+"""), "")
-            .replace(Regex("""[*_`#>]"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        if (clean.isEmpty()) return ""
-        val sentences = clean.split(Regex("""(?<=[.!?।])\s+""")).filter { it.isNotBlank() }
-        return if (sentences.size <= maxSentences) clean else sentences.take(maxSentences).joinToString(" ")
+    fun format(
+        rawReply: String,
+        maxSentences: Int = 4,
+        behavior: SpokenResponseBehavior = SpokenResponseBehavior.BALANCED
+    ): String {
+        return NaturalSpeechPreparer.prepareForSpeech(
+            rawReply = rawReply,
+            behavior = behavior,
+            maxSentencesOverride = maxSentences
+        )
+    }
+
+    fun formatForBehavior(
+        rawReply: String,
+        behavior: SpokenResponseBehavior
+    ): String {
+        return NaturalSpeechPreparer.prepareForSpeech(
+            rawReply = rawReply,
+            behavior = behavior,
+            maxSentencesOverride = null
+        )
     }
 }
 

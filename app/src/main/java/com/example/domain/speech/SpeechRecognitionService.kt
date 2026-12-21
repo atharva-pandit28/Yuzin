@@ -62,7 +62,9 @@ data class VoiceDiagnosticsTelemetry(
     val lastErrorLabel: String = "NONE",
     val selectedLanguageLocale: String = "en-IN",
     val backendModeUsed: String = RecognizerBackendMode.SYSTEM_DEFAULT.name,
-    val multilingualCapabilitySummary: String = "en-IN / hi-IN single-locale intent; Hinglish uses en-IN fallback"
+    val multilingualCapabilitySummary: String = "en-IN / hi-IN single-locale intent; Hinglish uses en-IN fallback",
+    val lastErrorMessage: String = "NONE",
+    val voicePipelineHealthStatus: String = "CONFIGURED"
 )
 
 sealed class SpeechRecognitionState {
@@ -364,21 +366,33 @@ class SpeechRecognitionService(
 
     fun refreshDiagnosticsTelemetry(selectedLanguageLocale: String = _telemetry.value.selectedLanguageLocale): VoiceDiagnosticsTelemetry {
         val info = adapter.resolveProviderInfo()
+        val hasPerm = adapter.hasRecordAudioPermission()
+        val anyAvailable = info.isRecognitionAvailable || info.isOnDeviceAvailable
+        val healthStatus = when {
+            !hasPerm -> "UNAVAILABLE"
+            !anyAvailable -> "UNAVAILABLE"
+            _state.value is SpeechRecognitionState.Error -> "FAILED"
+            anyAvailable -> "AVAILABLE"
+            else -> "CONFIGURED"
+        }
         val updated = _telemetry.value.copy(
             voiceState = _state.value.voiceState,
             recognitionProvider = info.providerPackage,
             recognitionAvailable = info.isRecognitionAvailable,
             onDeviceRecognitionAvailable = info.isOnDeviceAvailable,
             recognizerInitStatus = when {
+                !hasPerm -> "PERMISSION_DENIED"
                 _state.value is SpeechRecognitionState.Listening -> "ACTIVE_LISTENING"
                 _state.value is SpeechRecognitionState.Starting -> "INITIALIZING"
-                _state.value is SpeechRecognitionState.Error && !info.isRecognitionAvailable && !info.isOnDeviceAvailable -> "UNAVAILABLE"
+                _state.value is SpeechRecognitionState.Error && !anyAvailable -> "UNAVAILABLE"
                 _telemetry.value.successCount > 0 -> "VERIFIED_READY"
-                info.isRecognitionAvailable || info.isOnDeviceAvailable -> "AVAILABLE_IDLE"
+                anyAvailable -> "AVAILABLE_IDLE"
                 else -> "UNAVAILABLE"
             },
             selectedLanguageLocale = selectedLanguageLocale,
-            multilingualCapabilitySummary = buildMultilingualCapabilitySummary(info)
+            multilingualCapabilitySummary = buildMultilingualCapabilitySummary(info),
+            lastErrorMessage = (_state.value as? SpeechRecognitionState.Error)?.message ?: _telemetry.value.lastErrorMessage,
+            voicePipelineHealthStatus = healthStatus
         )
         _telemetry.value = updated
         return updated
@@ -596,6 +610,7 @@ class SpeechRecognitionService(
                                     errorCode = SpeechRecognizer.ERROR_NETWORK_TIMEOUT
                                 )
                             )
+                            scheduleAutoResetToIdle(sessionId)
                         }
                     }
                     mainHandler.postDelayed(processingTimeoutRunnable!!, 8000L)
@@ -796,6 +811,12 @@ class SpeechRecognitionService(
                 failureCount = it.failureCount + 1,
                 lastErrorCode = errorCode,
                 lastErrorLabel = label,
+                lastErrorMessage = errorCodeToUserMessage(errorCode),
+                voicePipelineHealthStatus = if (errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    "UNAVAILABLE"
+                } else {
+                    "FAILED"
+                },
                 recognizerInitStatus = if (errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     "PERMISSION_DENIED"
                 } else {

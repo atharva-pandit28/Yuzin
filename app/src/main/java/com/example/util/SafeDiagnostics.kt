@@ -9,6 +9,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.BuildConfig
+import com.example.data.local.ReminderSchedulerTelemetry
 import com.example.data.model.AuthState
 import com.example.data.model.SyncStatusSummary
 import com.example.data.model.UserProfile
@@ -124,7 +125,28 @@ data class SafeDiagnosticsSnapshot(
     val ttsLastLocale: String = "en-IN",
     val ttsChunkCount: Int = 0,
     val ttsWasInterrupted: Boolean = false,
-    val ttsLastOutcome: String = "IDLE"
+    val ttsLastOutcome: String = "IDLE",
+    val reminderSchedulerStatus: String = "IDLE",
+    val nextReminderDueAtMillis: Long? = null,
+    val nextReminderIsExact: Boolean? = null,
+    val nextReminderRecurrence: String = "NONE",
+    val missedRemindersCount: Int = 0,
+    val hideSensitiveReminderOnLockScreen: Boolean = true,
+    val recoveryJobScheduled: Boolean = false,
+    val lastScheduleResultCode: String = "IDLE",
+    val lastScheduleError: String? = null,
+    val lastRecoveryRunAtMillis: Long = 0L,
+    val recoveryRunCount: Int = 0,
+    val lastPlaybackOutcome: String = "IDLE",
+    val lastPlaybackError: String? = null,
+    val ttsEngineName: String = "Detecting...",
+    val ttsSelectedVoiceId: String = "System Default",
+    val ttsSelectedLanguageTag: String = "en-IN",
+    val ttsInitStatus: String = "INITIALIZING",
+    val ttsLastPlaybackError: String? = null,
+    val lastRecognitionErrorMessage: String = "NONE",
+    val voiceIntelligencePipelineStatus: String = "CONFIGURED",
+    val spokenResponseBehavior: String = "BALANCED"
 ) {
     fun formatHumanReadableReport(): String {
         val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss 'UTC'", Locale.US).apply {
@@ -178,11 +200,35 @@ data class SafeDiagnosticsSnapshot(
             appendLine("Spoken Responses Enabled: $spokenResponseEnabled")
             appendLine("Spoken Reminder Announcements: $spokenRemindersEnabled")
             appendLine()
+            appendLine("[Voice Intelligence]")
+            appendLine("Voice Pipeline Status: $voiceIntelligencePipelineStatus")
+            appendLine("SpeechRecognizer Availability: ${if (recognitionAvailable || onDeviceRecognitionAvailable) "AVAILABLE" else "UNAVAILABLE"} ($recognitionProvider)")
+            appendLine("Microphone Permission: ${grantedLabel(recordAudioGranted)}")
+            appendLine("Selected Language: $selectedRecognitionLanguage (TTS=$ttsSelectedLanguageTag)")
+            appendLine("Available TTS Engine: $ttsEngineName ($ttsEngineMode)")
+            appendLine("Selected Voice: $ttsSelectedVoiceId • $ttsQualityLabel")
+            appendLine("Speech Initialization Status: $ttsInitStatus")
+            appendLine("Audio Focus Status: $audioFocusState")
+            appendLine("Spoken Response Behavior: $spokenResponseBehavior")
+            appendLine("Last Recognition Error: $lastRecognitionErrorLabel (${lastRecognitionErrorMessage.take(80)})")
+            appendLine("Last Speech Output Error: ${ttsLastPlaybackError?.take(80) ?: "NONE"}")
+            appendLine()
             appendLine("[Reminders & Timers]")
             appendLine("Pending Reminders Count: $pendingRemindersCount")
             appendLine("Active Timers Count: $activeTimersCount")
             appendLine("Reminder Notifications Enabled: $reminderNotificationsEnabled")
             appendLine("Global Notifications Paused: $globalNotificationsPaused")
+            appendLine()
+            val nextReminderStr = nextReminderDueAtMillis?.let { formatter.format(Date(it)) } ?: "None"
+            val recoveryAtStr = if (lastRecoveryRunAtMillis > 0L) formatter.format(Date(lastRecoveryRunAtMillis)) else "Never"
+            appendLine("[Voice Reminders & Alarms Telemetry]")
+            appendLine("Scheduler Status: $reminderSchedulerStatus")
+            appendLine("Next Reminder Due: $nextReminderStr (Exact=${nextReminderIsExact ?: "N/A"} • Recurrence=$nextReminderRecurrence)")
+            appendLine("Missed Reminders Count: $missedRemindersCount")
+            appendLine("Lock-Screen Redaction: ${if (hideSensitiveReminderOnLockScreen) "ON" else "OFF"}")
+            appendLine("Recovery Job Scheduled: $recoveryJobScheduled (Runs=$recoveryRunCount • Last=$recoveryAtStr)")
+            appendLine("Last Schedule Result: $lastScheduleResultCode • Error=${lastScheduleError?.take(48) ?: "NONE"}")
+            appendLine("Last Reminder Playback: $lastPlaybackOutcome • Error=${lastPlaybackError?.take(48) ?: "NONE"}")
             appendLine()
             appendLine("[Firebase, App Check & Sync]")
             appendLine("Firebase Initialized: $firebaseInitialized")
@@ -253,7 +299,20 @@ object SafeDiagnosticsCollector {
         ttsSpeakingState: Boolean = false,
         audioFocusState: String = "IDLE",
         nowMillis: Long = System.currentTimeMillis(),
-        ttsPlaybackTelemetry: TtsPlaybackTelemetry = TtsPlaybackTelemetry()
+        ttsPlaybackTelemetry: TtsPlaybackTelemetry = TtsPlaybackTelemetry(),
+        reminderSchedulerTelemetry: ReminderSchedulerTelemetry = ReminderSchedulerTelemetry(),
+        hideSensitiveReminderOnLockScreen: Boolean = true,
+        recoveryJobScheduled: Boolean = false,
+        missedRemindersCount: Int = 0,
+        nextReminderDueAtMillis: Long? = null,
+        nextReminderIsExact: Boolean? = null,
+        nextReminderRecurrence: String = "NONE",
+        ttsEngineName: String = "Detecting...",
+        ttsSelectedVoiceId: String = "System Default",
+        ttsSelectedLanguageTag: String = "en-IN",
+        ttsInitStatus: String = "INITIALIZING",
+        ttsLastPlaybackError: String? = null,
+        spokenResponseBehavior: String = "BALANCED"
     ): SafeDiagnosticsSnapshot {
         val recordAudio = hasPermission(context, Manifest.permission.RECORD_AUDIO)
         val postNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -426,7 +485,44 @@ object SafeDiagnosticsCollector {
             ttsLastLocale = ttsPlaybackTelemetry.lastLocale,
             ttsChunkCount = ttsPlaybackTelemetry.chunkCount.coerceAtLeast(0),
             ttsWasInterrupted = ttsPlaybackTelemetry.wasInterrupted,
-            ttsLastOutcome = ttsPlaybackTelemetry.lastOutcome
+            ttsLastOutcome = ttsPlaybackTelemetry.lastOutcome,
+            reminderSchedulerStatus = when {
+                profile.globalNotificationsPaused -> "PAUSED"
+                !postNotifications || !osNotificationsEnabled -> "NOTIFICATIONS_BLOCKED"
+                missedRemindersCount > 0 -> "MISSED_PRESENT"
+                !canExactAlarms -> "APPROXIMATE_ONLY"
+                pendingRemindersCount > 0 -> "SCHEDULED_READY"
+                else -> "IDLE"
+            },
+            nextReminderDueAtMillis = nextReminderDueAtMillis,
+            nextReminderIsExact = nextReminderIsExact,
+            nextReminderRecurrence = sanitizeCategory(nextReminderRecurrence),
+            missedRemindersCount = missedRemindersCount.coerceAtLeast(0),
+            hideSensitiveReminderOnLockScreen = hideSensitiveReminderOnLockScreen,
+            recoveryJobScheduled = recoveryJobScheduled,
+            lastScheduleResultCode = sanitizeCategory(reminderSchedulerTelemetry.lastScheduleResultCode),
+            lastScheduleError = reminderSchedulerTelemetry.lastScheduleError?.let(::sanitizeCategory),
+            lastRecoveryRunAtMillis = reminderSchedulerTelemetry.lastRecoveryRunAtMillis,
+            recoveryRunCount = reminderSchedulerTelemetry.recoveryRunCount.coerceAtLeast(0),
+            lastPlaybackOutcome = sanitizeCategory(reminderSchedulerTelemetry.lastPlaybackOutcome),
+            lastPlaybackError = reminderSchedulerTelemetry.lastPlaybackError?.let(::sanitizeCategory),
+            ttsEngineName = ttsEngineName.ifBlank { "UNAVAILABLE" }.take(64),
+            ttsSelectedVoiceId = ttsSelectedVoiceId.ifBlank { "System Default" }.take(64),
+            ttsSelectedLanguageTag = ttsSelectedLanguageTag.ifBlank { voiceTelemetry.selectedLanguageLocale }.take(24),
+            ttsInitStatus = sanitizeCategory(ttsInitStatus),
+            ttsLastPlaybackError = ttsLastPlaybackError?.take(96),
+            lastRecognitionErrorMessage = voiceTelemetry.lastErrorMessage.ifBlank { "NONE" }.take(96),
+            voiceIntelligencePipelineStatus = when {
+                !recordAudio -> "UNAVAILABLE"
+                ttsInitStatus.equals("FAILED", ignoreCase = true) ||
+                    voiceTelemetry.voicePipelineHealthStatus.equals("FAILED", ignoreCase = true) ||
+                    !ttsLastPlaybackError.isNullOrBlank() -> "FAILED"
+                (!voiceTelemetry.recognitionAvailable && !voiceTelemetry.onDeviceRecognitionAvailable) -> "UNAVAILABLE"
+                ttsInitStatus.equals("READY", ignoreCase = true) &&
+                    (voiceTelemetry.recognitionAvailable || voiceTelemetry.onDeviceRecognitionAvailable) -> "AVAILABLE"
+                else -> "CONFIGURED"
+            },
+            spokenResponseBehavior = sanitizeCategory(spokenResponseBehavior)
         )
     }
 

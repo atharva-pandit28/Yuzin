@@ -390,7 +390,7 @@ object AdvancedStudioMapper {
                 details = listOf(
                     "STT Provider: ${diagnostics.recognitionProvider} (On-device=${diagnostics.onDeviceRecognitionAvailable})",
                     "Speech Locale: ${diagnostics.selectedRecognitionLanguage} • Wake=${diagnostics.wakeServiceStatus}",
-                    "TTS Speaking: ${diagnostics.ttsSpeakingState} • Focus=${diagnostics.audioFocusState}"
+                    "TTS Speaking: ${diagnostics.ttsSpeakingState} • Last Reminder Playback=${diagnostics.lastPlaybackOutcome}"
                 )
             ),
             DiagnosticCategoryModel(
@@ -401,7 +401,7 @@ object AdvancedStudioMapper {
                 details = listOf(
                     "Knowledge Storage: ${formatBytesCompact(knowledgeUiState.stats.storedSourceBytes)} / ${formatBytesCompact(knowledgeUiState.stats.storageQuotaBytes)}",
                     "Training Metadata: ${formatBytesCompact(trainingUiState.overview.localMetadataBytes)} (Zero bundled weights)",
-                    "Pending Reminders: ${diagnostics.pendingRemindersCount} • Active Timers: ${diagnostics.activeTimersCount}"
+                    "Pending Reminders: ${diagnostics.pendingRemindersCount} (Missed: ${diagnostics.missedRemindersCount}) • Active Timers: ${diagnostics.activeTimersCount}"
                 )
             ),
             DiagnosticCategoryModel(
@@ -411,8 +411,8 @@ object AdvancedStudioMapper {
                 summary = if (permDeniedCount == 0) "Core Voice & Alert Permissions Granted" else "$permDeniedCount Core Permission(s) Missing",
                 details = listOf(
                     "Microphone (RECORD_AUDIO): ${if (diagnostics.recordAudioGranted) "Granted" else "Not granted"}",
-                    "Notifications: ${if (diagnostics.postNotificationsGranted && diagnostics.osNotificationsEnabled) "Enabled" else "Blocked"}",
-                    "Exact Alarms: ${if (diagnostics.canScheduleExactAlarms) "Allowed" else "Restricted"} • Contacts: ${if (diagnostics.readContactsGranted) "Granted" else "No"}"
+                    "Notifications: ${if (diagnostics.postNotificationsGranted && diagnostics.osNotificationsEnabled) "Enabled" else "Blocked"} • LockScreen=${if (diagnostics.hideSensitiveReminderOnLockScreen) "Hidden" else "Visible"}",
+                    "Exact Alarms: ${if (diagnostics.canScheduleExactAlarms) "Allowed" else "Restricted"} • RecoveryJob=${if (diagnostics.recoveryJobScheduled) "Active" else "Off"}"
                 )
             ),
             DiagnosticCategoryModel(

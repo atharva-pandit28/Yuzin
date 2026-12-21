@@ -132,7 +132,10 @@ object DialogueContextTracker {
         "tell me more about that", "tell me more about it", "tell me more", "go deeper on that",
         "why did that", "how does it", "how does that", "what does it", "what does that",
         "why?", "why", "how?", "how", "and?", "compare them", "compare both", "which one is better",
+        "give me an example", "give an example", "another example", "for example", "show an example",
+        "simplify it", "make it shorter", "keep going", "continue", "say that again",
         "iske fayde", "iske nuksan", "iska use", "iska matlab", "iska kya", "ispar", "uske baare",
+        "ek example", "aur batao", "aur samjhao", "short mein", "simple mein",
         "explain it", "explain that", "expand on that", "more on this", "more on that"
     )
 

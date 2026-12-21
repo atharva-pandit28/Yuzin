@@ -50,71 +50,118 @@ class ReminderReceiver : BroadcastReceiver() {
                         val title = intent.getStringExtra(ProactiveManager.EXTRA_REMINDER_TITLE) ?: "Reminder"
                         if (reminderId > 0) {
                             val reminder = repository.getReminderById(reminderId)
+                            val statusUpper = reminder?.status?.uppercase(java.util.Locale.ROOT) ?: ""
                             if (reminder != null &&
                                 reminder.ownerId == activeOwner &&
                                 !reminder.isDeleted &&
                                 !reminder.isCompleted &&
-                                reminder.status != "CANCELLED"
+                                statusUpper !in setOf("DELIVERED", "COMPLETED", "CANCELLED") &&
+                                !(reminder.deliveredAt != null && reminder.recurrenceRule == "NONE")
                             ) {
-                                val isContactLinked = !reminder.contactPhoneNumber.isNullOrBlank() ||
-                                    !reminder.contactLookupUri.isNullOrBlank() ||
-                                    !reminder.contactDisplayName.isNullOrBlank()
-                                val verifiedName = if (isContactLinked) {
-                                    reminder.contactDisplayName?.takeIf { it.isNotBlank() } ?: reminder.title.ifBlank { title }
-                                } else null
-                                val verifiedPhone = if (isContactLinked) {
-                                    when (val check = com.example.domain.contacts.ContactLookupService.verifyContactStillAvailable(context, reminder)) {
-                                        is com.example.domain.contacts.ContactVerificationResult.Verified -> check.phoneNumber
-                                        else -> null
-                                    }
-                                } else null
-
                                 val effectiveDue = reminder.snoozeUntilEpochMillis ?: reminder.dueTimeEpochMillis
-                                stateStore.markReminderDue(activeOwner, reminderId, effectiveDue, now)
-
-                                if (ProactiveManager.canDeliverProactiveNotification(
-                                        context = context,
-                                        profile = profile,
-                                        isUrgent = true,
-                                        category = "REMINDER",
+                                // Guard against stale alarms from before an edit or snooze while still permitting explicit trigger broadcasts.
+                                val scheduledDueExtra = intent.getLongExtra(ProactiveManager.EXTRA_SCHEDULED_DUE_MILLIS, -1L)
+                                val snoozeUntil = reminder.snoozeUntilEpochMillis
+                                val isStaleRescheduledAlarm =
+                                    (scheduledDueExtra > 0L && kotlin.math.abs(scheduledDueExtra - effectiveDue) > 5_000L) ||
+                                        (reminder.isSnoozed && snoozeUntil != null && snoozeUntil > now + 5_000L)
+                                if (isStaleRescheduledAlarm) {
+                                    val res = ProactiveManager.scheduleReminderAlarm(context, reminder, now)
+                                    stateStore.recordScheduleOutcome(
+                                        ownerId = activeOwner,
+                                        reminderId = reminder.id,
+                                        scheduled = res.scheduled,
+                                        isExact = res.isExact,
+                                        requiresExactAlarmPermission = res.requiresExactAlarmPermission,
+                                        reason = res.reason,
                                         nowMillis = now
                                     )
-                                ) {
-                                    ProactiveManager.postReminderNotification(
-                                        context = context,
-                                        reminderId = reminderId,
-                                        title = reminder.title.ifBlank { title },
-                                        contactDisplayName = verifiedName,
-                                        contactPhoneNumber = verifiedPhone,
-                                        userName = profile.userName,
-                                        languageCode = profile.primaryLanguage
-                                    )
-                                    stateStore.markReminderNotificationDelivered(activeOwner, reminderId, effectiveDue, now)
-                                }
-                                ProactiveManager.emitDueReminderEvent(reminderId)
-                                if (reminder.recurrenceRule != "NONE") {
-                                    val nextDue = ProactiveManager.computeNextRecurrenceMillis(
-                                        currentDueMillis = reminder.dueTimeEpochMillis,
-                                        recurrenceRule = reminder.recurrenceRule
-                                    )
-                                    if (nextDue != null) {
-                                        val nextReminder = reminder.copy(
-                                            dueTimeEpochMillis = nextDue,
-                                            isSnoozed = false,
-                                            snoozeUntilEpochMillis = null,
-                                            deliveredAt = now,
-                                            status = "SCHEDULED"
+                                } else {
+                                    val isContactLinked = !reminder.contactPhoneNumber.isNullOrBlank() ||
+                                        !reminder.contactLookupUri.isNullOrBlank() ||
+                                        !reminder.contactDisplayName.isNullOrBlank()
+                                    val verifiedName = if (isContactLinked) {
+                                        reminder.contactDisplayName?.takeIf { it.isNotBlank() } ?: reminder.title.ifBlank { title }
+                                    } else null
+                                    val verifiedPhone = if (isContactLinked) {
+                                        when (val check = com.example.domain.contacts.ContactLookupService.verifyContactStillAvailable(context, reminder)) {
+                                            is com.example.domain.contacts.ContactVerificationResult.Verified -> check.phoneNumber
+                                            else -> null
+                                        }
+                                    } else null
+
+                                    val hideSensitiveOnLock = stateStore.isHideSensitiveReminderOnLockScreen(activeOwner)
+                                    val record = stateStore.getReminderRecord(activeOwner, reminderId)
+                                    stateStore.markReminderDue(activeOwner, reminderId, effectiveDue, now)
+
+                                    if (ProactiveManager.canDeliverProactiveNotification(
+                                            context = context,
+                                            profile = profile,
+                                            isUrgent = true,
+                                            category = "REMINDER",
+                                            nowMillis = now
                                         )
-                                        repository.updateReminder(nextReminder)
-                                        ProactiveManager.scheduleReminderAlarm(context, nextReminder)
-                                        stateStore.resetReminderForReschedule(activeOwner, reminderId, nextDue, now)
+                                    ) {
+                                        ProactiveManager.postReminderNotification(
+                                            context = context,
+                                            reminderId = reminderId,
+                                            title = reminder.title.ifBlank { title },
+                                            contactDisplayName = verifiedName,
+                                            contactPhoneNumber = verifiedPhone,
+                                            userName = profile.userName,
+                                            languageCode = profile.primaryLanguage,
+                                            hideSensitiveOnLockScreen = hideSensitiveOnLock,
+                                            defaultSnoozeMinutes = record?.lastSnoozeMinutes ?: 15
+                                        )
+                                        stateStore.markReminderNotificationDelivered(activeOwner, reminderId, effectiveDue, now)
+                                    }
+                                    ProactiveManager.emitDueReminderEvent(reminderId)
+                                    if (reminder.recurrenceRule != "NONE") {
+                                        val nextDue = ProactiveManager.computeNextRecurrenceMillis(
+                                            currentDueMillis = reminder.dueTimeEpochMillis,
+                                            recurrenceRule = reminder.recurrenceRule,
+                                            baseNowMillis = now,
+                                            wallClockHour = record?.wallHour,
+                                            wallClockMinute = record?.wallMinute
+                                        )
+                                        if (nextDue != null) {
+                                            val nextReminder = reminder.copy(
+                                                dueTimeEpochMillis = nextDue,
+                                                isSnoozed = false,
+                                                snoozeUntilEpochMillis = null,
+                                                deliveredAt = now,
+                                                status = "SCHEDULED"
+                                            )
+                                            repository.updateReminder(nextReminder)
+                                            val schedRes = ProactiveManager.scheduleReminderAlarm(context, nextReminder, now)
+                                            stateStore.resetReminderForReschedule(activeOwner, reminderId, nextDue, now)
+                                            val wall = ProactiveManager.wallClockSpecFor(nextDue)
+                                            stateStore.saveReminderWallClockMeta(
+                                                ownerId = activeOwner,
+                                                reminderId = reminderId,
+                                                dueEpochMillis = nextDue,
+                                                zoneId = wall.zoneId,
+                                                wallHour = record?.wallHour ?: wall.hour,
+                                                wallMinute = record?.wallMinute ?: wall.minute,
+                                                nowMillis = now
+                                            )
+                                            stateStore.recordScheduleOutcome(
+                                                ownerId = activeOwner,
+                                                reminderId = reminderId,
+                                                scheduled = schedRes.scheduled,
+                                                isExact = schedRes.isExact,
+                                                requiresExactAlarmPermission = schedRes.requiresExactAlarmPermission,
+                                                reason = schedRes.reason,
+                                                nowMillis = now
+                                            )
+                                        } else {
+                                            repository.markReminderDelivered(reminderId)
+                                        }
                                     } else {
                                         repository.markReminderDelivered(reminderId)
                                     }
-                                } else {
-                                    repository.markReminderDelivered(reminderId)
                                 }
-                            } else if (reminder != null && (reminder.ownerId != activeOwner || reminder.isDeleted)) {
+                            } else if (reminder != null && (reminder.ownerId != activeOwner || reminder.isDeleted || reminder.isCompleted || statusUpper == "CANCELLED")) {
                                 ProactiveManager.cancelReminderAlarm(context, reminderId)
                             }
                         }
@@ -122,19 +169,40 @@ class ReminderReceiver : BroadcastReceiver() {
 
                     ProactiveManager.ACTION_SNOOZE_REMINDER -> {
                         val reminderId = intent.getLongExtra(ProactiveManager.EXTRA_REMINDER_ID, -1L)
+                        val snoozeMinutes = intent.getIntExtra(ProactiveManager.EXTRA_SNOOZE_MINUTES, 15).coerceIn(1, 1440)
                         if (reminderId > 0) {
                             ProactiveManager.dismissReminderNotification(context, reminderId)
                             val reminder = repository.getReminderById(reminderId)
                             if (reminder != null && reminder.ownerId == activeOwner && !reminder.isDeleted) {
-                                repository.snoozeReminder(reminderId, snoozeMinutes = 15, baseTimeMillis = now)
+                                repository.snoozeReminder(reminderId, snoozeMinutes = snoozeMinutes, baseTimeMillis = now)
                                 val updated = repository.getReminderById(reminderId)
                                 if (updated != null && !updated.isDeleted) {
-                                    ProactiveManager.scheduleReminderAlarm(context, updated, now)
+                                    val schedRes = ProactiveManager.scheduleReminderAlarm(context, updated, now)
+                                    val targetDue = updated.snoozeUntilEpochMillis ?: updated.dueTimeEpochMillis
                                     stateStore.resetReminderForReschedule(
                                         activeOwner,
                                         reminderId,
-                                        updated.snoozeUntilEpochMillis ?: updated.dueTimeEpochMillis,
+                                        targetDue,
                                         now
+                                    )
+                                    stateStore.saveReminderWallClockMeta(
+                                        ownerId = activeOwner,
+                                        reminderId = reminderId,
+                                        dueEpochMillis = targetDue,
+                                        zoneId = java.util.TimeZone.getDefault().id,
+                                        wallHour = ProactiveManager.wallClockSpecFor(updated.dueTimeEpochMillis).hour,
+                                        wallMinute = ProactiveManager.wallClockSpecFor(updated.dueTimeEpochMillis).minute,
+                                        snoozeMinutes = snoozeMinutes,
+                                        nowMillis = now
+                                    )
+                                    stateStore.recordScheduleOutcome(
+                                        ownerId = activeOwner,
+                                        reminderId = reminderId,
+                                        scheduled = schedRes.scheduled,
+                                        isExact = schedRes.isExact,
+                                        requiresExactAlarmPermission = schedRes.requiresExactAlarmPermission,
+                                        reason = schedRes.reason,
+                                        nowMillis = now
                                     )
                                 }
                             }

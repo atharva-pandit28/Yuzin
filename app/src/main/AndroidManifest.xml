@@ -114,6 +114,11 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
         <service
+            android:name=".domain.proactive.ReminderRecoveryJobService"
+            android:enabled="true"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
             android:name=".domain.wake.YuzinQuickTileService"
             android:enabled="true"
             android:exported="true"

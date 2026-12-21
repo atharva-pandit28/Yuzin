@@ -1,0 +1,68 @@
+"""Phase 45 Advanced Reasoning & Coding Intelligence (pure Python stdlib)."""
+
+from .code_analyzer import analyze_code, detect_language, looks_like_code_or_trace, parse_stack_trace, scan_security
+from .engine import (
+    DEFAULT_TIMEOUT_SECONDS,
+    MAX_QUERY_CHARS,
+    MAX_STEPS,
+    AdvancedReasoningEngine,
+    build_extended_capability_registry,
+    select_workflow,
+)
+from .math_verifier import looks_like_math, verify_math
+from .models import (
+    AdvancedMathResult,
+    CodeAnalysisReport,
+    CodeUnderstandingSummary,
+    FindingConfidence,
+    ReasoningCodingDiagnosticsSnapshot,
+    ReasoningEvalCaseResult,
+    ReasoningEvalReport,
+    ReasoningPlanResult,
+    ReasoningStatus,
+    ReasoningStepRecord,
+    ReasoningWorkflowKind,
+    SecuritySeverity,
+    SolutionQualityCheck,
+    SolutionQualityReport,
+    StackTraceAnalysis,
+    StaticSecurityFinding,
+    TestCaseProposal,
+    UnitCheckResult,
+)
+from .quality import evaluate_solution_quality
+
+__all__ = [
+    "AdvancedMathResult",
+    "AdvancedReasoningEngine",
+    "CodeAnalysisReport",
+    "CodeUnderstandingSummary",
+    "DEFAULT_TIMEOUT_SECONDS",
+    "FindingConfidence",
+    "MAX_QUERY_CHARS",
+    "MAX_STEPS",
+    "ReasoningCodingDiagnosticsSnapshot",
+    "ReasoningEvalCaseResult",
+    "ReasoningEvalReport",
+    "ReasoningPlanResult",
+    "ReasoningStatus",
+    "ReasoningStepRecord",
+    "ReasoningWorkflowKind",
+    "SecuritySeverity",
+    "SolutionQualityCheck",
+    "SolutionQualityReport",
+    "StackTraceAnalysis",
+    "StaticSecurityFinding",
+    "TestCaseProposal",
+    "UnitCheckResult",
+    "analyze_code",
+    "build_extended_capability_registry",
+    "detect_language",
+    "evaluate_solution_quality",
+    "looks_like_code_or_trace",
+    "looks_like_math",
+    "parse_stack_trace",
+    "scan_security",
+    "select_workflow",
+    "verify_math",
+]

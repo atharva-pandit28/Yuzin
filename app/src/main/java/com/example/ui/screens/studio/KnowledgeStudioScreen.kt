@@ -56,11 +56,21 @@ fun KnowledgeStudioScreen(
     onSelectStudioSection: ((StudioSection) -> Unit)? = null
 ) {
     val knowledgeState by viewModel.knowledgeStudioState.collectAsStateWithLifecycle()
+    val unifiedDiagnostics by viewModel.unifiedKnowledgeDiagnostics.collectAsStateWithLifecycle()
+    val unifiedGraph by viewModel.unifiedKnowledgeGraph.collectAsStateWithLifecycle()
+    val unifiedQuality by viewModel.unifiedKnowledgeQuality.collectAsStateWithLifecycle()
+    val benchmarkDev by viewModel.knowledgeBenchmarkDev.collectAsStateWithLifecycle()
+    val benchmarkHeldOut by viewModel.knowledgeBenchmarkHeldOut.collectAsStateWithLifecycle()
+    val knowledgeSuggestions by viewModel.knowledgeActionSuggestions.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableStateOf(KnowledgeStudioTab.OVERVIEW) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var showLiveSourceDialog by rememberSaveable { mutableStateOf(false) }
     var showManageCollectionsDialog by rememberSaveable { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(knowledgeState.documents.size, knowledgeState.activeOwnerId) {
+        viewModel.refreshUnifiedKnowledgeIntel()
+    }
 
     BackHandler(onBack = onBack)
 
@@ -149,13 +159,28 @@ fun KnowledgeStudioScreen(
                 }
 
                 when (selectedTab) {
-                    KnowledgeStudioTab.OVERVIEW -> KnowledgeStudioOverviewSection(
-                        state = knowledgeState,
-                        onOpenImport = { showImportDialog = true },
-                        onOpenExport = { showExportDialog = true },
-                        onSelectTab = { selectedTab = it },
-                        onAuditIndex = { viewModel.verifyKnowledgeIndexConsistency() }
-                    )
+                    KnowledgeStudioTab.OVERVIEW -> {
+                        KnowledgeStudioOverviewSection(
+                            state = knowledgeState,
+                            onOpenImport = { showImportDialog = true },
+                            onOpenExport = { showExportDialog = true },
+                            onSelectTab = { selectedTab = it },
+                            onAuditIndex = { viewModel.verifyKnowledgeIndexConsistency() }
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        KnowledgeIntelligencePhase43Card(
+                            diagnostics = unifiedDiagnostics,
+                            graphSnapshot = unifiedGraph,
+                            qualityReport = unifiedQuality,
+                            devBenchmark = benchmarkDev,
+                            heldOutBenchmark = benchmarkHeldOut,
+                            suggestions = knowledgeSuggestions,
+                            onRefresh = { viewModel.refreshUnifiedKnowledgeIntel() },
+                            onRunBenchmarks = { viewModel.runKnowledgeBenchmarks() },
+                            onAcceptSuggestion = { viewModel.acceptKnowledgeSuggestionAsTask(it, confirmed = true) },
+                            onDismissSuggestion = { viewModel.dismissKnowledgeSuggestion(it) }
+                        )
+                    }
                     KnowledgeStudioTab.SOURCES -> KnowledgeLibrarySection(
                         state = knowledgeState,
                         onOpenImport = { showImportDialog = true },

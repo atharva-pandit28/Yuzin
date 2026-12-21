@@ -11,12 +11,19 @@ import java.util.Locale
 object MultilingualConversationManager {
 
     private val technicalPreserveTokens = setOf(
-        "kotlin", "compose", "android", "fastapi", "python", "jwt", "oauth", "firestore",
-        "firebase", "room", "sqlite", "groq", "gemini", "sse", "http", "https", "json",
-        "api", "sdk", "gradle", "coroutine", "coroutines", "stateflow", "viewmodel", "rag", "llm"
+        "yuzin", "kotlin", "compose", "jetpack", "android", "fastapi", "python", "jwt", "oauth",
+        "firestore", "firebase", "room", "sqlite", "groq", "gemini", "chatgpt", "openai", "claude",
+        "tensorflow", "pytorch", "github", "docker", "kubernetes", "sql", "nosql", "typescript",
+        "javascript", "sse", "http", "https", "json", "api", "sdk", "gradle", "coroutine",
+        "coroutines", "stateflow", "viewmodel", "rag", "llm", "tts", "stt"
     )
 
     private val scriptHindiMarkers = Regex("""[\u0900-\u097F]""")
+
+    private val hinglishFollowUpMarkers = listOf(
+        "ek example", "aur batao", "aur samjhao", "iska matlab", "iske baare",
+        "short mein", "simple mein", "detail mein", "phir se", "dobara", "ek aur"
+    )
 
     fun detect(
         userMessage: String,
@@ -27,13 +34,17 @@ object MultilingualConversationManager {
         val lower = text.lowercase(Locale.ROOT)
         val explicitSwitch = DialogueContextTracker.detectExplicitLanguageSwitch(text)
         val hasDevanagari = scriptHindiMarkers.containsMatchIn(text)
-        val isHinglish = DialogueContextTracker.looksLikeHinglish(text)
+        val isHinglish = DialogueContextTracker.looksLikeHinglish(text) ||
+            hinglishFollowUpMarkers.any { lower.contains(it) }
         val hasLatinWords = Regex("""\b[A-Za-z]{2,}\b""").containsMatchIn(text)
 
         val preservedTerms = Regex("""[A-Za-z][A-Za-z0-9_.\-+]{1,31}""")
             .findAll(text)
             .map { it.value }
-            .filter { it.lowercase(Locale.ROOT) in technicalPreserveTokens || (it.length >= 2 && it.all { ch -> ch.isUpperCase() }) }
+            .filter {
+                it.lowercase(Locale.ROOT) in technicalPreserveTokens ||
+                    (it.length >= 2 && it.all { ch -> ch.isUpperCase() })
+            }
             .distinct()
             .take(8)
             .toList()

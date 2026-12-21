@@ -37,7 +37,7 @@ object ProactiveTimeParser {
      * check-in requests, past-time invalid dates, and ambiguous dates/times.
      */
     fun parseSchedule(input: String, baseTimeMillis: Long = System.currentTimeMillis()): ProactiveScheduleRequest? {
-        val raw = input.trim()
+        val raw = input.trim().trimEnd('.', '?', '!')
         if (raw.isBlank()) return null
 
         val clean = PREFIX_CLEANUP.matcher(raw).replaceFirst("").trim()
@@ -349,12 +349,56 @@ object ProactiveTimeParser {
     }
 
     fun parseRecurrenceRule(clean: String, lower: String = clean.lowercase()): String {
+        val everyNDays = Regex("""(?i)\b(?:every|har)\s+(\d{1,3})\s+(?:days?|din)\b""").find(lower)
+        if (everyNDays != null) {
+            val n = (everyNDays.groupValues[1].toIntOrNull() ?: 1).coerceIn(1, 365)
+            return if (n == 1) "DAILY" else "CUSTOM:DAYS:$n"
+        }
+        val everyNHours = Regex("""(?i)\b(?:every|har)\s+(\d{1,3})\s+(?:hours?|hrs?|ghante)\b""").find(lower)
+        if (everyNHours != null) {
+            val n = (everyNHours.groupValues[1].toIntOrNull() ?: 1).coerceIn(1, 168)
+            return "CUSTOM:HOURS:$n"
+        }
+
+        if (lower.contains("weekday") || lower.contains("mon to fri") || lower.contains("monday to friday")) {
+            return "WEEKDAYS"
+        }
+
+        if (lower.contains("every ") || lower.contains("har ")) {
+            val dayTokens = linkedSetOf<String>()
+            val tokenMap = listOf(
+                Regex("""(?i)\b(?:sun|sunday|raviwar)\b""") to "SUN",
+                Regex("""(?i)\b(?:mon|monday|somwar)\b""") to "MON",
+                Regex("""(?i)\b(?:tue|tues|tuesday|mangalwar)\b""") to "TUE",
+                Regex("""(?i)\b(?:wed|wednesday|budhwar)\b""") to "WED",
+                Regex("""(?i)\b(?:thu|thurs|thursday|guruwar)\b""") to "THU",
+                Regex("""(?i)\b(?:fri|friday|shukrawar)\b""") to "FRI",
+                Regex("""(?i)\b(?:sat|saturday|shaniwar)\b""") to "SAT"
+            )
+            for ((regex, code) in tokenMap) {
+                if (regex.containsMatchIn(lower)) dayTokens.add(code)
+            }
+            if (dayTokens.size >= 2) {
+                return "CUSTOM:WEEKLY_DAYS:${dayTokens.joinToString(",")}"
+            }
+            if (dayTokens.size == 1) {
+                return "WEEKLY"
+            }
+        }
+
         return when {
-            lower.contains("weekday") || lower.contains("mon to fri") || lower.contains("monday to friday") -> "WEEKDAYS"
-            lower.contains("every week") || lower.contains("weekly") || lower.contains("har hafte") || clean.contains("हर हफ्ते") -> "WEEKLY"
+            lower.contains("monthly") || lower.contains("every month") || lower.contains("har mahine") ||
+                clean.contains("हर महीने") -> "MONTHLY"
+            lower.contains("every week") || lower.contains("weekly") || lower.contains("har hafte") ||
+                clean.contains("हर हफ्ते") -> "WEEKLY"
             lower.contains("every day") || lower.contains("everyday") || lower.contains("daily") ||
-                lower.contains("har roz") || lower.contains("har din") || Regex("""(?i)\broz\b""").containsMatchIn(lower) ||
-                clean.contains("रोज़") || clean.contains("हर दिन") -> "DAILY"
+                lower.contains("every morning") || lower.contains("every evening") ||
+                lower.contains("every night") || lower.contains("every afternoon") ||
+                lower.contains("har subah") || lower.contains("har sham") || lower.contains("har shaam") ||
+                lower.contains("har raat") || lower.contains("har roz") || lower.contains("har din") ||
+                Regex("""(?i)\broz\b""").containsMatchIn(lower) ||
+                clean.contains("रोज़") || clean.contains("हर दिन") ||
+                clean.contains("हर सुबह") || clean.contains("हर शाम") -> "DAILY"
             else -> "NONE"
         }
     }
@@ -492,13 +536,16 @@ object ProactiveTimeParser {
         val recurrence = parseRecurrenceRule(clean, lower)
         val parsedDateTime = parseDateTimeExpression(clean, baseTimeMillis)
 
-        // Extract clean title
+        // Extract clean title even when recurrence/time phrases appear before "to ..." or "about my ..."
         var title = clean
-            .replace(Regex("""(?i)^(?:please\s+)?(?:remind\s+me\s+(?:to|about)|set\s+(?:a\s+)?reminder\s+(?:to|for))\s+"""), "")
+            .replace(Regex("""(?i)^(?:please\s+)?(?:remind\s+me|set\s+(?:a\s+)?reminder|remind)\s+"""), "")
             .replace(Regex("""(?i)\b(?:mujhe\s+)?(.+?)\s+(?:ke\s+liye\s+)?remind\s+(?:karna|kar\s+dena)\b"""), "$1")
             .replace(Regex("""(?i)(?:(?:karne\s+)?(?:ka|ki)\s+reminder\s*(?:daal\s*do|laga\s*do|lagao|set\s*karo)|yaad\s+dilana|yaad\s+dila\s+dena|remind\s+karna|remind\s+kar\s+dena|याद\s+दिलाना|याद\s+दिला\s+देना|रिमाइंडर\s*लगाओ)"""), "")
 
         title = stripDateTimeFragments(title)
+            .replace(Regex("""(?i)^(?:about\s+my|for\s+my|to|about|for|regarding|that)\s+"""), "")
+            .trim()
+            .trim(',', '.', ':', '-', '?', '!', ' ')
         if (title.isBlank()) title = "Reminder"
 
         if (parsedDateTime == null) {
@@ -557,15 +604,18 @@ object ProactiveTimeParser {
 
     private fun stripDateTimeFragments(rawTitle: String): String {
         val cleaned = rawTitle
+            .replace(Regex("""(?i)\b(?:every|har)\s+\d{1,3}\s+(?:days?|hours?|hrs?|weeks?|months?|din|ghante|hafte|mahine)\b"""), "")
+            .replace(Regex("""(?i)\b(?:every|har)\s+(?:(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thurs|fri|sat|sun|somwar|mangalwar|budhwar|guruwar|shukrawar|shaniwar|raviwar)(?:\s*(?:,|and|&)\s*)?)+\b"""), "")
+            .replace(Regex("""(?i)\b(?:every|har)\s+(?:morning|evening|night|afternoon|day|week|month|weekdays?|subah|sham|shaam|raat|roz|din|hafte|mahine)\b"""), "")
             .replace(Regex("""(?i)\b(?:on|at|by|for|ko)\s+(?:today|tomorrow|yesterday|aaj|kal|parso|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)\b"""), "")
-            .replace(Regex("""(?i)\b(?:today|tomorrow|yesterday|aaj|kal|parso|tonight|subah|sham|shaam|raat|dopahar|morning|evening|night|afternoon|daily|everyday|every\s+day|weekly|every\s+week|weekdays|har\s+roz|roz|mujhe|ke\s+liye)\b"""), "")
+            .replace(Regex("""(?i)\b(?:today|tomorrow|yesterday|aaj|kal|parso|tonight|subah|sham|shaam|raat|dopahar|morning|evening|night|afternoon|daily|everyday|every\s+day|weekly|monthly|every\s+month|weekdays|har\s+roz|roz|mujhe|ke\s+liye)\b"""), "")
             .replace(Regex("""(?i)\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|somwar|mangalwar|budhwar|guruwar|shukrawar|shaniwar|raviwar)\b"""), "")
-            .replace(Regex("""(कल|आज|परसों|सुबह|शाम|रात|दोपहर|मुझे|के लिए|रोज़|हर दिन)"""), "")
+            .replace(Regex("""(कल|आज|परसों|सुबह|शाम|रात|दोपहर|मुझे|के लिए|रोज़|हर दिन|हर सुबह|हर शाम|हर महीने)"""), "")
             .replace(Regex("""(?i)(?:at|by|for|ko)?\s*\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|baje|बजे)\b"""), "")
             .replace(Regex("""(?i)\b(?:at|on|ko)\s+\d{1,2}(?::\d{2})?\b"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim()
-            .trim(',', '.', ':', '-', ' ')
+            .trim(',', '.', ':', '-', '?', '!', ' ')
         return cleaned
     }
 }

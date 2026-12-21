@@ -117,6 +117,15 @@ class TextToSpeechService(
     private val _lastPlaybackStatus = MutableStateFlow("Ready for voice output")
     val lastPlaybackStatus: StateFlow<String> = _lastPlaybackStatus.asStateFlow()
 
+    private val _lastPlaybackError = MutableStateFlow<String?>(null)
+    val lastPlaybackError: StateFlow<String?> = _lastPlaybackError.asStateFlow()
+
+    private val _selectedVoiceId = MutableStateFlow("System Default")
+    val selectedVoiceId: StateFlow<String> = _selectedVoiceId.asStateFlow()
+
+    private val _selectedLanguageTag = MutableStateFlow("en-IN")
+    val selectedLanguageTag: StateFlow<String> = _selectedLanguageTag.asStateFlow()
+
     private val _audioOutputRoute = MutableStateFlow("Phone Speaker")
     val audioOutputRoute: StateFlow<String> = _audioOutputRoute.asStateFlow()
 
@@ -379,51 +388,11 @@ class TextToSpeechService(
         }
 
         /**
-         * Splits long explanations into natural sentence/paragraph speech chunks for responsive
-         * pacing when exceeding Android TTS input bounds.
+         * Splits long explanations into natural abbreviation-safe sentence/clause speech chunks
+         * for responsive pacing when exceeding Android TTS input bounds.
          */
         fun splitIntoNaturalSpeechChunks(speechText: String, maxChunkChars: Int = 240): List<String> {
-            val trimmed = speechText.trim()
-            if (trimmed.isEmpty()) return emptyList()
-            if (trimmed.length <= maxChunkChars) return listOf(trimmed)
-
-            val chunks = mutableListOf<String>()
-            val sentences = trimmed.split(Regex("""(?<=[.!?।])\s+"""))
-            val current = StringBuilder()
-
-            for (sentence in sentences) {
-                val s = sentence.trim()
-                if (s.isEmpty()) continue
-                if (current.isEmpty()) {
-                    if (s.length <= maxChunkChars) {
-                        current.append(s)
-                    } else {
-                        // Break long single sentence at commas/clauses cleanly
-                        val clauses = s.split(Regex("""(?<=[,;:])\s+"""))
-                        for (clause in clauses) {
-                            if (current.isEmpty()) {
-                                current.append(clause)
-                            } else if (current.length + 1 + clause.length <= maxChunkChars) {
-                                current.append(' ').append(clause)
-                            } else {
-                                chunks.add(current.toString().trim())
-                                current.setLength(0)
-                                current.append(clause)
-                            }
-                        }
-                    }
-                } else if (current.length + 1 + s.length <= maxChunkChars) {
-                    current.append(' ').append(s)
-                } else {
-                    chunks.add(current.toString().trim())
-                    current.setLength(0)
-                    current.append(s)
-                }
-            }
-            if (current.isNotEmpty()) {
-                chunks.add(current.toString().trim())
-            }
-            return chunks
+            return NaturalSpeechPreparer.chunkForSpeech(speechText = speechText, maxChunkChars = maxChunkChars)
         }
 
         /**
@@ -514,6 +483,7 @@ class TextToSpeechService(
                     _engineInitState.value = TtsInitState.FAILED
                     _deviceIsSpeaking.value = false
                     _lastPlaybackStatus.value = "Device TTS initialization timed out"
+                    _lastPlaybackError.value = "TTS initialization timed out"
                     _statusNotice.value = "Speech engine took too long to respond. Check Android Text-to-Speech settings."
                     val pending = pendingSpeechItem
                     pendingSpeechItem = null
@@ -538,6 +508,7 @@ class TextToSpeechService(
                         if (status == TextToSpeech.SUCCESS) {
                             isInitialized = true
                             _engineInitState.value = TtsInitState.READY
+                            _lastPlaybackError.value = null
 
                             try {
                                 val def = tts?.getDefaultEngine() ?: "Default"
@@ -574,6 +545,7 @@ class TextToSpeechService(
                             _engineInitState.value = TtsInitState.FAILED
                             _deviceIsSpeaking.value = false
                             _lastPlaybackStatus.value = "Device TTS initialization error ($status)"
+                            _lastPlaybackError.value = "TTS initialization failed ($status)"
                             _statusNotice.value = "Speech engine failed to initialize (status $status). Check Android Text-to-Speech settings."
                             val pending = pendingSpeechItem
                             pendingSpeechItem = null
@@ -599,6 +571,7 @@ class TextToSpeechService(
                 _engineInitState.value = TtsInitState.FAILED
                 _deviceIsSpeaking.value = false
                 _lastPlaybackStatus.value = "Initialization exception: ${e.message}"
+                _lastPlaybackError.value = e.message ?: "TTS initialization exception"
                 _statusNotice.value = "TTS startup error: ${e.message ?: "Unavailable"}"
                 val pending = pendingSpeechItem
                 pendingSpeechItem = null
@@ -621,6 +594,7 @@ class TextToSpeechService(
                     cb.started = true
                     cb.startWatchdog?.let { mainHandler.removeCallbacks(it) }
                     _deviceIsSpeaking.value = true
+                    _lastPlaybackError.value = null
                     _lastPlaybackStatus.value = "Yuzin is speaking (${_audioOutputRoute.value})..."
                     if (cb.isFirstChunk) {
                         cb.onStart?.invoke()
@@ -643,6 +617,7 @@ class TextToSpeechService(
 
                     activeChunkSession = null
                     _deviceIsSpeaking.value = false
+                    _lastPlaybackError.value = null
                     _lastPlaybackStatus.value = "Finished speaking"
                     _playbackTelemetry.value = _playbackTelemetry.value.copy(
                         wasInterrupted = false,
@@ -683,6 +658,7 @@ class TextToSpeechService(
                     activeChunkSession = null
                     _deviceIsSpeaking.value = false
                     _lastPlaybackStatus.value = "Playback error"
+                    _lastPlaybackError.value = "Playback error"
                     _playbackTelemetry.value = _playbackTelemetry.value.copy(
                         wasInterrupted = false,
                         lastOutcome = "ERROR"
@@ -712,6 +688,7 @@ class TextToSpeechService(
                         else -> "Playback error (code $errorCode)"
                     }
                     _lastPlaybackStatus.value = errorMsg
+                    _lastPlaybackError.value = errorMsg
                     if (errorCode == TextToSpeech.ERROR_NOT_INSTALLED_YET) {
                         _statusNotice.value = "Voice data not yet installed. Download voice data in Android TTS settings."
                     }
@@ -795,54 +772,7 @@ class TextToSpeechService(
      * - Preserves sentence and clause punctuation for natural TTS prosody
      */
     fun cleanTextForSpeech(raw: String): String {
-        var text = raw.replace("\r\n", "\n")
-        text = text.replace(Regex("""\[MEMORY:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""\[Research Notice:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""\[Verification Caveat:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""\[Note:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
-        // Strip citation indices / academic markers like [1], [2, 3], [Source 1], [Doc 2], 【1】
-        text = text.replace(Regex("""\[\s*(?:(?:source|ref|citation|doc)\s*)?\d+(?:\s*,\s*\d+)*\s*]""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""【[^】]+】"""), "")
-        text = text.replace(Regex("""```[\s\S]*?```"""), " Code snippet omitted. ")
-        text = text.replace(Regex("""`([^`]+)`"""), "$1")
-        text = text.replace(Regex("""\[([^\]]+)\]\((https?://[^\)]+)\)"""), "$1")
-        text = text.replace(Regex("""~~([^~]+)~~"""), "$1")
-        text = text.replace(Regex("""\*{1,3}([^*]+)\*{1,3}"""), "$1")
-        text = text.replace(Regex("""_{1,3}([^_]+)_{1,3}"""), "$1")
-        text = text.replace(Regex("""(?m)^>\s*"""), "")
-        text = text.replace(Regex("""(?m)^[-*_]{3,}\s*$"""), "")
-        text = text.replace(Regex("""(?m)^#{1,6}\s*(.+)$""")) { m ->
-            val line = m.groupValues[1].trim()
-            if (line.endsWith(".") || line.endsWith(":") || line.endsWith("?") || line.endsWith("!")) line else "$line."
-        }
-        text = text.replace(Regex("""(?m)^\s*[\*\-\•]\s+"""), "")
-        text = text.replace(Regex("""(?m)^\s*\d+\.\s+"""), "")
-        text = text.replace(Regex("""https?://\S+"""), "")
-        text = text.replace(Regex("""\bwww\.\S+""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""\s*\|\s*"""), ", ")
-        text = text.replace(Regex("[\uD83C-\uDBFF\uDC00-\uDFFF]+"), "")
-
-        // Expand common written symbols and abbreviations for spoken naturalness
-        text = text.replace(Regex("""\be\.g\.?,?\s*""", RegexOption.IGNORE_CASE), "for example, ")
-        text = text.replace(Regex("""\bi\.e\.?,?\s*""", RegexOption.IGNORE_CASE), "that is, ")
-        text = text.replace(Regex("""\bvs\.?\b""", RegexOption.IGNORE_CASE), "versus")
-        text = text.replace(Regex("""\bapprox\.?\b""", RegexOption.IGNORE_CASE), "approximately")
-        text = text.replace(Regex("""\betc\.?\b""", RegexOption.IGNORE_CASE), "etcetera")
-        text = text.replace("°C", " degrees Celsius")
-        text = text.replace("°F", " degrees Fahrenheit")
-        text = text.replace(Regex("""(\d)\s*%"""), "$1 percent")
-        text = text.replace(Regex("""₹\s*(\d+(?:[.,]\d+)?)"""), "$1 rupees")
-        text = text.replace(Regex("""\s+&\s+"""), " and ")
-        text = text.replace("km/h", "kilometers per hour")
-        text = text.replace("km/s", "kilometers per second")
-
-        // Preserve natural pauses at line breaks rather than smashing lines together
-        text = text.replace(Regex("""([.!?।:])\s*\n+"""), "$1 ")
-        text = text.replace(Regex("""\n{2,}"""), ". ")
-        text = text.replace(Regex("""\n+"""), ", ")
-        text = text.replace(Regex("""\s*,\s*\."""), ".")
-        text = text.replace(Regex("""\s{2,}"""), " ").trim()
-        return text
+        return NaturalSpeechPreparer.cleanForSpeech(raw, stripRepetitiveIntro = true)
     }
 
     fun hasDevanagari(text: String): Boolean {
@@ -1018,8 +948,12 @@ class TextToSpeechService(
                 try {
                     tts?.setVoice(selectedVoice)
                 } catch (_: Exception) {}
+                _selectedVoiceId.value = selectedVoice.name
+                _selectedLanguageTag.value = selectedVoice.locale.toLanguageTag()
                 _activeVoiceQualityLabel.value = formatVoiceQualityLabel(selectedVoice)
             } else {
+                _selectedVoiceId.value = "System Default"
+                _selectedLanguageTag.value = targetLocale.toLanguageTag()
                 _activeVoiceQualityLabel.value = "System Default (${targetLocale.toLanguageTag()})"
             }
 
@@ -1029,7 +963,7 @@ class TextToSpeechService(
             tts?.setSpeechRate(finalSpeed)
             tts?.setPitch(finalPitch)
 
-            val chunks = splitIntoNaturalSpeechChunks(speechText, maxChunkChars = 320)
+            val chunks = splitIntoNaturalSpeechChunks(speechText, maxChunkChars = 260)
                 .ifEmpty { listOf(speechText) }
             val sessionId = speakSessionGenerator.incrementAndGet()
             activeSpeakSessionId = sessionId
@@ -1059,6 +993,7 @@ class TextToSpeechService(
             abandonAudioFocus()
             val failMsg = "Device TTS exception: ${e.message}"
             _lastPlaybackStatus.value = failMsg
+            _lastPlaybackError.value = failMsg
             _playbackTelemetry.value = _playbackTelemetry.value.copy(lastOutcome = "EXCEPTION")
             onError?.invoke(failMsg)
         }

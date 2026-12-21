@@ -1,0 +1,61 @@
+"""Phase 46 Personalization & Proactive Assistance (pure Python stdlib)."""
+
+from .engine import PersonalizationEngine, build_phase46_capability_registry
+from .models import (
+    AdaptiveCommunicationPlan,
+    GoalHabitKind,
+    GoalHabitRecord,
+    GoalHabitStatus,
+    GovernedProactiveSuggestion,
+    GovernedSuggestionCategory,
+    MemoryEntryAdapter,
+    PersonalizationDiagnosticsSnapshot,
+    PersonalizationEvalCaseResult,
+    PersonalizationEvalReport,
+    PersonalizationFeedbackEvent,
+    PersonalizationFeedbackKind,
+    PersonalizedRecallResult,
+    PreferenceCategory,
+    PreferenceProvenance,
+    PreferenceUpdateOutcome,
+    ProactiveGovernancePrefs,
+    SuggestionActionRisk,
+    TemporaryTurnOverride,
+    UserPreferenceRecord,
+)
+from .preferences import build_communication_plan, evaluate_preference_update, expire_outdated, extract_temporary_override
+from .proactive import generate_governed_suggestions, is_quiet_hour
+from .recall_feedback import apply_feedback, rank_memories
+
+__all__ = [
+    "AdaptiveCommunicationPlan",
+    "GoalHabitKind",
+    "GoalHabitRecord",
+    "GoalHabitStatus",
+    "GovernedProactiveSuggestion",
+    "GovernedSuggestionCategory",
+    "MemoryEntryAdapter",
+    "PersonalizationDiagnosticsSnapshot",
+    "PersonalizationEngine",
+    "PersonalizationEvalCaseResult",
+    "PersonalizationEvalReport",
+    "PersonalizationFeedbackEvent",
+    "PersonalizationFeedbackKind",
+    "PersonalizedRecallResult",
+    "PreferenceCategory",
+    "PreferenceProvenance",
+    "PreferenceUpdateOutcome",
+    "ProactiveGovernancePrefs",
+    "SuggestionActionRisk",
+    "TemporaryTurnOverride",
+    "UserPreferenceRecord",
+    "apply_feedback",
+    "build_communication_plan",
+    "build_phase46_capability_registry",
+    "evaluate_preference_update",
+    "expire_outdated",
+    "extract_temporary_override",
+    "generate_governed_suggestions",
+    "is_quiet_hour",
+    "rank_memories",
+]

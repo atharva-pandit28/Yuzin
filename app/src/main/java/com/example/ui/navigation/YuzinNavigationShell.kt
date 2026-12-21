@@ -97,6 +97,7 @@ import kotlinx.coroutines.launch
 
 enum class YuzinDestination(val route: String) {
     CHAT("chat"),
+    ASSISTANT("assistant"),
     ACTIONS("actions"),
     MEMORIES("memories"),
     PERSONALITY("personality"),
@@ -122,7 +123,7 @@ enum class YuzinDestination(val route: String) {
     SIGN_IN("sign_in");
 
     fun isTopLevelCompanionDestination(): Boolean =
-        this == CHAT || this == ACTIONS || this == MEMORIES || this == VOICE || this == PERSONALITY || this == SETTINGS || this == PRIVACY
+        this == CHAT || this == ASSISTANT || this == ACTIONS || this == MEMORIES || this == VOICE || this == PERSONALITY || this == SETTINGS || this == PRIVACY
 }
 
 @Composable
@@ -603,6 +604,13 @@ private fun YuzinNavHost(
                 onBack = onNavigateBack,
                 onNavigateToPrivacy = { onNavigateTo(YuzinDestination.PRIVACY) },
                 onNavigateToAdvancedStudio = { onNavigateTo(YuzinDestination.ADVANCED_STUDIO) }
+            )
+        }
+        composable(YuzinDestination.ASSISTANT.route) {
+            com.example.ui.screens.assistant.PersonalAssistantScreen(
+                viewModel = viewModel,
+                onBack = onNavigateBack,
+                onNavigateToActions = { onNavigateTo(YuzinDestination.ACTIONS) }
             )
         }
         composable(YuzinDestination.ACTIONS.route) {

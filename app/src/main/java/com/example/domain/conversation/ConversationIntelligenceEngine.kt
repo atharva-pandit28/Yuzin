@@ -49,15 +49,10 @@ class ConversationIntelligenceEngine(
     }
 
     fun formatForSpokenOutput(rawReply: String, maxSentences: Int = 4): String {
-        val clean = rawReply
-            .replace(Regex("""```[\s\S]*?```"""), " code snippet ")
-            .replace(Regex("""[*_`#>]"""), "")
-            .replace(Regex("""\[([^\]]+)\]\([^\)]+\)"""), "$1")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        if (clean.isEmpty()) return ""
-        val sentences = clean.split(Regex("""(?<=[.!?।])\s+""")).filter { it.isNotBlank() }
-        return if (sentences.size <= maxSentences) clean else sentences.take(maxSentences).joinToString(" ")
+        return com.example.domain.speech.NaturalSpeechPreparer.prepareForSpeech(
+            rawReply = rawReply,
+            maxSentencesOverride = maxSentences
+        )
     }
 
     fun recordUserEmotionCorrection(

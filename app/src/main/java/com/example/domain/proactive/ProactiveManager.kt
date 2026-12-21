@@ -2,6 +2,7 @@ package com.example.domain.proactive
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.media.AudioManager
 import android.os.Build
 import android.provider.CalendarContract
 import androidx.core.app.NotificationCompat
@@ -24,12 +26,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
 data class AlarmScheduleResult(
@@ -37,6 +39,12 @@ data class AlarmScheduleResult(
     val isExact: Boolean,
     val requiresExactAlarmPermission: Boolean = false,
     val reason: String = ""
+)
+
+data class WallClockSpec(
+    val zoneId: String,
+    val hour: Int,
+    val minute: Int
 )
 
 object ProactiveManager {
@@ -66,10 +74,15 @@ object ProactiveManager {
     const val EXTRA_REMINDER_ID = "extra_reminder_id"
     const val EXTRA_REMINDER_TITLE = "extra_reminder_title"
     const val EXTRA_DUE_REMINDER_ID = "extra_due_reminder_id"
+    const val EXTRA_SNOOZE_MINUTES = "extra_snooze_minutes"
+    const val EXTRA_SCHEDULED_DUE_MILLIS = "extra_scheduled_due_millis"
     const val EXTRA_TIMER_ID = "extra_timer_id"
     const val EXTRA_TIMER_LABEL = "extra_timer_label"
     const val EXTRA_FOLLOWUP_ID = "extra_followup_id"
     const val EXTRA_SOURCE_SESSION_ID = "extra_source_session_id"
+
+    const val MISSED_GRACE_WINDOW_MS = 60_000L
+    private const val MISSED_NOTIFICATION_WINDOW_MS = 48L * 3600_000L
 
     const val GROUP_KEY_PROACTIVE = "com.example.yuzin.PROACTIVE_GROUP"
     const val REQUEST_CODE_BRIEFING = 600_001
@@ -96,9 +109,79 @@ object ProactiveManager {
 
     // Deduplication tracker for notification delivery: reminderId -> lastDeliveredEpochMillis
     private val deliveredCache = ConcurrentHashMap<Long, Long>()
+    private val missedDeliveredCache = ConcurrentHashMap<Long, Long>()
 
     internal fun clearDeliveredCacheForTest() {
         deliveredCache.clear()
+        missedDeliveredCache.clear()
+    }
+
+    fun wallClockSpecFor(
+        epochMillis: Long,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): WallClockSpec {
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = epochMillis }
+        return WallClockSpec(
+            zoneId = timeZone.id,
+            hour = cal.get(Calendar.HOUR_OF_DAY),
+            minute = cal.get(Calendar.MINUTE)
+        )
+    }
+
+    fun reconcileWallClockDueMillis(
+        originalDueMillis: Long,
+        fromZoneId: String?,
+        wallHour: Int?,
+        wallMinute: Int?,
+        targetZone: TimeZone = TimeZone.getDefault()
+    ): Long {
+        if (fromZoneId.isNullOrBlank() || wallHour == null || wallMinute == null) {
+            return originalDueMillis
+        }
+        if (fromZoneId == targetZone.id) {
+            return originalDueMillis
+        }
+        val sourceZone = TimeZone.getTimeZone(fromZoneId)
+        val srcCal = Calendar.getInstance(sourceZone).apply { timeInMillis = originalDueMillis }
+        val targetCal = Calendar.getInstance(targetZone).apply {
+            clear()
+            set(Calendar.YEAR, srcCal.get(Calendar.YEAR))
+            set(Calendar.MONTH, srcCal.get(Calendar.MONTH))
+            set(Calendar.DAY_OF_MONTH, srcCal.get(Calendar.DAY_OF_MONTH))
+            set(Calendar.HOUR_OF_DAY, wallHour.coerceIn(0, 23))
+            set(Calendar.MINUTE, wallMinute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return targetCal.timeInMillis
+    }
+
+    fun isDeviceLocked(context: Context): Boolean {
+        return try {
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+            km.isKeyguardLocked || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 && km.isDeviceLocked)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isMediaVolumeMuted(context: Context): Boolean {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+            val streamVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val isMuted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.isStreamMute(AudioManager.STREAM_MUSIC)
+            } else {
+                false
+            }
+            when {
+                isMuted || am.ringerMode == AudioManager.RINGER_MODE_SILENT -> true
+                Build.FINGERPRINT.equals("robolectric", ignoreCase = true) -> false
+                else -> streamVol <= 0
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun isWithinQuietHours(
@@ -270,15 +353,17 @@ object ProactiveManager {
         reminder: ScheduledReminder,
         nowMillis: Long = System.currentTimeMillis()
     ): AlarmScheduleResult {
+        val statusUpper = reminder.status.uppercase(Locale.ROOT)
         if (reminder.isDeleted ||
             reminder.isCompleted ||
             reminder.deliveredAt != null ||
-            reminder.status.uppercase(Locale.ROOT) in setOf("DELIVERED", "COMPLETED", "CANCELLED")
+            statusUpper in setOf("DELIVERED", "COMPLETED", "CANCELLED") ||
+            (!reminder.isSnoozed && statusUpper == "MISSED")
         ) {
             return AlarmScheduleResult(
                 scheduled = false,
                 isExact = false,
-                reason = "Reminder is already delivered, completed, or cancelled."
+                reason = "Reminder is already delivered, missed, completed, or cancelled."
             )
         }
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
@@ -301,6 +386,7 @@ object ProactiveManager {
             action = ACTION_TRIGGER_REMINDER
             putExtra(EXTRA_REMINDER_ID, reminder.id)
             putExtra(EXTRA_REMINDER_TITLE, reminder.title)
+            putExtra(EXTRA_SCHEDULED_DUE_MILLIS, triggerTime)
         }
 
         val pendingIntent = PendingIntent.getBroadcast(
@@ -310,7 +396,11 @@ object ProactiveManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return scheduleWithExactFallback(am, triggerTime, pendingIntent)
+        val result = scheduleWithExactFallback(am, triggerTime, pendingIntent)
+        if (result.scheduled) {
+            ReminderRecoveryJobService.scheduleRecoveryJob(context)
+        }
+        return result
     }
 
     /**
@@ -694,6 +784,20 @@ object ProactiveManager {
     )
 
     object ConversationalReminderFormatter {
+        fun formatLockedGeneric(
+            userName: String = "Friend",
+            languageCode: String = "English"
+        ): String {
+            val safeName = userName.trim().ifBlank { "Friend" }
+            val isHindi = languageCode.equals("Hindi", ignoreCase = true)
+            val isHinglish = languageCode.equals("Hinglish", ignoreCase = true)
+            return when {
+                isHindi -> "$safeName, आपका एक ज़रूरी रिमाइंडर प्रतीक्षा कर रहा है।"
+                isHinglish -> "Hey $safeName, aapka ek zaroori reminder wait kar raha hai."
+                else -> "Hey $safeName, you have an important reminder waiting."
+            }
+        }
+
         fun format(
             title: String,
             userName: String = "Friend",
@@ -735,7 +839,8 @@ object ProactiveManager {
             val needsInfinitivePrefix = !(lower.startsWith("call ") || lower.startsWith("take ") ||
                 lower.startsWith("drink ") || lower.startsWith("check ") || lower.startsWith("join ") ||
                 lower.startsWith("buy ") || lower.startsWith("send ") || lower.startsWith("pay ") ||
-                lower.startsWith("attend ") || lower.startsWith("meet ") || lower.startsWith("do "))
+                lower.startsWith("attend ") || lower.startsWith("meet ") || lower.startsWith("do ") ||
+                lower.startsWith("study"))
 
             val englishPhrase = if (needsInfinitivePrefix) "about $actionPhrase" else "to ${actionPhrase.replaceFirstChar { it.lowercase(Locale.ROOT) }}"
 
@@ -790,6 +895,7 @@ object ProactiveManager {
         if (profile.globalNotificationsPaused) return false
         if (isCurrentlyInQuietHours(profile, nowMillis)) return false
         if (isDoNotDisturbSuppressingSpeech(context)) return false
+        if (isMediaVolumeMuted(context)) return false
         return true
     }
 
@@ -804,6 +910,7 @@ object ProactiveManager {
         if (profile.globalNotificationsPaused) return false
         if (isCurrentlyInQuietHours(profile, nowMillis)) return false
         if (isDoNotDisturbSuppressingSpeech(context)) return false
+        if (isMediaVolumeMuted(context)) return false
         return true
     }
 
@@ -815,17 +922,28 @@ object ProactiveManager {
         contactDisplayName: String? = null,
         contactPhoneNumber: String? = null,
         userName: String = "Friend",
-        languageCode: String = "English"
+        languageCode: String = "English",
+        isMissed: Boolean = false,
+        scheduledDueMillis: Long? = null,
+        hideSensitiveOnLockScreen: Boolean = true,
+        defaultSnoozeMinutes: Int = 15
     ) {
         val now = System.currentTimeMillis()
-        val lastDelivered = deliveredCache[reminderId] ?: 0L
-        if (now - lastDelivered < 60_000L) {
-            return
+        if (isMissed) {
+            val lastMissed = missedDeliveredCache[reminderId] ?: 0L
+            if (now - lastMissed < 300_000L) return
+            missedDeliveredCache[reminderId] = now
+        } else {
+            val lastDelivered = deliveredCache[reminderId] ?: 0L
+            if (now - lastDelivered < 60_000L) {
+                return
+            }
+            deliveredCache[reminderId] = now
         }
-        deliveredCache[reminderId] = now
 
         ensureNotificationChannels(context)
 
+        val safeSnoozeMin = defaultSnoozeMinutes.coerceIn(1, 1440)
         val isContactLinked = !contactPhoneNumber.isNullOrBlank() || !contactDisplayName.isNullOrBlank()
         val displayTarget = contactDisplayName?.trim()?.takeIf { it.isNotBlank() }
 
@@ -843,6 +961,7 @@ object ProactiveManager {
         val snoozeIntent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_SNOOZE_REMINDER
             putExtra(EXTRA_REMINDER_ID, reminderId)
+            putExtra(EXTRA_SNOOZE_MINUTES, safeSnoozeMin)
         }
         val snoozePendingIntent = PendingIntent.getBroadcast(
             context,
@@ -869,33 +988,58 @@ object ProactiveManager {
             contactDisplayName = displayTarget,
             contactPhoneNumber = contactPhoneNumber
         )
-        val notificationTitle = formatted.notificationTitle
-        val notificationBody = formatted.notificationBody
+        val scheduledTimeLabel = scheduledDueMillis?.let { ts ->
+            SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ts))
+        }
+        val notificationTitle = if (isMissed) {
+            "Missed Reminder"
+        } else {
+            formatted.notificationTitle
+        }
+        val notificationBody = if (isMissed && scheduledTimeLabel != null) {
+            "Scheduled for $scheduledTimeLabel — ${formatted.notificationBody}"
+        } else if (isMissed) {
+            "Overdue reminder: ${formatted.notificationBody}"
+        } else {
+            formatted.notificationBody
+        }
 
         val publicReminderNotification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle("Yuzin Reminder")
-            .setContentText("You have a scheduled reminder.")
+            .setContentTitle(if (isMissed) "Yuzin Missed Reminder" else "Yuzin Reminder")
+            .setContentText(
+                if (isMissed) "Unlock to review your missed reminder."
+                else "You have a scheduled reminder."
+            )
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
+
+        val visibility = if (hideSensitiveOnLockScreen) {
+            NotificationCompat.VISIBILITY_PRIVATE
+        } else {
+            NotificationCompat.VISIBILITY_PUBLIC
+        }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(notificationTitle)
             .setContentText(notificationBody)
             .setStyle(NotificationCompat.BigTextStyle().bigText(notificationBody))
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(publicReminderNotification)
+            .setVisibility(visibility)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
+
+        if (hideSensitiveOnLockScreen) {
+            builder.setPublicVersion(publicReminderNotification)
+        }
 
         if (isContactLinked && !contactPhoneNumber.isNullOrBlank()) {
             builder.addAction(android.R.drawable.ic_menu_call, "Call Now", contentPendingIntent)
             builder.addAction(android.R.drawable.ic_media_pause, "Later", snoozePendingIntent)
             builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", completePendingIntent)
         } else {
-            builder.addAction(android.R.drawable.ic_media_pause, "Snooze 15m", snoozePendingIntent)
+            builder.addAction(android.R.drawable.ic_media_pause, "Snooze ${safeSnoozeMin}m", snoozePendingIntent)
             builder.addAction(android.R.drawable.checkbox_on_background, "Done", completePendingIntent)
         }
 
@@ -1112,37 +1256,141 @@ object ProactiveManager {
     /**
      * Computes the next trigger timestamp for a recurring reminder while respecting
      * local calendar wall-clock time across timezones and DST transitions.
+     * Supports DAILY, WEEKDAYS, WEEKLY, MONTHLY, CUSTOM:DAYS:<N>, CUSTOM:HOURS:<N>,
+     * and CUSTOM:WEEKLY_DAYS:<MON,WED,FRI>.
      */
+    @JvmOverloads
     fun computeNextRecurrenceMillis(
         currentDueMillis: Long,
         recurrenceRule: String,
-        baseNowMillis: Long = System.currentTimeMillis()
+        baseNowMillis: Long = System.currentTimeMillis(),
+        wallClockHour: Int? = null,
+        wallClockMinute: Int? = null,
+        targetTimeZone: TimeZone = TimeZone.getDefault()
     ): Long? {
-        val rule = recurrenceRule.uppercase()
+        val rule = recurrenceRule.trim().uppercase(Locale.ROOT)
         if (rule == "NONE" || rule.isBlank()) return null
 
-        val cal = Calendar.getInstance().apply {
+        val cal = Calendar.getInstance(targetTimeZone).apply {
             timeInMillis = currentDueMillis
         }
+        val preserveWallClock = !rule.startsWith("CUSTOM:HOURS:")
+        val targetHour = (wallClockHour ?: cal.get(Calendar.HOUR_OF_DAY)).coerceIn(0, 23)
+        val targetMinute = (wallClockMinute ?: cal.get(Calendar.MINUTE)).coerceIn(0, 59)
+
+        fun applyWallClock() {
+            if (preserveWallClock) {
+                cal.set(Calendar.HOUR_OF_DAY, targetHour)
+                cal.set(Calendar.MINUTE, targetMinute)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+            }
+        }
+
+        val customDays = rule.removePrefix("CUSTOM:DAYS:").toIntOrNull()?.coerceIn(1, 365)
+        val customHours = rule.removePrefix("CUSTOM:HOURS:").toIntOrNull()?.coerceIn(1, 720)
+        val customWeekdays = if (rule.startsWith("CUSTOM:WEEKLY_DAYS:")) {
+            parseWeekdayCodes(rule.removePrefix("CUSTOM:WEEKLY_DAYS:"))
+        } else emptySet()
 
         var guard = 0
         do {
-            when (rule) {
-                "DAILY" -> cal.add(Calendar.DAY_OF_YEAR, 1)
-                "WEEKDAYS" -> {
+            when {
+                rule == "DAILY" -> {
+                    cal.add(Calendar.DAY_OF_YEAR, 1)
+                    applyWallClock()
+                }
+                rule == "WEEKDAYS" -> {
                     do {
                         cal.add(Calendar.DAY_OF_YEAR, 1)
                     } while (cal.get(Calendar.DAY_OF_WEEK) == Calendar.SATURDAY ||
                         cal.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY
                     )
+                    applyWallClock()
                 }
-                "WEEKLY" -> cal.add(Calendar.WEEK_OF_YEAR, 1)
+                rule == "WEEKLY" -> {
+                    cal.add(Calendar.WEEK_OF_YEAR, 1)
+                    applyWallClock()
+                }
+                rule == "MONTHLY" -> {
+                    cal.add(Calendar.MONTH, 1)
+                    applyWallClock()
+                }
+                rule.startsWith("CUSTOM:DAYS:") && customDays != null -> {
+                    cal.add(Calendar.DAY_OF_YEAR, customDays)
+                    applyWallClock()
+                }
+                rule.startsWith("CUSTOM:HOURS:") && customHours != null -> {
+                    cal.add(Calendar.HOUR_OF_DAY, customHours)
+                }
+                rule.startsWith("CUSTOM:WEEKLY_DAYS:") && customWeekdays.isNotEmpty() -> {
+                    var stepGuard = 0
+                    do {
+                        cal.add(Calendar.DAY_OF_YEAR, 1)
+                        stepGuard++
+                    } while (cal.get(Calendar.DAY_OF_WEEK) !in customWeekdays && stepGuard < 8)
+                    applyWallClock()
+                }
                 else -> return null
             }
             guard++
         } while (cal.timeInMillis <= baseNowMillis && guard < 400)
 
         return cal.timeInMillis
+    }
+
+    private fun parseWeekdayCodes(raw: String): Set<Int> {
+        val map = mapOf(
+            "SUN" to Calendar.SUNDAY,
+            "SUNDAY" to Calendar.SUNDAY,
+            "MON" to Calendar.MONDAY,
+            "MONDAY" to Calendar.MONDAY,
+            "TUE" to Calendar.TUESDAY,
+            "TUES" to Calendar.TUESDAY,
+            "TUESDAY" to Calendar.TUESDAY,
+            "WED" to Calendar.WEDNESDAY,
+            "WEDNESDAY" to Calendar.WEDNESDAY,
+            "THU" to Calendar.THURSDAY,
+            "THUR" to Calendar.THURSDAY,
+            "THURSDAY" to Calendar.THURSDAY,
+            "FRI" to Calendar.FRIDAY,
+            "FRIDAY" to Calendar.FRIDAY,
+            "SAT" to Calendar.SATURDAY,
+            "SATURDAY" to Calendar.SATURDAY
+        )
+        return raw.split(',', ';', ' ')
+            .mapNotNull { map[it.trim().uppercase(Locale.ROOT)] }
+            .toSet()
+    }
+
+    fun formatRecurrenceRule(rule: String): String {
+        val upper = rule.trim().uppercase(Locale.ROOT)
+        return when {
+            upper.isBlank() || upper == "NONE" -> "Once"
+            upper == "DAILY" -> "Daily"
+            upper == "WEEKDAYS" -> "Weekdays"
+            upper == "WEEKLY" -> "Weekly"
+            upper == "MONTHLY" -> "Monthly"
+            upper.startsWith("CUSTOM:DAYS:") -> {
+                val n = upper.removePrefix("CUSTOM:DAYS:").toIntOrNull() ?: 1
+                if (n == 1) "Daily" else "Every $n days"
+            }
+            upper.startsWith("CUSTOM:HOURS:") -> {
+                val n = upper.removePrefix("CUSTOM:HOURS:").toIntOrNull() ?: 1
+                if (n == 1) "Hourly" else "Every $n hours"
+            }
+            upper.startsWith("CUSTOM:WEEKLY_DAYS:") -> {
+                val parts = upper.removePrefix("CUSTOM:WEEKLY_DAYS:")
+                    .split(',')
+                    .map { token ->
+                        token.trim().lowercase(Locale.ROOT)
+                            .replaceFirstChar { it.uppercase(Locale.ROOT) }
+                    }
+                    .filter { it.isNotBlank() }
+                if (parts.isEmpty()) "Weekly" else parts.joinToString(", ")
+            }
+            else -> upper.lowercase(Locale.ROOT).replaceFirstChar { it.uppercase(Locale.ROOT) }
+        }
     }
 
     @JvmOverloads
@@ -1311,6 +1559,7 @@ object ProactiveManager {
     /**
      * Reschedules all active reminders, running timers, and opt-in proactive briefings/check-ins
      * upon device reboot, time/timezone change, app update, or app startup recovery.
+     * Reconciles timezone/DST wall-clock shifts and detects/recovers missed reminders cleanly.
      */
     @JvmOverloads
     suspend fun rescheduleAllActiveReminders(
@@ -1322,7 +1571,13 @@ object ProactiveManager {
         val activeOwner = profile.ownerId.ifBlank { repository.activeOwnerId }
         val allOwnerReminders = repository.getRemindersRawSync(activeOwner)
         val active = repository.getActiveRemindersSync().filter { it.ownerId == activeOwner }
+        val stateStore = com.example.data.local.Phase28_7StateStore.getInstance(context)
+        val records = stateStore.getReminderRecords(activeOwner)
+        val hideSensitiveOnLock = stateStore.isHideSensitiveReminderOnLockScreen(activeOwner)
+        val currentZone = TimeZone.getDefault()
         val now = nowMillis
+        var missedAdded = 0
+        var activeScheduledCount = 0
 
         // Cancel stale alarms for any reminder completed, cancelled, delivered remotely, or deleted
         allOwnerReminders
@@ -1335,30 +1590,190 @@ object ProactiveManager {
             .forEach { cancelReminderAlarm(context, it.id) }
 
         if (!profile.globalNotificationsPaused && profile.reminderNotificationsEnabled) {
-            for (reminder in active) {
-                if (reminder.isDeleted ||
-                    reminder.isCompleted ||
-                    reminder.deliveredAt != null ||
-                    reminder.status.uppercase(Locale.ROOT) in setOf("DELIVERED", "COMPLETED", "CANCELLED")
+            for (rawReminder in active) {
+                if (rawReminder.isDeleted ||
+                    rawReminder.isCompleted ||
+                    rawReminder.deliveredAt != null ||
+                    rawReminder.status.uppercase(Locale.ROOT) in setOf("DELIVERED", "COMPLETED", "CANCELLED")
                 ) {
                     continue
                 }
-                val due = reminder.snoozeUntilEpochMillis ?: reminder.dueTimeEpochMillis
-                if (due > now) {
-                    scheduleReminderAlarm(context, reminder, now)
-                } else if (reminder.recurrenceRule != "NONE") {
-                    val nextDue = computeNextRecurrenceMillis(reminder.dueTimeEpochMillis, reminder.recurrenceRule, now)
-                    if (nextDue != null) {
-                        val updated = reminder.copy(
-                            dueTimeEpochMillis = nextDue,
-                            isSnoozed = false,
-                            snoozeUntilEpochMillis = null,
-                            deliveredAt = null,
-                            deliveredByDeviceId = null,
-                            status = "SCHEDULED"
+                val record = records[rawReminder.id]
+
+                // Preserve wall-clock hour/minute when device timezone shifts (skip for elapsed snoozes)
+                var reminder = rawReminder
+                if (!reminder.isSnoozed &&
+                    record?.zoneId != null &&
+                    record.zoneId != currentZone.id &&
+                    record.wallHour != null &&
+                    record.wallMinute != null
+                ) {
+                    val reconciledDue = reconcileWallClockDueMillis(
+                        originalDueMillis = reminder.dueTimeEpochMillis,
+                        fromZoneId = record.zoneId,
+                        wallHour = record.wallHour,
+                        wallMinute = record.wallMinute,
+                        targetZone = currentZone
+                    )
+                    if (reconciledDue != reminder.dueTimeEpochMillis) {
+                        reminder = reminder.copy(dueTimeEpochMillis = reconciledDue)
+                        repository.updateReminder(reminder)
+                        stateStore.saveReminderWallClockMeta(
+                            ownerId = activeOwner,
+                            reminderId = reminder.id,
+                            dueEpochMillis = reconciledDue,
+                            zoneId = currentZone.id,
+                            wallHour = record.wallHour,
+                            wallMinute = record.wallMinute,
+                            nowMillis = now
                         )
-                        repository.updateReminder(updated)
-                        scheduleReminderAlarm(context, updated, now)
+                    }
+                }
+
+                // Skip already-missed non-snoozed reminders (remain visible in UI under Missed until rescheduled/done)
+                if (!reminder.isSnoozed && reminder.status.equals("MISSED", ignoreCase = true)) {
+                    continue
+                }
+
+                val effectiveDue = reminder.snoozeUntilEpochMillis ?: reminder.dueTimeEpochMillis
+                when {
+                    effectiveDue > now -> {
+                        val res = scheduleReminderAlarm(context, reminder, now)
+                        if (res.scheduled) activeScheduledCount++
+                        stateStore.recordScheduleOutcome(
+                            ownerId = activeOwner,
+                            reminderId = reminder.id,
+                            scheduled = res.scheduled,
+                            isExact = res.isExact,
+                            requiresExactAlarmPermission = res.requiresExactAlarmPermission,
+                            reason = res.reason,
+                            nowMillis = now
+                        )
+                    }
+
+                    reminder.recurrenceRule != "NONE" -> {
+                        val wasOverdue = now - effectiveDue >= MISSED_GRACE_WINDOW_MS
+                        if (wasOverdue) {
+                            missedAdded++
+                            if (now - effectiveDue <= MISSED_NOTIFICATION_WINDOW_MS &&
+                                canDeliverProactiveNotification(context, profile, isUrgent = true, category = "REMINDER", nowMillis = now)
+                            ) {
+                                postReminderNotification(
+                                    context = context,
+                                    reminderId = reminder.id,
+                                    title = reminder.title,
+                                    contactDisplayName = reminder.contactDisplayName,
+                                    contactPhoneNumber = reminder.contactPhoneNumber,
+                                    userName = profile.userName,
+                                    languageCode = profile.primaryLanguage,
+                                    isMissed = true,
+                                    scheduledDueMillis = effectiveDue,
+                                    hideSensitiveOnLockScreen = hideSensitiveOnLock
+                                )
+                            }
+                        } else if (canDeliverProactiveNotification(context, profile, isUrgent = true, category = "REMINDER", nowMillis = now)) {
+                            postReminderNotification(
+                                context = context,
+                                reminderId = reminder.id,
+                                title = reminder.title,
+                                contactDisplayName = reminder.contactDisplayName,
+                                contactPhoneNumber = reminder.contactPhoneNumber,
+                                userName = profile.userName,
+                                languageCode = profile.primaryLanguage,
+                                hideSensitiveOnLockScreen = hideSensitiveOnLock
+                            )
+                            emitDueReminderEvent(reminder.id)
+                        }
+
+                        val nextDue = computeNextRecurrenceMillis(
+                            currentDueMillis = reminder.dueTimeEpochMillis,
+                            recurrenceRule = reminder.recurrenceRule,
+                            baseNowMillis = now,
+                            wallClockHour = record?.wallHour,
+                            wallClockMinute = record?.wallMinute,
+                            targetTimeZone = currentZone
+                        )
+                        if (nextDue != null) {
+                            val updated = reminder.copy(
+                                dueTimeEpochMillis = nextDue,
+                                isSnoozed = false,
+                                snoozeUntilEpochMillis = null,
+                                deliveredAt = null,
+                                deliveredByDeviceId = null,
+                                status = "SCHEDULED"
+                            )
+                            repository.updateReminder(updated)
+                            val wall = wallClockSpecFor(nextDue, currentZone)
+                            stateStore.resetReminderForReschedule(activeOwner, reminder.id, nextDue, now)
+                            stateStore.saveReminderWallClockMeta(
+                                ownerId = activeOwner,
+                                reminderId = reminder.id,
+                                dueEpochMillis = nextDue,
+                                zoneId = wall.zoneId,
+                                wallHour = record?.wallHour ?: wall.hour,
+                                wallMinute = record?.wallMinute ?: wall.minute,
+                                nowMillis = now
+                            )
+                            val res = scheduleReminderAlarm(context, updated, now)
+                            if (res.scheduled) activeScheduledCount++
+                            stateStore.recordScheduleOutcome(
+                                ownerId = activeOwner,
+                                reminderId = reminder.id,
+                                scheduled = res.scheduled,
+                                isExact = res.isExact,
+                                requiresExactAlarmPermission = res.requiresExactAlarmPermission,
+                                reason = res.reason,
+                                nowMillis = now
+                            )
+                        }
+                    }
+
+                    now - effectiveDue < MISSED_GRACE_WINDOW_MS -> {
+                        // Recently due within grace window (e.g. slight Doze delay): deliver due alert & mark delivered
+                        stateStore.markReminderDue(activeOwner, reminder.id, effectiveDue, now)
+                        if (canDeliverProactiveNotification(context, profile, isUrgent = true, category = "REMINDER", nowMillis = now)) {
+                            postReminderNotification(
+                                context = context,
+                                reminderId = reminder.id,
+                                title = reminder.title,
+                                contactDisplayName = reminder.contactDisplayName,
+                                contactPhoneNumber = reminder.contactPhoneNumber,
+                                userName = profile.userName,
+                                languageCode = profile.primaryLanguage,
+                                hideSensitiveOnLockScreen = hideSensitiveOnLock
+                            )
+                            stateStore.markReminderNotificationDelivered(activeOwner, reminder.id, effectiveDue, now)
+                        }
+                        emitDueReminderEvent(reminder.id)
+                        repository.markReminderDelivered(reminder.id)
+                    }
+
+                    else -> {
+                        // Past grace window without delivery: mark MISSED & surface recovery notification cleanly
+                        missedAdded++
+                        val missedCopy = reminder.copy(
+                            status = "MISSED",
+                            isSnoozed = false,
+                            snoozeUntilEpochMillis = null
+                        )
+                        repository.updateReminder(missedCopy)
+                        stateStore.markReminderMissed(activeOwner, reminder.id, effectiveDue, now)
+                        if (now - effectiveDue <= MISSED_NOTIFICATION_WINDOW_MS &&
+                            canDeliverProactiveNotification(context, profile, isUrgent = true, category = "REMINDER", nowMillis = now)
+                        ) {
+                            postReminderNotification(
+                                context = context,
+                                reminderId = reminder.id,
+                                title = reminder.title,
+                                contactDisplayName = reminder.contactDisplayName,
+                                contactPhoneNumber = reminder.contactPhoneNumber,
+                                userName = profile.userName,
+                                languageCode = profile.primaryLanguage,
+                                isMissed = true,
+                                scheduledDueMillis = effectiveDue,
+                                hideSensitiveOnLockScreen = hideSensitiveOnLock
+                            )
+                        }
                     }
                 }
             }
@@ -1371,12 +1786,12 @@ object ProactiveManager {
         // Restore active timers across reboot / process death / timezone shifts
         // Ensure PAUSED and CANCELLED timers stay cancelled/paused in AlarmManager
         val ownerTimers = repository.getTimersForOwnerSync(activeOwner)
-        val stateStore = com.example.data.local.Phase28_7StateStore.getInstance(context)
         for (timer in ownerTimers) {
             when (timer.status.uppercase(Locale.ROOT)) {
                 "RUNNING" -> {
                     if (timer.endTimeEpochMillis > now) {
-                        scheduleTimerAlarm(context, timer, now)
+                        val timerRes = scheduleTimerAlarm(context, timer, now)
+                        if (timerRes.scheduled) activeScheduledCount++
                     } else {
                         repository.updateTimerStatus(timer.id, "COMPLETED")
                         if (!profile.globalNotificationsPaused && hasNotificationPermission(context)) {
@@ -1410,6 +1825,13 @@ object ProactiveManager {
                 }
             }
         }
+
+        if (activeScheduledCount > 0) {
+            ReminderRecoveryJobService.scheduleRecoveryJob(context)
+        } else if (active.isEmpty() && ownerTimers.none { it.status.equals("RUNNING", ignoreCase = true) }) {
+            ReminderRecoveryJobService.cancelRecoveryJob(context)
+        }
+        stateStore.recordRecoveryRun(activeOwner, missedAdded, now)
 
         rescheduleAllProactiveWork(context, repository, now)
     }

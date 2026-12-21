@@ -37,11 +37,25 @@ _ANAPHORA_MARKERS = (
     "compare them",
     "compare both",
     "which one is better",
+    "give me an example",
+    "give an example",
+    "another example",
+    "for example",
+    "show an example",
+    "simplify it",
+    "make it shorter",
+    "keep going",
+    "continue",
     "iske fayde",
     "iske nuksan",
     "iska use",
     "iska matlab",
     "iska kya",
+    "ek example",
+    "aur batao",
+    "aur samjhao",
+    "short mein",
+    "simple mein",
     "explain it",
     "explain that",
     "expand on that",
@@ -109,6 +123,80 @@ def normalize_conversation_input(raw_text: str, *, from_voice: bool = False) -> 
             text = candidate
     text = re.sub(r"[ \t]+", " ", text)
     return "\n".join(line.strip() for line in text.splitlines()).strip()
+
+
+_SPOKEN_DOT_SENTINEL = "\uE000"
+_SPOKEN_ABBREVIATIONS = (
+    "Dr", "Mr", "Mrs", "Ms", "Prof", "Sr", "Jr", "St", "No", "Fig",
+    "vs", "etc", "approx", "e.g", "i.e", "a.m", "p.m",
+)
+_REPETITIVE_SPOKEN_INTROS = (
+    re.compile(r"^(?:sure|certainly|absolutely|of course|definitely)[!,.\s]+(?:i(?:'d| would)\s+be\s+(?:happy|glad)\s+to\s+help(?: you)?(?:\s+with\s+that)?[!,.\s]*)?", re.I),
+    re.compile(r"^(?:great|good|excellent|wonderful)\s+question[!,.\s]+", re.I),
+    re.compile(r"^i(?:'d| would)\s+be\s+(?:happy|glad)\s+to\s+(?:help|explain|answer)(?:\s+(?:with\s+)?that)?[!,.\s]+", re.I),
+    re.compile(r"^(?:बिल्कुल|ज़रूर|जी\s+बिल्कुल|अच्छा\s+सवाल\s+है)[!,।.\s]+"),
+    re.compile(r"^(?:bilkul|zaroor|accha\s+sawal\s+hai)[!,.\s]+", re.I),
+)
+
+
+def split_sentences_safe(text: str) -> list[str]:
+    """Splits text into sentences without breaking decimals (`3.14`) or common abbreviations (`Dr.`, `e.g.`)."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return []
+    protected = re.sub(r"(\d)\.(\d)", rf"\1{_SPOKEN_DOT_SENTINEL}\2", cleaned)
+    for abbr in _SPOKEN_ABBREVIATIONS:
+        protected = re.sub(
+            rf"\b{re.escape(abbr)}\.(?=\s)",
+            lambda m: m.group(0).replace(".", _SPOKEN_DOT_SENTINEL),
+            protected,
+            flags=re.I,
+        )
+    parts = re.split(r"(?<=[.!?।])\s+", protected)
+    return [p.replace(_SPOKEN_DOT_SENTINEL, ".").strip() for p in parts if p.strip()]
+
+
+def prepare_spoken_reply(
+    raw_reply: str,
+    *,
+    max_sentences: int = 4,
+    strip_repetitive_intro: bool = True,
+) -> str:
+    """Strips markdown, URLs, citations, code blocks, and filler openers for natural TTS output."""
+    text = (raw_reply or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"\[MEMORY:\s*[^\]]+\]", "", text, flags=re.I)
+    text = re.sub(r"\[\s*(?:(?:source|ref|citation|doc)\s*)?\d+(?:\s*,\s*\d+)*\s*]", "", text, flags=re.I)
+    text = re.sub(r"```[\s\S]*?```", " Code snippet omitted. ", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^\)]+)\)", r"\1", text)
+    text = re.sub(r"\*{1,3}([^*]+)\*{1,3}", r"\1", text)
+    text = re.sub(r"_{1,3}([^_]+)_{1,3}", r"\1", text)
+    text = re.sub(r"(?m)^#{1,6}\s*(.+)$", lambda m: m.group(1).strip().rstrip(".") + ".", text)
+    text = re.sub(r"(?m)^\s*(?:[*\-•]|\d+[.)])\s+", "", text)
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"\be\.g\.?,?\s*", "for example, ", text, flags=re.I)
+    text = re.sub(r"\bi\.e\.?,?\s*", "that is, ", text, flags=re.I)
+    text = re.sub(r"\bvs\.?\b", "versus", text, flags=re.I)
+    text = re.sub(r"\betc\.?\b", "etcetera", text, flags=re.I)
+    text = text.replace("°C", " degrees Celsius").replace("°F", " degrees Fahrenheit")
+    text = re.sub(r"(\d)\s*%", r"\1 percent", text)
+    text = re.sub(r"₹\s*(\d+(?:[.,]\d+)?)", r"\1 rupees", text)
+    text = re.sub(r"([.!?।:])\s*\n+", r"\1 ", text)
+    text = re.sub(r"\n{2,}", ". ", text)
+    text = re.sub(r"\n+", ", ", text)
+    text = re.sub(r"\s{2,}", " ", text).strip()
+
+    if strip_repetitive_intro and len(text) > 40:
+        for pat in _REPETITIVE_SPOKEN_INTROS:
+            updated = pat.sub("", text).strip()
+            if len(updated) >= 16 and updated != text:
+                text = updated
+                break
+
+    sentences = split_sentences_safe(text)
+    if not sentences:
+        return ""
+    return " ".join(sentences[: max(1, max_sentences)]).strip()
 
 
 def _detect_ordinal_index(lower: str) -> int | None:

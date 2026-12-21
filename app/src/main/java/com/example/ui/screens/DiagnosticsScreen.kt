@@ -201,6 +201,21 @@ fun DiagnosticsScreen(
                     }
                 )
 
+                VoiceRemindersDiagnosticsCard(diagnostics = safeDiagnostics)
+
+                VoiceIntelligenceDiagnosticsCard(diagnostics = safeDiagnostics)
+
+                val assistantDiag by viewModel.assistantDiagnostics.collectAsStateWithLifecycle()
+                PersonalAssistantDiagnosticsCard(
+                    pendingCount = assistantDiag.pendingTasks + assistantDiag.inProgressTasks,
+                    overdueCount = assistantDiag.overdueTasks,
+                    goalsCount = assistantDiag.activeGoals,
+                    proactiveEnabled = assistantDiag.proactiveEnabled,
+                    conflictsCount = assistantDiag.activePlanConflicts,
+                    duplicatesPrevented = assistantDiag.duplicatePreventedCount,
+                    roomPreservedV16 = assistantDiag.roomSchemaPreservedV16
+                )
+
                 DiagnosticsCategoriesSection(
                     categories = categories,
                     windowSize = windowSize
@@ -209,6 +224,154 @@ fun DiagnosticsScreen(
                 Spacer(modifier = Modifier.height(YuzinTheme.spacing.md))
             }
         }
+    }
+}
+
+@Composable
+fun VoiceIntelligenceDiagnosticsCard(
+    diagnostics: SafeDiagnosticsSnapshot,
+    modifier: Modifier = Modifier
+) {
+    val semantic = YuzinTheme.colors
+    val statusColor = when (diagnostics.voiceIntelligencePipelineStatus) {
+        "AVAILABLE" -> semantic.success
+        "FAILED" -> semantic.error
+        "UNAVAILABLE" -> semantic.warning
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val recognizerStatus = if (diagnostics.recognitionAvailable || diagnostics.onDeviceRecognitionAvailable) {
+        "AVAILABLE (${diagnostics.recognitionProvider})"
+    } else {
+        "UNAVAILABLE (${diagnostics.recognitionProvider})"
+    }
+    val micPermissionLabel = if (diagnostics.recordAudioGranted) "GRANTED" else "DENIED"
+
+    YuzinSurfaceCard(
+        modifier = modifier.testTag("diagnostics_voice_intelligence_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Voice Intelligence",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Truthful speech input/output pipeline telemetry (zero transcripts or PII).",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            YuzinBadge(
+                label = diagnostics.voiceIntelligencePipelineStatus,
+                containerColor = statusColor.copy(alpha = 0.14f),
+                contentColor = statusColor
+            )
+        }
+
+        DiagnosticStatusLine(
+            label = "SpeechRecognizer & Microphone",
+            value = "Recognizer=$recognizerStatus • Mic=$micPermissionLabel"
+        )
+        DiagnosticStatusLine(
+            label = "Language & Response Behavior",
+            value = "STT=${diagnostics.selectedRecognitionLanguage} • TTS=${diagnostics.ttsSelectedLanguageTag} • Behavior=${diagnostics.spokenResponseBehavior}"
+        )
+        DiagnosticStatusLine(
+            label = "TTS Engine & Selected Voice",
+            value = "${diagnostics.ttsEngineName} (${diagnostics.ttsEngineMode}) • Voice=${diagnostics.ttsSelectedVoiceId} (${diagnostics.ttsQualityLabel})"
+        )
+        DiagnosticStatusLine(
+            label = "Speech Init & Audio Focus",
+            value = "Init=${diagnostics.ttsInitStatus} • Focus=${diagnostics.audioFocusState} • Speaking=${if (diagnostics.ttsSpeakingState) "YES" else "NO"}"
+        )
+        DiagnosticStatusLine(
+            label = "Last Recognition Error",
+            value = "${diagnostics.lastRecognitionErrorLabel} • ${diagnostics.lastRecognitionErrorMessage}"
+        )
+        DiagnosticStatusLine(
+            label = "Last Speech Output Error",
+            value = diagnostics.ttsLastPlaybackError ?: "NONE"
+        )
+    }
+}
+
+@Composable
+fun VoiceRemindersDiagnosticsCard(
+    diagnostics: SafeDiagnosticsSnapshot,
+    modifier: Modifier = Modifier
+) {
+    val semantic = YuzinTheme.colors
+    val statusColor = when (diagnostics.reminderSchedulerStatus) {
+        "NOTIFICATIONS_BLOCKED" -> semantic.error
+        "APPROXIMATE_ONLY", "MISSED_PRESENT" -> semantic.warning
+        "SCHEDULED_READY" -> semantic.success
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val nextDueFormatted = remember(diagnostics.nextReminderDueAtMillis) {
+        diagnostics.nextReminderDueAtMillis?.let { ts ->
+            SimpleDateFormat("EEE, MMM d • HH:mm", Locale.getDefault()).format(Date(ts))
+        } ?: "None scheduled"
+    }
+    val lastRecoveryFormatted = remember(diagnostics.lastRecoveryRunAtMillis) {
+        if (diagnostics.lastRecoveryRunAtMillis > 0L) {
+            SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(Date(diagnostics.lastRecoveryRunAtMillis))
+        } else {
+            "Not run yet"
+        }
+    }
+
+    YuzinSurfaceCard(
+        modifier = modifier.testTag("diagnostics_voice_reminders_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Voice Reminders & Alarms",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Live scheduler, TTS fallback, recovery job & lock-screen privacy (zero PII).",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            YuzinBadge(
+                label = diagnostics.reminderSchedulerStatus.replace('_', ' '),
+                containerColor = statusColor.copy(alpha = 0.14f),
+                contentColor = statusColor
+            )
+        }
+
+        DiagnosticStatusLine(
+            label = "Next Reminder Time & Exactness",
+            value = "$nextDueFormatted • Exact=${diagnostics.nextReminderIsExact ?: "N/A"} • Rule=${diagnostics.nextReminderRecurrence}"
+        )
+        DiagnosticStatusLine(
+            label = "Alarm & Notification Readiness",
+            value = "ExactAlarms=${if (diagnostics.canScheduleExactAlarms) "READY" else "APPROXIMATE"} • Notifications=${if (diagnostics.postNotificationsGranted && diagnostics.osNotificationsEnabled) "ENABLED" else "BLOCKED"} • Missed=${diagnostics.missedRemindersCount}"
+        )
+        DiagnosticStatusLine(
+            label = "Voice TTS & Playback",
+            value = "SpokenReminders=${if (diagnostics.spokenRemindersEnabled) "ON" else "OFF"} • LastOutcome=${diagnostics.lastPlaybackOutcome} • Error=${diagnostics.lastPlaybackError ?: "NONE"}"
+        )
+        DiagnosticStatusLine(
+            label = "Background Recovery & Privacy",
+            value = "RecoveryJob=${if (diagnostics.recoveryJobScheduled) "SCHEDULED" else "NOT_SCHEDULED"} (Runs=${diagnostics.recoveryRunCount}, Last=$lastRecoveryFormatted) • LockScreen=${if (diagnostics.hideSensitiveReminderOnLockScreen) "REDACTED" else "VISIBLE"}"
+        )
+        DiagnosticStatusLine(
+            label = "Last Scheduling Attempt",
+            value = "${diagnostics.lastScheduleResultCode} • Error=${diagnostics.lastScheduleError ?: "NONE"}"
+        )
     }
 }
 
@@ -527,6 +690,54 @@ fun SafeDiagnosticsPanel(
             Spacer(modifier = Modifier.width(8.dp))
             Text("Copy Diagnostics Report (Redacted)", style = MaterialTheme.typography.labelLarge)
         }
+    }
+}
+
+@Composable
+fun PersonalAssistantDiagnosticsCard(
+    pendingCount: Int,
+    overdueCount: Int,
+    goalsCount: Int,
+    proactiveEnabled: Boolean,
+    conflictsCount: Int,
+    duplicatesPrevented: Int,
+    roomPreservedV16: Boolean,
+    modifier: Modifier = Modifier
+) {
+    YuzinSurfaceCard(
+        modifier = modifier.testTag("diagnostics_personal_assistant_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Personal Assistant Intelligence",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Tasks, daily planning, goals, and opt-in proactive guardrails.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            YuzinBadge(
+                label = if (roomPreservedV16) "ROOM v16" else "CHECK SCHEMA",
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        DiagnosticStatusLine("Active / Overdue Tasks", "$pendingCount active • $overdueCount overdue")
+        DiagnosticStatusLine("Active Personal Goals", "$goalsCount goals")
+        DiagnosticStatusLine("Plan Conflicts Detected", "$conflictsCount overlapping item(s)")
+        DiagnosticStatusLine("Duplicates Prevented", "$duplicatesPrevented prevented")
+        DiagnosticStatusLine("Proactive Nudges", if (proactiveEnabled) "OPT-IN ENABLED" else "DISABLED (CONSERVATIVE)")
+        DiagnosticStatusLine("Background AI Jobs", "DISABLED (on-demand only)")
+        DiagnosticStatusLine("External Calendar Sync", "NOT CONNECTED (local reminders only)")
     }
 }
 
