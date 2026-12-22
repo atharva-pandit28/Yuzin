@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass, field
 import json
+import re
 import threading
 import time
 import uuid
@@ -276,7 +277,10 @@ class RequestDispatcher:
 
     def _prepare_request(self, req: HttpRequest) -> tuple[str, dict[str, str], str, str]:
         raw_req_id = (req.header("X-Request-Id") or "").strip()
-        request_id = raw_req_id[:64] if raw_req_id else f"req_{uuid.uuid4().hex[:16]}"
+        if raw_req_id and re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", raw_req_id):
+            request_id = raw_req_id
+        else:
+            request_id = f"req_{uuid.uuid4().hex[:16]}"
         base_headers: dict[str, str] = {
             "X-Request-Id": request_id,
             "X-Content-Type-Options": "nosniff",

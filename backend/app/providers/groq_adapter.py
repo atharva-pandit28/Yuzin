@@ -137,10 +137,10 @@ class GroqProviderAdapter(AiProviderAdapter):
         if httpx is None:
             raise ProviderAdapterError(
                 code="PROVIDER_HTTP_CLIENT_UNAVAILABLE",
-                message="httpx dependency is not installed in this Python runtime.",
+                safe_message="httpx dependency is not installed in this Python runtime.",
                 http_status=503,
                 retryable=False,
-                failure_category="dependency_missing",
+                category="dependency_missing",
             )
         with self._client_lock:
             if self._client is None:

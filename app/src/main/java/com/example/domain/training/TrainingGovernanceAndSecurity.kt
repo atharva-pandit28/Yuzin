@@ -203,9 +203,31 @@ object TrainingSecurityPolicy {
 
     fun isValidSignedUrl(url: String): Boolean {
         val clean = url.trim()
-        if (!clean.startsWith("https://")) return false
-        if (clean.length > 2048) return false
-        if (clean.contains("localhost", ignoreCase = true) || clean.contains("127.0.0.1")) return false
+        if (clean.isEmpty() || clean.length > 2048) return false
+        val uri = try {
+            java.net.URI(clean)
+        } catch (_: Exception) {
+            return false
+        }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (scheme != "https") return false
+        if (uri.userInfo != null) return false
+        val host = uri.host?.lowercase(Locale.ROOT)?.trim('[', ']') ?: return false
+        if (host.isBlank()) return false
+        if (host == "localhost" || host == "localhost.localdomain" || host == "::1" || host == "0.0.0.0") {
+            return false
+        }
+        if (host.startsWith("127.") || host.startsWith("169.254.") || host.startsWith("10.") || host.startsWith("192.168.")) {
+            return false
+        }
+        if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+            return false
+        }
+        val ipv4Match = Regex("""^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$""").matchEntire(host)
+        if (ipv4Match != null) {
+            val secondOctet = ipv4Match.groupValues[1].toIntOrNull() ?: return false
+            if (secondOctet in 16..31) return false
+        }
         return true
     }
 

@@ -44,9 +44,12 @@ import com.example.ui.components.YuzinOutlinedButton
 import com.example.ui.components.YuzinSectionHeader
 import com.example.ui.components.YuzinStatusBanner
 import com.example.ui.components.YuzinSurfaceCard
+import com.example.ui.screens.actions.ActiveRingingBanner
+import com.example.ui.screens.actions.ClockSoundPreferencesCard
 import com.example.ui.theme.YuzinTheme
 import com.example.ui.theme.resolveYuzinWindowSize
 import com.example.ui.viewmodel.YuzinViewModel
+import androidx.compose.ui.platform.LocalContext
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -56,6 +59,7 @@ fun NotificationsSettingsScreen(
     onBack: () -> Unit,
     onNavigateToActions: () -> Unit
 ) {
+    val context = LocalContext.current
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
     val spokenTimersEnabled by viewModel.spokenTimersEnabled.collectAsStateWithLifecycle()
     val hideSensitiveOnLockScreen by viewModel.hideSensitiveReminderOnLockScreen.collectAsStateWithLifecycle()
@@ -112,6 +116,8 @@ fun NotificationsSettingsScreen(
                     .padding(horizontal = horizontalPad, vertical = YuzinTheme.spacing.md),
                 verticalArrangement = Arrangement.spacedBy(YuzinTheme.spacing.md)
             ) {
+                ActiveRingingBanner()
+
                 if (profile.globalNotificationsPaused) {
                     YuzinStatusBanner(
                         title = "All Proactive Alerts Paused",
@@ -254,6 +260,13 @@ fun NotificationsSettingsScreen(
                         testTag = "notif_settings_quiet_hours_switch"
                     )
                 }
+
+                YuzinSectionHeader(
+                    title = "Clock, Reminder & Alarm Sounds",
+                    subtitle = "Choose and preview distinct built-in tones."
+                )
+
+                ClockSoundPreferencesCard(context = context)
 
                 YuzinOutlinedButton(
                     onClick = onNavigateToActions,

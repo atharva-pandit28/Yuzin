@@ -63,6 +63,7 @@ object SourceEvaluationEngine {
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
         if (scheme != "https" && scheme != "http") return false
 
+        if (uri.userInfo != null) return false
         val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return false
         if (host.isBlank() || !host.contains('.')) return false
         if (host.startsWith('.') || host.endsWith('.')) return false
@@ -80,11 +81,18 @@ object SourceEvaluationEngine {
     }
 
     private fun isPrivateIpLiteral(host: String): Boolean {
-        if (host == "localhost" || host == "::1") return true
-        val ipv4 = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""").matchEntire(host) ?: return false
+        val clean = host.trim('[', ']')
+        if (clean == "localhost" || clean == "::1" ||
+            clean.startsWith("fe80:") || clean.startsWith("fc") || clean.startsWith("fd")
+        ) return true
+        val ipv4 = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""").matchEntire(clean) ?: return false
         val a = ipv4.groupValues[1].toIntOrNull() ?: return true
         val b = ipv4.groupValues[2].toIntOrNull() ?: return true
-        return a == 10 || a == 127 || a == 0 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
+        return a == 10 || a == 127 || a == 0 ||
+            (a == 169 && b == 254) ||
+            (a == 100 && b in 64..127) ||
+            (a == 192 && b == 168) ||
+            (a == 172 && b in 16..31)
     }
 
     fun normalizeUrl(rawUrl: String): String {

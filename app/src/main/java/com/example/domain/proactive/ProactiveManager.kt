@@ -53,6 +53,14 @@ object ProactiveManager {
     const val CHANNEL_TIMERS = "yuzin_timers_channel"
     const val CHANNEL_PROACTIVE = "yuzin_proactive_channel"
 
+    // Phase 47.5 sound-bound notification channels (Android 8+ channel sounds are immutable once created)
+    const val CHANNEL_REMINDERS_CHIME = "yuzin_reminders_v2_chime"
+    const val CHANNEL_REMINDERS_SOFT = "yuzin_reminders_v2_soft"
+    const val CHANNEL_REMINDERS_SILENT = "yuzin_reminders_v2_silent"
+    const val CHANNEL_TIMERS_TUNE = "yuzin_timers_v2_alarm"
+    const val CHANNEL_TIMERS_CLASSIC = "yuzin_timers_v2_classic"
+    const val CHANNEL_TIMERS_SILENT = "yuzin_timers_v2_silent"
+
     const val ACTION_TRIGGER_REMINDER = "com.example.yuzin.ACTION_TRIGGER_REMINDER"
     const val ACTION_TRIGGER_CHECKIN = "com.example.yuzin.ACTION_TRIGGER_CHECKIN"
     const val ACTION_TRIGGER_SUMMARY = "com.example.yuzin.ACTION_TRIGGER_SUMMARY"
@@ -62,6 +70,7 @@ object ProactiveManager {
     const val ACTION_DISMISS_REMINDER = "com.example.yuzin.ACTION_DISMISS_REMINDER"
     const val ACTION_TRIGGER_TIMER = "com.example.yuzin.ACTION_TRIGGER_TIMER"
     const val ACTION_DISMISS_TIMER = "com.example.yuzin.ACTION_DISMISS_TIMER"
+    const val ACTION_STOP_ALARM = "com.example.yuzin.ACTION_STOP_ALARM"
 
     // Phase 12 Notification & Follow-up Actions
     const val ACTION_COMPLETE_FOLLOWUP = "com.example.yuzin.ACTION_COMPLETE_FOLLOWUP"
@@ -311,21 +320,99 @@ object ProactiveManager {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
+            val reminderAudioAttrs = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            val alarmAudioAttrs = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
             val remindersChannel = NotificationChannel(
                 CHANNEL_REMINDERS,
-                "Yuzin Reminders",
+                "Yuzin Reminders (System Tone)",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Alerts for scheduled user reminders and alarms"
+                description = "Alerts for scheduled user reminders using system notification tone"
+                enableVibration(true)
+            }
+
+            val remindersChimeChannel = NotificationChannel(
+                CHANNEL_REMINDERS_CHIME,
+                "Yuzin Reminders (Chime)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Scheduled reminders with Yuzin's warm ascending chime"
+                enableVibration(true)
+                YuzinSoundEngine.resolveReminderToneUri(context, ReminderTone.CHIME)?.let {
+                    setSound(it, reminderAudioAttrs)
+                }
+            }
+
+            val remindersSoftChannel = NotificationChannel(
+                CHANNEL_REMINDERS_SOFT,
+                "Yuzin Reminders (Soft Pulse)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Scheduled reminders with Yuzin's gentle double pulse"
+                enableVibration(true)
+                YuzinSoundEngine.resolveReminderToneUri(context, ReminderTone.SOFT)?.let {
+                    setSound(it, reminderAudioAttrs)
+                }
+            }
+
+            val remindersSilentChannel = NotificationChannel(
+                CHANNEL_REMINDERS_SILENT,
+                "Yuzin Reminders (Silent)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Scheduled reminders without sound"
+                setSound(null, null)
                 enableVibration(true)
             }
 
             val timersChannel = NotificationChannel(
                 CHANNEL_TIMERS,
-                "Yuzin Timers",
+                "Yuzin Timers (System Tone)",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Alerts when a countdown timer finishes"
+                description = "Alerts when a countdown timer finishes using system alarm tone"
+                enableVibration(true)
+            }
+
+            val timersTuneChannel = NotificationChannel(
+                CHANNEL_TIMERS_TUNE,
+                "Yuzin Alarms & Timers (Tune)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Completed timers and alarms with Yuzin's melodic rising tune"
+                enableVibration(true)
+                YuzinSoundEngine.resolveAlarmToneUri(context, AlarmTone.YUZIN_TUNE)?.let {
+                    setSound(it, alarmAudioAttrs)
+                }
+            }
+
+            val timersClassicChannel = NotificationChannel(
+                CHANNEL_TIMERS_CLASSIC,
+                "Yuzin Alarms & Timers (Classic Bell)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Completed timers and alarms with Yuzin's classic bell cadence"
+                enableVibration(true)
+                YuzinSoundEngine.resolveAlarmToneUri(context, AlarmTone.CLASSIC_BELL)?.let {
+                    setSound(it, alarmAudioAttrs)
+                }
+            }
+
+            val timersSilentChannel = NotificationChannel(
+                CHANNEL_TIMERS_SILENT,
+                "Yuzin Alarms & Timers (Silent)",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Completed timers and alarms without sound"
+                setSound(null, null)
                 enableVibration(true)
             }
 
@@ -338,7 +425,13 @@ object ProactiveManager {
             }
 
             nm.createNotificationChannel(remindersChannel)
+            nm.createNotificationChannel(remindersChimeChannel)
+            nm.createNotificationChannel(remindersSoftChannel)
+            nm.createNotificationChannel(remindersSilentChannel)
             nm.createNotificationChannel(timersChannel)
+            nm.createNotificationChannel(timersTuneChannel)
+            nm.createNotificationChannel(timersClassicChannel)
+            nm.createNotificationChannel(timersSilentChannel)
             nm.createNotificationChannel(proactiveChannel)
         }
     }
@@ -1004,7 +1097,10 @@ object ProactiveManager {
             formatted.notificationBody
         }
 
-        val publicReminderNotification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+        val soundSettings = YuzinSoundEngine.ensureLoaded(context)
+        val reminderChannelId = YuzinSoundEngine.reminderChannelIdFor(soundSettings)
+
+        val publicReminderNotification = NotificationCompat.Builder(context, reminderChannelId)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(if (isMissed) "Yuzin Missed Reminder" else "Yuzin Reminder")
             .setContentText(
@@ -1020,15 +1116,23 @@ object ProactiveManager {
             NotificationCompat.VISIBILITY_PUBLIC
         }
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+        val builder = NotificationCompat.Builder(context, reminderChannelId)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle(notificationTitle)
             .setContentText(notificationBody)
             .setStyle(NotificationCompat.BigTextStyle().bigText(notificationBody))
             .setVisibility(visibility)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
+
+        if (!soundSettings.vibrationEnabled) {
+            builder.setVibrate(longArrayOf(0L))
+        }
+        if (!soundSettings.reminderSoundEnabled || soundSettings.reminderTone == ReminderTone.SILENT) {
+            builder.setSilent(true)
+        }
 
         if (hideSensitiveOnLockScreen) {
             builder.setPublicVersion(publicReminderNotification)
@@ -1231,23 +1335,47 @@ object ProactiveManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val publicTimerNotification = NotificationCompat.Builder(context, CHANNEL_TIMERS)
+        val stopAlarmIntent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_STOP_ALARM
+            putExtra(EXTRA_TIMER_ID, timerId)
+        }
+        val stopAlarmPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 200_000,
+            stopAlarmIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val soundSettings = YuzinSoundEngine.ensureLoaded(context)
+        val timerChannelId = YuzinSoundEngine.timerChannelIdFor(soundSettings)
+
+        val publicTimerNotification = NotificationCompat.Builder(context, timerChannelId)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("Timer Complete")
             .setContentText("A Yuzin timer has finished.")
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_TIMERS)
+        val builder = NotificationCompat.Builder(context, timerChannelId)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("Timer Complete")
             .setContentText("$label finished")
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicTimerNotification)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setAutoCancel(true)
+            .setDeleteIntent(stopAlarmPendingIntent)
             .setContentIntent(contentPendingIntent)
+            .addAction(android.R.drawable.ic_media_pause, "Stop Sound", stopAlarmPendingIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissPendingIntent)
+
+        if (!soundSettings.vibrationEnabled) {
+            builder.setVibrate(longArrayOf(0L))
+        }
+        if (!soundSettings.alarmSoundEnabled || soundSettings.alarmTone == AlarmTone.SILENT) {
+            builder.setSilent(true)
+        }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         nm?.notify(notifId, builder.build())

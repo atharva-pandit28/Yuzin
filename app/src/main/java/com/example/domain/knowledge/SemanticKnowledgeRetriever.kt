@@ -302,6 +302,10 @@ object SemanticKnowledgeRetriever {
         "climate_change" to (
             listOf("climate change", "global warming", "greenhouse effect", "जलवायु परिवर्तन") to
                 listOf("carbon dioxide", "methane", "polar ice", "sea level", "renewable energy")
+            ),
+        "bermuda_triangle" to (
+            listOf("bermuda triangle", "devil's triangle", "devils triangle", "बरमूडा ट्रायंगल") to
+                listOf("miami", "puerto rico", "gulf stream", "atlantic ocean", "ships", "aircraft", "disappearances", "supernatural")
             )
     )
 
@@ -788,7 +792,7 @@ object SemanticKnowledgeRetriever {
         "mrna_vaccine" -> KnowledgeField.MEDICINE_AND_HEALTH
         "black_holes", "speed_of_light" -> KnowledgeField.SPACE_FUTURE_UNSOLVED
         "photosynthesis", "crispr_technology", "thermodynamics", "relativity", "gravity_mechanics" -> KnowledgeField.SCIENCE_AND_NATURE
-        "climate_change" -> KnowledgeField.GEOGRAPHY_AND_EARTH
+        "climate_change", "bermuda_triangle" -> KnowledgeField.GEOGRAPHY_AND_EARTH
         "quantum_computing", "artificial_intelligence", "binary_search", "dependency_injection",
         "rest_api", "android_architecture", "blockchain", "nuclear_fusion", "arc_reactor" -> KnowledgeField.TECHNOLOGY_AND_ENGINEERING
         "stoicism", "human_brain" -> KnowledgeField.CULTURE_RELIGION_HUMANITY
@@ -802,6 +806,7 @@ object SemanticKnowledgeRetriever {
         "photosynthesis", "crispr_technology" -> KnowledgeDomain.CHEMISTRY_BIOLOGY
         "speed_of_light", "thermodynamics", "relativity", "gravity_mechanics" -> KnowledgeDomain.SCIENCE_PHYSICS
         "climate_change" -> KnowledgeDomain.ENVIRONMENT_CLIMATE
+        "bermuda_triangle" -> KnowledgeDomain.GEOGRAPHY_WORLD_AFFAIRS
         "artificial_intelligence" -> KnowledgeDomain.AI_MACHINE_LEARNING
         "binary_search", "dependency_injection", "rest_api", "android_architecture", "blockchain" -> KnowledgeDomain.CS_PROGRAMMING
         "quantum_computing", "nuclear_fusion", "arc_reactor" -> KnowledgeDomain.ENGINEERING_TECHNOLOGY

@@ -227,32 +227,84 @@ object ActionParser {
     }
 
     private fun parseAlarm(clean: String, lower: String): ActionRequest? {
+        // Stop / silence ringing alarm or timer sound (EN/HI/Hinglish)
+        val isStopAlarm = Regex("""(?i)\b(?:stop|silence|mute|dismiss|turn\s+off|quiet)\s+(?:the\s+|my\s+)?(?:alarm|ringing|chime|tune)\b""").containsMatchIn(lower) ||
+            lower.contains("alarm band karo") || lower.contains("alarm roko") ||
+            clean.contains("अलार्म बंद करो") || clean.contains("अलार्म रोको")
+        if (isStopAlarm) {
+            return ActionRequest(
+                actionType = ActionType.MANAGE_TIMER,
+                parameters = mapOf("operation" to "STOP_ALARM"),
+                summary = "Stop ringing alarm",
+                requiresConfirmation = false
+            )
+        }
+
         val patternEnglish = Pattern.compile("""(?i)\b(?:set\s+(?:an?\s+)?alarm\s+(?:for|at)\s+|wake\s+me\s+up\s+at\s+)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b""")
         val mEng = patternEnglish.matcher(clean)
         if (mEng.find()) {
             val hour = mEng.group(1)?.toIntOrNull() ?: 7
             val min = mEng.group(2)?.toIntOrNull() ?: 0
-            val amPm = mEng.group(3)?.uppercase() ?: "AM"
+            val explicitAmPm = mEng.group(3)?.uppercase()
+            if (hour !in 0..23 || min !in 0..59) {
+                return null
+            }
+            if (explicitAmPm == null && hour in 1..12) {
+                val formatted = "$hour:${min.toString().padStart(2, '0')}"
+                return ActionRequest(
+                    actionType = ActionType.SET_ALARM,
+                    parameters = mapOf(
+                        "hour" to hour.toString(),
+                        "minute" to min.toString(),
+                        "ambiguityReason" to "MISSING_AM_PM",
+                        "label" to "Yuzin Alarm"
+                    ),
+                    summary = "Set alarm for $formatted (AM or PM needed)",
+                    requiresConfirmation = true,
+                    confirmationMessage = "Should I set the alarm for $formatted AM or $formatted PM?"
+                )
+            }
+            val amPm = explicitAmPm ?: if (hour >= 12) "PM" else "AM"
+            val displayHour = if (explicitAmPm == null && hour > 12) hour - 12 else if (explicitAmPm == null && hour == 0) 12 else hour
             return ActionRequest(
                 actionType = ActionType.SET_ALARM,
                 parameters = mapOf(
-                    "hour" to hour.toString(),
+                    "hour" to displayHour.toString(),
                     "minute" to min.toString(),
                     "amPm" to amPm,
                     "label" to "Yuzin Alarm"
                 ),
-                summary = "Set alarm for $hour:${min.toString().padStart(2, '0')} $amPm",
+                summary = "Set alarm for $displayHour:${min.toString().padStart(2, '0')} $amPm",
                 requiresConfirmation = false
             )
         }
 
-        val patternHinglish = Pattern.compile("""(?i)(?:kal\s+)?(?:subah|sham|raat|dopahar|सुबह|शाम)?\s*(\d{1,2})(?::(\d{2}))?\s*(?:baje|बजे)?\s*(?:ka|का)?\s*(?:alarm|अलार्म)\s*(?:laga(?:o| do)|set karo|लगाओ)?""")
+        val patternHinglish = Pattern.compile("""(?i)(?:kal\s+)?(subah|sham|raat|dopahar|सुबह|शाम|रात|दोपहर)?\s*(\d{1,2})(?::(\d{2}))?\s*(?:baje|बजे)?\s*(?:ka|का)?\s*(?:alarm|अलार्म)\s*(?:laga(?:o| do)|set karo|लगाओ)?""")
         val mHin = patternHinglish.matcher(clean)
         if (mHin.find() && (clean.contains("alarm", true) || clean.contains("अलार्म"))) {
-            val hour = mHin.group(1)?.toIntOrNull() ?: 7
-            val min = mHin.group(2)?.toIntOrNull() ?: 0
-            val isPM = lower.contains("sham") || lower.contains("raat") || lower.contains("dopahar") || clean.contains("शाम")
-            val amPm = if (isPM && hour < 12) "PM" else "AM"
+            val period = mHin.group(1)?.lowercase().orEmpty()
+            val hour = mHin.group(2)?.toIntOrNull() ?: 7
+            val min = mHin.group(3)?.toIntOrNull() ?: 0
+            if (hour !in 0..23 || min !in 0..59) {
+                return null
+            }
+            if (period.isBlank() && hour in 1..12) {
+                val formatted = "$hour:${min.toString().padStart(2, '0')}"
+                return ActionRequest(
+                    actionType = ActionType.SET_ALARM,
+                    parameters = mapOf(
+                        "hour" to hour.toString(),
+                        "minute" to min.toString(),
+                        "ambiguityReason" to "MISSING_AM_PM",
+                        "label" to "Yuzin Alarm"
+                    ),
+                    summary = "Set alarm for $formatted (AM or PM needed)",
+                    requiresConfirmation = true,
+                    confirmationMessage = "$formatted AM ka alarm lagaun ya $formatted PM ka?"
+                )
+            }
+            val isPM = period in setOf("sham", "raat", "dopahar", "शाम", "रात", "दोपहर")
+            val amPm = if (isPM && hour < 12) "PM" else if (hour >= 12) "PM" else "AM"
             return ActionRequest(
                 actionType = ActionType.SET_ALARM,
                 parameters = mapOf(

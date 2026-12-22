@@ -25,20 +25,40 @@ data class ModelGenerationProfile(
  * Centralized, verified Gemini model registry for Firebase AI Logic.
  *
  * Uses only current Gemini 3.x / 4.x identifiers documented for Firebase AI Logic:
- * - gemini-3.8-flash: Default balanced workhorse (Spark & Blaze; billing NOT required).
- * - gemini-3.5-flash-lite: Ultra-fast, low-cost tier & resilient fallback (billing NOT required).
+ * - gemini-3.8-flash: Default balanced workhorse (Spark & Blaze; requires LOW thinking, never MINIMAL).
+ * - gemini-3.5-flash-lite: Ultra-fast, low-cost tier & resilient fallback (supports MINIMAL thinking).
+ * - gemini-4-hydrogen: Optional next-gen balanced Flash tier (requires LOW thinking, never MINIMAL).
  * - gemini-4-argon: Optional complex STEM/reasoning tier (requires Firebase Blaze billing; OFF by default).
  */
 object ModelConfigRegistry {
     const val MODEL_BALANCED_FLASH = "gemini-3.8-flash"
     const val MODEL_FAST_LITE = "gemini-3.5-flash-lite"
+    const val MODEL_HYDROGEN = "gemini-4-hydrogen"
     const val MODEL_DEEP_REASONING = "gemini-4-argon"
 
     val supportedModels: List<String> = listOf(
         MODEL_BALANCED_FLASH,
         MODEL_FAST_LITE,
+        MODEL_HYDROGEN,
         MODEL_DEEP_REASONING
     )
+
+    /**
+     * Returns the lowest-latency supported ThinkingLevel for a Gemini model on Firebase BoM 34.17.0.
+     * Passing null on gemini-3.8-flash / gemini-4-hydrogen defaults to unbounded MEDIUM/HIGH thinking
+     * which can exhaust small maxOutputTokens budgets and cause empty responses or timeouts.
+     */
+    fun recommendedThinkingLevelFor(modelName: String): ThinkingLevel? {
+        val normalized = modelName.trim().lowercase()
+        return when {
+            normalized.startsWith("gemini-3.5-flash-lite") -> ThinkingLevel.MINIMAL
+            normalized.startsWith("gemini-3.8-flash") -> ThinkingLevel.LOW
+            normalized.startsWith("gemini-4-hydrogen") -> ThinkingLevel.LOW
+            normalized.startsWith("gemini-4-argon") -> ThinkingLevel.LOW
+            normalized.contains("flash-lite") -> ThinkingLevel.MINIMAL
+            else -> null
+        }
+    }
 
     fun resolveProfile(
         classification: TaskClassification,
@@ -74,31 +94,31 @@ object ModelConfigRegistry {
         }
 
         val maxTokens = when {
-            classification.category == AiTaskCategory.CASUAL_CHAT -> if (concisePreferred) 350 else 550
+            classification.category == AiTaskCategory.CASUAL_CHAT -> if (concisePreferred) 700 else 1024
             classification.category == AiTaskCategory.DEEP_RESEARCH -> 2800
             classification.category == AiTaskCategory.PROGRAMMING_CODE -> 2400
             classification.category == AiTaskCategory.DOCUMENT_ANALYSIS -> 2000
             classification.complexity == TaskComplexity.HIGH -> 2000
-            concisePreferred -> 700
-            else -> 1400
+            concisePreferred -> 900
+            else -> 1600
         }
 
         val thinkingLevel = when {
-            effectiveTier == ModelTier.FAST_LITE -> null // Keep lite calls lowest latency & universally compatible
-            classification.category == AiTaskCategory.CASUAL_CHAT -> null
+            effectiveTier == ModelTier.FAST_LITE -> ThinkingLevel.MINIMAL
+            classification.category == AiTaskCategory.CASUAL_CHAT -> recommendedThinkingLevelFor(primaryModel)
             classification.category in setOf(
                 AiTaskCategory.MATHEMATICS,
                 AiTaskCategory.PROGRAMMING_CODE,
                 AiTaskCategory.COMPLEX_REASONING,
                 AiTaskCategory.DEEP_RESEARCH
             ) -> if (classification.complexity == TaskComplexity.HIGH) ThinkingLevel.MEDIUM else ThinkingLevel.LOW
-            else -> null
+            else -> recommendedThinkingLevelFor(primaryModel)
         }
 
         val timeout = when {
             classification.category == AiTaskCategory.CASUAL_CHAT -> 30_000L
-            classification.complexity == TaskComplexity.HIGH || classification.requiresLiveSearch -> 60_000L
-            else -> 45_000L
+            classification.complexity == TaskComplexity.HIGH || classification.requiresLiveSearch -> 45_000L
+            else -> 35_000L
         }
 
         return ModelGenerationProfile(

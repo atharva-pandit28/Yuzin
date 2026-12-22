@@ -545,6 +545,7 @@ object DialogueContextTracker {
     private fun extractCorrectionTarget(trimmed: String, lower: String): String? {
         val patterns = listOf(
             Regex("""(?i)(?:actually[,]?\s+i\s+meant|i\s+meant|sorry[,]?\s+i\s+meant)\s+([^.!?\n]+?)(?:,\s*not\s+.+)?$"""),
+            Regex("""(?i)(?:actually[,]?\s+no[,:]?\s*)?(?:let['’]?s\s+)?(?:switch|change|move)\s+(?:to|over\s+to)\s+([^.!?\n]+?)(?:\s+instead)?$"""),
             Regex("""(?i)not\s+[a-z0-9\s]{2,25},\s*(?:i meant\s+)?([a-z0-9][^.?!\n]{2,60})$"""),
             Regex("""(?i)(?:mera matlab|main)\s+([a-z0-9\s]{2,45})\s+(?:tha|ke baare mein)""")
         )

@@ -117,6 +117,35 @@ class PersonalizationIntelligenceCoordinator(
         return removed
     }
 
+    /**
+     * Clears all in-memory personalization state for [ownerId] and resets UI StateFlows
+     * so sign-out, account switching, and deletion never retain prior-account context.
+     */
+    fun clearOwnerState(ownerId: String): Int {
+        val safeOwner = ownerId.trim()
+        var removedCount = 0
+        synchronized(this) {
+            removedCount += prefsByOwner.remove(safeOwner)?.size ?: 0
+            if (govPrefsByOwner.remove(safeOwner) != null) removedCount++
+            removedCount += dismissedByOwner.remove(safeOwner)?.size ?: 0
+            removedCount += snoozedByOwner.remove(safeOwner)?.size ?: 0
+            removedCount += feedbackByOwner.remove(safeOwner)?.size ?: 0
+            removedCount += goalsByOwner.remove(safeOwner)?.size ?: 0
+            lastFailureRedacted = null
+            _preferences.value = emptyList()
+            _governancePrefs.value = ProactiveGovernancePrefs()
+            _suggestions.value = emptyList()
+            _goalsAndCommitments.value = emptyList()
+            _lastCommPlan.value = null
+            _feedbackEvents.value = emptyList()
+            _diagnostics.value = PersonalizationDiagnosticsSnapshot(
+                ownerIdHash = "none",
+                sensitiveBlockedCount = sensitiveBlockedCount
+            )
+        }
+        return removedCount
+    }
+
     fun buildCommunicationPlanForTurn(
         ownerId: String,
         userMessage: String,

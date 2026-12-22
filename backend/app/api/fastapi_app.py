@@ -36,7 +36,33 @@ def create_fastapi_app(dispatcher: RequestDispatcher) -> Any:
         methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     )
     async def route_all(request: Request, full_path: str) -> Response:
-        body = await request.body()
+        max_bytes = max(1, int(dispatcher.settings.max_request_body_bytes))
+        cl_header = request.headers.get("content-length")
+        if cl_header is not None:
+            try:
+                if int(cl_header) > max_bytes:
+                    body = b"x" * (max_bytes + 1)
+                else:
+                    body = None  # stream below
+            except ValueError:
+                body = None
+        else:
+            body = None
+
+        if body is None:
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    body = b"x" * (max_bytes + 1)
+                    break
+                chunks.append(chunk)
+            if body is None:
+                body = b"".join(chunks)
+
         client_host = request.client.host if request.client else "127.0.0.1"
         headers = {k: v for k, v in request.headers.items()}
         query_suffix = f"?{request.url.query}" if request.url.query else ""

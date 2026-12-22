@@ -191,6 +191,13 @@ object ActionExecutor {
         }
 
         return when (op) {
+            "STOP_ALARM" -> {
+                val stopped = com.example.domain.proactive.YuzinSoundEngine.stopActiveAlert(context)
+                ExecutionResult(
+                    isSuccess = true,
+                    message = if (stopped) "Stopped the active alarm sound." else "No alarm sound is currently playing."
+                )
+            }
             "CHECK" -> {
                 if (activeTimers.isEmpty()) {
                     ExecutionResult(
@@ -302,6 +309,12 @@ object ActionExecutor {
     }
 
     private fun executeSetAlarm(context: Context, request: ActionRequest): ExecutionResult {
+        if (request.parameters["ambiguityReason"] == "MISSING_AM_PM") {
+            return ExecutionResult(
+                isSuccess = false,
+                message = request.confirmationMessage ?: "Please specify AM or PM for this alarm."
+            )
+        }
         val hour = request.parameters["hour"]?.toIntOrNull() ?: 7
         val minute = request.parameters["minute"]?.toIntOrNull() ?: 0
         val amPm = request.parameters["amPm"] ?: "AM"

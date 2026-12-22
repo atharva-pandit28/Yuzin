@@ -86,6 +86,8 @@ fun ActionsBannersSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(YuzinTheme.spacing.xs)
     ) {
+        ActiveRingingBanner()
+
         AnimatedVisibility(visible = latestFeedback != null) {
             latestFeedback?.let { feedback ->
                 YuzinStatusBanner(
@@ -286,6 +288,10 @@ fun QuickToolsDashboardSection(
                 )
             }
         }
+
+        item(key = "clock_sound_preferences") {
+            ClockSoundPreferencesCard(context = context)
+        }
     }
 }
 
@@ -358,6 +364,47 @@ private fun InstantSystemAlarmsCard(
                     )
                 }
             }
+        }
+        YuzinTonalButton(
+            onClick = {
+                val cal = java.util.Calendar.getInstance()
+                val dialog = android.app.TimePickerDialog(
+                    context,
+                    { _, hourOfDay, minute ->
+                        val h12 = when (val h = hourOfDay % 12) { 0 -> 12; else -> h }
+                        val amPm = if (hourOfDay >= 12) "PM" else "AM"
+                        val label = "$h12:${minute.toString().padStart(2, '0')} $amPm"
+                        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                            putExtra(AlarmClock.EXTRA_HOUR, hourOfDay)
+                            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                            putExtra(AlarmClock.EXTRA_MESSAGE, "$label Alarm - Yuzin")
+                            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        try {
+                            context.startActivity(intent)
+                            onRecordAction("SET_ALARM", "Set alarm for $label", "COMPLETED", "Alarm scheduled")
+                            Toast.makeText(context, "Opening Clock for $label alarm", Toast.LENGTH_SHORT).show()
+                        } catch (_: Exception) {
+                            onRecordAction("SET_ALARM", "Set alarm for $label", "FAILED", "Clock app unavailable")
+                            Toast.makeText(context, "Clock app not available", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    cal.get(java.util.Calendar.HOUR_OF_DAY),
+                    cal.get(java.util.Calendar.MINUTE),
+                    false
+                )
+                dialog.show()
+            },
+            shape = YuzinComponentShapes.Chip,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("custom_system_alarm_btn")
+        ) {
+            Icon(Icons.Rounded.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Pick Custom Alarm Time", style = MaterialTheme.typography.labelMedium)
         }
     }
 }

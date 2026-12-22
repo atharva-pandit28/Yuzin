@@ -176,10 +176,9 @@ open class GeminiApiService(private val context: Context? = null) {
                     AiDiagnostic.networkFailure("Device could not reach Firebase AI endpoints: ${safeMsg.ifBlank { "Network unreachable" }}")
                 }
                 combined.contains("appcheck") || combined.contains("app check") ||
-                combined.contains("app_check") || combined.contains("attestation") ||
-                combined.contains("403") || combined.contains("forbidden") -> {
+                combined.contains("app_check") || combined.contains("attestation") -> {
                     AiDiagnostic.appCheckFailure(
-                        "Firebase rejected request due to App Check verification or project restrictions (HTTP 403): ${safeMsg.ifBlank { "App Check token invalid" }}"
+                        "Firebase rejected request due to App Check verification (HTTP 403): ${safeMsg.ifBlank { "App Check token invalid" }}"
                     )
                 }
                 combined.contains("429") || combined.contains("resource has been exhausted") ||
@@ -188,14 +187,25 @@ open class GeminiApiService(private val context: Context? = null) {
                     AiDiagnostic.quotaExceeded("Quota or rate limits exceeded on Firebase project (HTTP 429): $safeMsg")
                 }
                 combined.contains("api key") || combined.contains("api_key") ||
+                combined.contains("api_key_service_blocked") ||
                 combined.contains("service_disabled") || combined.contains("has not been used in project") ||
                 combined.contains("billing") || combined.contains("401") ||
                 combined.contains("unauthenticated") || combined.contains("unauthorized") ||
                 combined.contains("developer_error") || combined.contains("permission_denied") -> {
-                    val code = if (combined.contains("401")) 401 else if (combined.contains("400")) 400 else null
+                    val code = when {
+                        combined.contains("401") -> 401
+                        combined.contains("403") -> 403
+                        combined.contains("400") -> 400
+                        else -> null
+                    }
                     AiDiagnostic.configOrAuthFailure(
                         details = "Firebase AI Logic authorization or project API configuration failed: ${safeMsg.ifBlank { "Check Firebase AI Logic & SHA config" }}",
                         statusCode = code
+                    )
+                }
+                combined.contains("403") || combined.contains("forbidden") -> {
+                    AiDiagnostic.appCheckFailure(
+                        "Firebase rejected request due to App Check verification or project restrictions (HTTP 403): ${safeMsg.ifBlank { "Access forbidden" }}"
                     )
                 }
                 combined.contains("404") || combined.contains("not found") ||
@@ -435,6 +445,10 @@ open class GeminiApiService(private val context: Context? = null) {
         var streamingError: Throwable? = null
         var firstChunkAtMs = 0L
 
+        val effectivePrimaryThinking = profile.thinkingLevel
+            ?: ModelConfigRegistry.recommendedThinkingLevelFor(primaryModel)
+        val streamTimeoutMs = profile.timeoutMs.coerceIn(10_000L, 40_000L)
+
         try {
             val model = Firebase.ai.generativeModel(
                 modelName = primaryModel,
@@ -445,9 +459,9 @@ open class GeminiApiService(private val context: Context? = null) {
                     this.temperature = profile.temperature
                     this.topP = profile.topP
                     this.maxOutputTokens = profile.maxOutputTokens
-                    if (profile.thinkingLevel != null) {
+                    if (effectivePrimaryThinking != null) {
                         this.thinkingConfig = thinkingConfig {
-                            this.thinkingLevel = profile.thinkingLevel
+                            this.thinkingLevel = effectivePrimaryThinking
                             this.includeThoughts = false
                         }
                     }
@@ -455,7 +469,7 @@ open class GeminiApiService(private val context: Context? = null) {
                 tools = if (profile.enableSearch) listOf(Tool.googleSearch()) else null
             )
 
-            withTimeout(profile.timeoutMs) {
+            withTimeout(streamTimeoutMs) {
                 model.generateContentStream(contents).collect { chunk ->
                     lastResponse = chunk
                     val delta = chunk.text.orEmpty()
@@ -530,12 +544,16 @@ open class GeminiApiService(private val context: Context? = null) {
             return@flow
         }
 
-        // If streaming failed on clear App Check 403 / Quota 429 / Network error, surface immediately without redundant calls
+        // If streaming failed on clear App Check 403 / Auth 401/403 / Quota 429 / Network error, surface immediately without redundant calls
         val streamDiag = streamingError?.let { classifyException(it, null, isConfigured = true) }
-        if (streamDiag != null && streamDiag.code in setOf(
-                AiDiagnosticCode.APP_CHECK_FAILURE,
-                AiDiagnosticCode.QUOTA_EXCEEDED,
-                AiDiagnosticCode.NETWORK_FAILURE
+        val isNonTransientAuthConfig = streamDiag?.code == AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE &&
+            streamDiag.httpStatusCode in setOf(401, 403)
+        if (streamDiag != null && (
+                streamDiag.code in setOf(
+                    AiDiagnosticCode.APP_CHECK_FAILURE,
+                    AiDiagnosticCode.QUOTA_EXCEEDED,
+                    AiDiagnosticCode.NETWORK_FAILURE
+                ) || isNonTransientAuthConfig
             )
         ) {
             lastRuntimeDiagnostic = streamDiag
@@ -577,10 +595,10 @@ open class GeminiApiService(private val context: Context? = null) {
             tierUsed = ModelTier.FAST_LITE,
             temperature = 0.0f,
             topP = 0.9f,
-            maxOutputTokens = 32,
-            thinkingLevel = null,
+            maxOutputTokens = 256,
+            thinkingLevel = ModelConfigRegistry.recommendedThinkingLevelFor(FALLBACK_MODEL),
             enableSearch = false,
-            timeoutMs = 15_000L
+            timeoutMs = 20_000L
         )
         return generateContentWithProfile(
             context = context,
@@ -608,9 +626,9 @@ open class GeminiApiService(private val context: Context? = null) {
             temperature = if (enableSearch) 0.3f else 0.75f,
             topP = 0.95f,
             maxOutputTokens = 1600,
-            thinkingLevel = null,
+            thinkingLevel = ModelConfigRegistry.recommendedThinkingLevelFor(DEFAULT_MODEL),
             enableSearch = enableSearch,
-            timeoutMs = 60_000L
+            timeoutMs = 35_000L
         )
         return executeProfileRequest(
             context = context,
@@ -660,6 +678,11 @@ open class GeminiApiService(private val context: Context? = null) {
             val primaryModel = profile.modelName
             val fallbackModel = profile.fallbackModelName
             val enableSearch = profile.enableSearch
+            val effectivePrimaryThinking = profile.thinkingLevel
+                ?: ModelConfigRegistry.recommendedThinkingLevelFor(primaryModel)
+            val effectiveFallbackThinking = ModelConfigRegistry.recommendedThinkingLevelFor(fallbackModel)
+            val primaryTimeoutMs = profile.timeoutMs.coerceIn(10_000L, 40_000L)
+            val fallbackTimeoutMs = minOf(profile.timeoutMs, 30_000L).coerceAtLeast(10_000L)
 
             // 1. Try Primary Model (with single jittered retry for transient server/timeout errors)
             var primaryResult = invokeModelWithTimeout(
@@ -670,14 +693,14 @@ open class GeminiApiService(private val context: Context? = null) {
                 temperature = profile.temperature,
                 topP = profile.topP,
                 maxOutputTokens = profile.maxOutputTokens,
-                thinkingLevel = profile.thinkingLevel,
-                timeoutMs = profile.timeoutMs
+                thinkingLevel = effectivePrimaryThinking,
+                timeoutMs = primaryTimeoutMs
             )
 
-            // If thinkingConfig isn't accepted by backend/model on HTTP 400, strip thinkingConfig once
+            // Only strip thinkingConfig if the server explicitly reports thinkingConfig is unsupported
             val firstEx = primaryResult.exceptionOrNull()
-            if (primaryResult.isFailure && profile.thinkingLevel != null &&
-                firstEx?.message.orEmpty().lowercase().let { it.contains("thinking") || it.contains("400") || it.contains("invalid_argument") }
+            if (primaryResult.isFailure && effectivePrimaryThinking != null &&
+                firstEx?.message.orEmpty().lowercase().let { it.contains("thinking") }
             ) {
                 primaryResult = invokeModelWithTimeout(
                     modelName = primaryModel,
@@ -688,7 +711,7 @@ open class GeminiApiService(private val context: Context? = null) {
                     topP = profile.topP,
                     maxOutputTokens = profile.maxOutputTokens,
                     thinkingLevel = null,
-                    timeoutMs = profile.timeoutMs
+                    timeoutMs = primaryTimeoutMs
                 )
             } else if (primaryResult.isFailure && isTransientRetryableException(firstEx)) {
                 delay(450L)
@@ -700,8 +723,8 @@ open class GeminiApiService(private val context: Context? = null) {
                     temperature = profile.temperature,
                     topP = profile.topP,
                     maxOutputTokens = profile.maxOutputTokens,
-                    thinkingLevel = profile.thinkingLevel,
-                    timeoutMs = profile.timeoutMs
+                    thinkingLevel = effectivePrimaryThinking,
+                    timeoutMs = primaryTimeoutMs
                 )
             }
 
@@ -739,11 +762,13 @@ open class GeminiApiService(private val context: Context? = null) {
             Log.w(TAG, "Primary model ($primaryModel, search=$enableSearch) failed [${primaryDiag.code}]: $safePrimaryMsg")
 
             // Do not hammer endpoints or mask clear project/auth/network/quota failures
+            val isNonTransientAuthConfig = primaryDiag.code == AiDiagnosticCode.CONFIG_OR_AUTH_FAILURE &&
+                primaryDiag.httpStatusCode in setOf(401, 403)
             if (primaryDiag.code in setOf(
                     AiDiagnosticCode.APP_CHECK_FAILURE,
                     AiDiagnosticCode.QUOTA_EXCEEDED,
                     AiDiagnosticCode.NETWORK_FAILURE
-                )
+                ) || isNonTransientAuthConfig
             ) {
                 lastRuntimeDiagnostic = primaryDiag
                 return@withContext GeminiDiagnosticResult(
@@ -768,8 +793,8 @@ open class GeminiApiService(private val context: Context? = null) {
                     temperature = profile.temperature,
                     topP = profile.topP,
                     maxOutputTokens = profile.maxOutputTokens,
-                    thinkingLevel = null,
-                    timeoutMs = profile.timeoutMs
+                    thinkingLevel = effectivePrimaryThinking,
+                    timeoutMs = primaryTimeoutMs
                 )
                 if (primaryUnsearched.isSuccess) {
                     val out = primaryUnsearched.getOrNull()
@@ -795,7 +820,7 @@ open class GeminiApiService(private val context: Context? = null) {
                 }
             }
 
-            // 2. Try Fallback Model (e.g. gemini-3.5-flash-lite or gemini-3.8-flash)
+            // 2. Try Fallback Model (e.g. gemini-3.5-flash-lite or gemini-3.8-flash) with explicit supported thinkingLevel
             val fallbackResult = invokeModelWithTimeout(
                 modelName = fallbackModel,
                 systemInstruction = systemInstruction,
@@ -804,8 +829,8 @@ open class GeminiApiService(private val context: Context? = null) {
                 temperature = profile.temperature,
                 topP = profile.topP,
                 maxOutputTokens = profile.maxOutputTokens,
-                thinkingLevel = null,
-                timeoutMs = profile.timeoutMs
+                thinkingLevel = effectiveFallbackThinking,
+                timeoutMs = fallbackTimeoutMs
             )
             if (fallbackResult.isSuccess) {
                 val out = fallbackResult.getOrNull()
@@ -845,8 +870,8 @@ open class GeminiApiService(private val context: Context? = null) {
                     temperature = profile.temperature,
                     topP = profile.topP,
                     maxOutputTokens = profile.maxOutputTokens,
-                    thinkingLevel = null,
-                    timeoutMs = profile.timeoutMs
+                    thinkingLevel = effectiveFallbackThinking,
+                    timeoutMs = fallbackTimeoutMs
                 )
                 if (fallbackUnsearched.isSuccess) {
                     val out = fallbackUnsearched.getOrNull()

@@ -5,8 +5,11 @@
     <exclude domain="database" path="yuzin_database-wal" />
     <exclude domain="database" path="yuzin_database-shm" />
 
-    <!-- Exclude device-bound identifiers, auth state, and wake/AppCheck stores -->
+    <!-- Exclude device-bound identifiers, auth state, and wake/AppCheck/knowledge/training stores -->
     <exclude domain="sharedpref" path="yuzin_device_prefs.xml" />
     <exclude domain="sharedpref" path="yuzin_auth_prefs.xml" />
     <exclude domain="sharedpref" path="yuzin_wake_prefs.xml" />
+    <exclude domain="sharedpref" path="yuzin_knowledge_collections_v1.xml" />
+    <exclude domain="sharedpref" path="yuzin_training_lab_infra.xml" />
+    <exclude domain="file" path="datastore/" />
 </full-backup-content>

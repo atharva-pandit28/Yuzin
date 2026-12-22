@@ -5034,6 +5034,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
         researchIntelligenceCoordinator.clearOwnerState(repository.activeOwnerId)
         teacherCouncilCoordinator.clearOwnerState(repository.activeOwnerId)
         modelAdaptationCoordinator.clearOwnerState(repository.activeOwnerId)
+        personalizationCoordinator.clearOwnerState(repository.activeOwnerId)
         _latestActionFeedback.value = null
         _dailySummaryPreview.value = null
         _composerText.value = ""
@@ -5296,12 +5297,16 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (uid != null && clearCachedAccountCopy) {
                     repository.clearOwnerLocalCache(uid)
+                    behaviourTrainingManager.clearAllOwnerData(uid)
+                    knowledgeStudioManager.clearAllOwnerData(uid)
                     memoryIntelligenceCoordinator.clearAllOwnerData(uid)
                     conversationEngine.conversationIntelEngine.clearOwnerState(uid)
+                    agentExecutionEngine.clearOwnerState(uid)
                     modelOrchestrationCoordinator.clearOwnerState(uid)
                     researchIntelligenceCoordinator.clearOwnerState(uid)
                     teacherCouncilCoordinator.clearOwnerState(uid)
                     modelAdaptationCoordinator.clearOwnerState(uid)
+                    personalizationCoordinator.clearOwnerState(uid)
                 }
                 authManager.signOut()
                 _pendingGuestMigration.value = null
@@ -5309,6 +5314,10 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                 _localProfileOverride.value = guestProfile
                 try {
                     memoryIntelligenceCoordinator.refreshForOwner("local_user", profileMemoryEnabled = guestProfile.memoryEnabled)
+                } catch (_: Exception) {
+                }
+                try {
+                    personalizationCoordinator.refresh("local_user")
                 } catch (_: Exception) {
                 }
                 cloudSyncEngine.setGuestSyncStatus()
@@ -5386,6 +5395,7 @@ class YuzinViewModel(application: Application) : AndroidViewModel(application) {
                         researchIntelligenceCoordinator.clearOwnerState(signedIn.uid)
                         teacherCouncilCoordinator.clearOwnerState(signedIn.uid)
                         modelAdaptationCoordinator.clearOwnerState(signedIn.uid)
+                        personalizationCoordinator.clearOwnerState(signedIn.uid)
                         _conversationIntelDiagnostics.value = com.example.domain.conversation.ConversationIntelDiagnosticsSnapshot(
                             ownerUid = "local_user"
                         )

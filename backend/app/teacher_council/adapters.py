@@ -7,6 +7,7 @@ import time
 from typing import Any, Callable
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from app.core.config import BackendSettings
 from app.providers.base import (
@@ -40,6 +41,34 @@ def _default_json_http_transport(
     payload: dict[str, Any],
     timeout_seconds: float,
 ) -> tuple[int, dict[str, Any], dict[str, str]]:
+    parsed_url = urlsplit(url)
+    scheme = (parsed_url.scheme or "").lower()
+    host = (parsed_url.hostname or "").lower()
+    if not host or parsed_url.username or parsed_url.password:
+        raise ProviderAdapterError(
+            "TEACHER_INVALID_URL",
+            "Teacher endpoint URL must have a valid host without embedded credentials.",
+            http_status=400,
+            retryable=False,
+            category="config",
+        )
+    if host.startswith("169.254.") or host in {"metadata.google.internal", "0.0.0.0"}:
+        raise ProviderAdapterError(
+            "TEACHER_BLOCKED_HOST",
+            "Teacher endpoint host is blocked by security policy.",
+            http_status=403,
+            retryable=False,
+            category="security",
+        )
+    is_loopback = host in {"127.0.0.1", "localhost", "::1"}
+    if scheme != "https" and not (scheme == "http" and is_loopback):
+        raise ProviderAdapterError(
+            "TEACHER_INSECURE_SCHEME",
+            "Teacher endpoint URL must use HTTPS (or loopback HTTP for local testing).",
+            http_status=400,
+            retryable=False,
+            category="security",
+        )
     body_bytes = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url=url,

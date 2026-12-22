@@ -171,6 +171,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         val reminderId = intent.getLongExtra(ProactiveManager.EXTRA_REMINDER_ID, -1L)
                         val snoozeMinutes = intent.getIntExtra(ProactiveManager.EXTRA_SNOOZE_MINUTES, 15).coerceIn(1, 1440)
                         if (reminderId > 0) {
+                            YuzinSoundEngine.stopActiveAlert(context)
                             ProactiveManager.dismissReminderNotification(context, reminderId)
                             val reminder = repository.getReminderById(reminderId)
                             if (reminder != null && reminder.ownerId == activeOwner && !reminder.isDeleted) {
@@ -213,6 +214,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     ProactiveManager.ACTION_DISMISS_REMINDER -> {
                         val reminderId = intent.getLongExtra(ProactiveManager.EXTRA_REMINDER_ID, -1L)
                         if (reminderId > 0) {
+                            YuzinSoundEngine.stopActiveAlert(context)
                             ProactiveManager.dismissReminderNotification(context, reminderId)
                             val reminder = repository.getReminderById(reminderId)
                             if (reminder != null && reminder.ownerId == activeOwner && !reminder.isDeleted) {
@@ -235,7 +237,9 @@ class ReminderReceiver : BroadcastReceiver() {
                             val timer = repository.getTimerById(timerId)
                             if (timer != null && timer.ownerId == activeOwner && timer.status == "RUNNING") {
                                 if (!profile.globalNotificationsPaused && ProactiveManager.hasNotificationPermission(context)) {
-                                    ProactiveManager.postTimerNotification(context, timerId, timer.label.ifBlank { label })
+                                    val resolvedLabel = timer.label.ifBlank { label }
+                                    ProactiveManager.postTimerNotification(context, timerId, resolvedLabel)
+                                    YuzinSoundEngine.playAlarmLoop(context, timerId, resolvedLabel)
                                 }
                                 repository.updateTimerStatus(timerId, "COMPLETED")
                                 ProactiveManager.emitDueTimerEvent(timerId)
@@ -245,8 +249,13 @@ class ReminderReceiver : BroadcastReceiver() {
                         }
                     }
 
+                    ProactiveManager.ACTION_STOP_ALARM -> {
+                        YuzinSoundEngine.stopActiveAlert(context)
+                    }
+
                     ProactiveManager.ACTION_DISMISS_TIMER -> {
                         val timerId = intent.getLongExtra(ProactiveManager.EXTRA_TIMER_ID, -1L)
+                        YuzinSoundEngine.stopActiveAlert(context)
                         if (timerId > 0) {
                             ProactiveManager.dismissTimerNotification(context, timerId)
                             val timer = repository.getTimerById(timerId)

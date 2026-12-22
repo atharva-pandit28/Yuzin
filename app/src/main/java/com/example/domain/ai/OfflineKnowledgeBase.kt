@@ -209,6 +209,23 @@ object OfflineKnowledgeBase {
                     "३. कार्यप्रणाली (कार्य-मेज बनाम अलमारी):\n" +
                     "   • रैम आपकी कार्य-मेज के समान है जहाँ वर्तमान में उपयोग की जाने वाली फाइलें खुली होती हैं (आमतौर पर ८ GB - ३२ GB)।\n" +
                     "   • स्टोरेज अलमारी के समान है जहाँ सभी सामग्री स्थायी रूप से रखी जाती है (आमतौर पर १२८ GB - १ TB)।"
+        ),
+        "bermuda_triangle" to TopicAnswer(
+            english = "The Bermuda Triangle is a loosely defined region in the western North Atlantic Ocean roughly bounded by Miami (Florida), Bermuda, and Puerto Rico. Despite popular legends of mysterious disappearances, scientific, maritime, and aviation records show no supernatural cause:\n\n" +
+                    "1. Normal Statistical Risk: Major insurers (such as Lloyd's of London) and the U.S. Coast Guard report that ships and aircraft do not vanish here at a higher rate than in other heavily traveled ocean regions.\n" +
+                    "2. Heavy Traffic: It sits along one of the world's busiest commercial shipping and flight corridors.\n" +
+                    "3. Weather & Ocean Currents: Sudden tropical storms, hurricanes, rogue waves, and the swift Gulf Stream can rapidly disable vessels and disperse debris.\n" +
+                    "4. Navigation & Human Error: Shallow reefs, magnetic declination shifts (which once confused older compasses), and pilot or equipment error account for documented incidents.",
+            hinglish = "Bermuda Triangle western North Atlantic Ocean mein Miami, Bermuda aur Puerto Rico ke beech ka ek broad area hai. Popular stories ke bawajood scientific aur coast guard records mein koi supernatural reason nahi mila hai:\n\n" +
+                    "1. Normal Accident Rate: U.S. Coast Guard aur marine insurers ke mutabiq yahan ships ya planes baaki busy ocean routes se zyada gayab nahi hote.\n" +
+                    "2. Heavy Traffic: Ye duniya ke sabse busy shipping aur flight corridors mein se ek hai.\n" +
+                    "3. Weather & Gulf Stream: Tez hurricanes, sudden storms aur strong Gulf Stream currents debris ko bahut jaldi door baha le jaate hain.\n" +
+                    "4. Human Error & Navigation: Shallow reefs, compass magnetic variation aur mechanical/pilot errors documented incidents ki asli wajah hain.",
+            hindi = "बरमूडा ट्रायंगल उत्तरी अटलांटिक महासागर में मियामी, बरमूडा और प्यूर्टो रिको के बीच स्थित एक क्षेत्र है। प्रचलित कथाओं के विपरीत वैज्ञानिक और तटरक्षक रिकॉर्ड किसी अलौकिक कारण की पुष्टि नहीं करते:\n\n" +
+                    "१. सामान्य दुर्घटना दर: अमेरिकी तटरक्षक बल और बीमा संस्थानों के अनुसार यहाँ जहाज़ों या विमानों के लापता होने की दर अन्य व्यस्त समुद्री मार्गों से अधिक नहीं है।\n" +
+                    "२. भारी यातायात: यह विश्व के सबसे व्यस्त समुद्री और हवाई मार्गों में से एक है।\n" +
+                    "३. मौसम और समुद्री धाराएँ: अचानक आने वाले तूफ़ान, चक्रवात और तेज़ गल्फ स्ट्रीम धाराएँ मलबे को तुरंत बहा ले जाती हैं।\n" +
+                    "४. मानव व तकनीकी त्रुटि: उथली चट्टानें, पुराने कंपास में चुंबकीय विचलन और नेविगेशन/यांत्रिक त्रुटियाँ अधिकांश घटनाओं के वास्तविक कारण हैं।"
         )
     )
 
