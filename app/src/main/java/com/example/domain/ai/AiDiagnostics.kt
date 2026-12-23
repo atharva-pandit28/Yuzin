@@ -145,7 +145,9 @@ data class AiDiagnostic(
                 code = AiDiagnosticCode.APP_CHECK_FAILURE,
                 summary = "App Check Verification Required",
                 technicalDetails = details,
-                actionableGuidance = "In Debug builds on physical devices, register the device debug token in Firebase Console > App Check > Apps. In Release builds, ensure reCAPTCHA / Play Integrity is configured.",
+                actionableGuidance = "Physical-device Debug builds require manual registration of the Logcat debug token UUID:\n" +
+                    com.example.util.AppCheckRuntimeStatus.PHYSICAL_DEVICE_DEBUG_REGISTRATION_STEPS +
+                    "\nFor Release builds, verify Play Integrity (SHA-256 fingerprint) or reCAPTCHA Enterprise in Firebase Console > App Check.",
                 isLiveGemini = false,
                 httpStatusCode = 403
             )

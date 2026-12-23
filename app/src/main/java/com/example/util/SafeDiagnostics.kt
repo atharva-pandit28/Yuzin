@@ -95,6 +95,10 @@ data class SafeDiagnosticsSnapshot(
     val appCheckProvider: String = "UNINITIALIZED",
     val appCheckDebugTokenConfigured: Boolean = false,
     val appCheckTokenSource: String = "UNINITIALIZED",
+    val appCheckProjectId: String = "UNKNOWN",
+    val appCheckAppIdPresent: Boolean = false,
+    val appCheckTokenAcquisitionState: String = "NOT_CHECKED",
+    val appCheckTokenAcquisitionError: String = "NONE",
     val authMode: String = "GUEST",
     val syncState: String = "LOCAL_ONLY",
     val pendingSyncChangesCount: Int = 0,
@@ -231,9 +235,10 @@ data class SafeDiagnosticsSnapshot(
             appendLine("Last Reminder Playback: $lastPlaybackOutcome • Error=${lastPlaybackError?.take(48) ?: "NONE"}")
             appendLine()
             appendLine("[Firebase, App Check & Sync]")
-            appendLine("Firebase Initialized: $firebaseInitialized")
+            appendLine("Firebase Initialized: $firebaseInitialized (Project=$appCheckProjectId • AppIdPresent=$appCheckAppIdPresent)")
             appendLine("App Check Provider: $appCheckProvider ($appCheckTokenSource)")
             appendLine("App Check Debug Token Injected: $appCheckDebugTokenConfigured")
+            appendLine("App Check Token Exchange: $appCheckTokenAcquisitionState (Error=$appCheckTokenAcquisitionError)")
             appendLine("Auth Mode: $authMode")
             appendLine("Sync State: $syncState")
             appendLine("Pending Sync Changes: $pendingSyncChangesCount")
@@ -453,6 +458,10 @@ object SafeDiagnosticsCollector {
             appCheckProvider = appCheckStatus.providerName,
             appCheckDebugTokenConfigured = appCheckStatus.debugTokenProvided,
             appCheckTokenSource = appCheckStatus.tokenSource,
+            appCheckProjectId = sanitizeIdentifier(appCheckStatus.firebaseProjectId),
+            appCheckAppIdPresent = appCheckStatus.firebaseAppIdPresent,
+            appCheckTokenAcquisitionState = sanitizeCategory(appCheckStatus.tokenAcquisitionState),
+            appCheckTokenAcquisitionError = sanitizeCategory(appCheckStatus.tokenAcquisitionError),
             authMode = authMode,
             syncState = syncSummary.state.name,
             pendingSyncChangesCount = syncSummary.pendingChangesCount.coerceAtLeast(0),
@@ -592,6 +601,13 @@ object SafeDiagnosticsCollector {
                 summary = "FirebaseApp uninitialized",
                 guidance = appCheckStatus.safeGuidance()
             )
+            appCheckStatus.tokenAcquisitionState == "TOKEN_FAILED" -> DiagnosticCheckItem(
+                id = "firebase_init",
+                title = "Firebase Initialization",
+                status = DiagnosticCheckStatus.ACTION_REQUIRED,
+                summary = "App Check token exchange failed (${appCheckStatus.tokenAcquisitionError}) • ${appCheckStatus.providerName}",
+                guidance = appCheckStatus.safeGuidance()
+            )
             appCheckStatus.providerName == "DEBUG_PROVIDER" && !appCheckStatus.debugTokenProvided -> DiagnosticCheckItem(
                 id = "firebase_init",
                 title = "Firebase Initialization",
@@ -603,7 +619,7 @@ object SafeDiagnosticsCollector {
                 id = "firebase_init",
                 title = "Firebase Initialization",
                 status = DiagnosticCheckStatus.HEALTHY,
-                summary = "Initialized • ${appCheckStatus.providerName} (${appCheckStatus.tokenSource})"
+                summary = "Initialized • ${appCheckStatus.providerName} (${appCheckStatus.tokenSource}) • Token=${appCheckStatus.tokenAcquisitionState}"
             )
         }
 
@@ -873,6 +889,13 @@ object SafeDiagnosticsCollector {
             .replace(Regex("[^A-Z0-9_\\-]"), "_")
             .take(64)
         return clean.ifBlank { "NONE" }
+    }
+
+    private fun sanitizeIdentifier(raw: String): String {
+        val clean = raw.trim()
+            .replace(Regex("[^A-Za-z0-9_\\-.]"), "")
+            .take(64)
+        return clean.ifBlank { "UNKNOWN" }
     }
 
     private fun hasPermission(context: Context, permission: String): Boolean {

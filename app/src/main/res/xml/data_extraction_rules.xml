@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!-- Note: Firebase App Check debug store uses dynamic filename com.google.firebase.appcheck.debug.store.<persistenceKey>.xml;
+         Android extraction XML does not support wildcards. Release builds use Play Integrity/reCAPTCHA (no debug secret). -->
     <cloud-backup disableIfNoEncryptionCapabilities="true">
         <exclude domain="database" path="yuzin_database" />
         <exclude domain="database" path="yuzin_database-wal" />

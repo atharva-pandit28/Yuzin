@@ -589,6 +589,13 @@ open class GeminiApiService(private val context: Context? = null) {
      * Never misreports success on failure; updates [lastRuntimeDiagnostic].
      */
     open suspend fun runLiveConnectivityProbe(context: Context? = this.context): GeminiDiagnosticResult {
+        if (context != null && isConfigured(context) && isNetworkAvailable(context)) {
+            try {
+                com.example.util.probeAppCheckTokenStatus(context)
+            } catch (_: Exception) {
+                // Keep probe resilient if FirebaseAppCheck is unavailable in unit-test environments.
+            }
+        }
         val probeProfile = ModelGenerationProfile(
             modelName = FALLBACK_MODEL,
             fallbackModelName = DEFAULT_MODEL,
@@ -770,11 +777,18 @@ open class GeminiApiService(private val context: Context? = null) {
                     AiDiagnosticCode.NETWORK_FAILURE
                 ) || isNonTransientAuthConfig
             ) {
-                lastRuntimeDiagnostic = primaryDiag
+                val enrichedDiag = if (primaryDiag.code == AiDiagnosticCode.APP_CHECK_FAILURE) {
+                    val ac = com.example.util.AppCheckStatusTracker.latestStatus
+                    val ctxMeta = " [provider=${ac.providerName}, source=${ac.tokenSource}, tokenState=${ac.tokenAcquisitionState}, err=${ac.tokenAcquisitionError}, project=${ac.firebaseProjectId}]"
+                    primaryDiag.copy(technicalDetails = primaryDiag.technicalDetails + ctxMeta)
+                } else {
+                    primaryDiag
+                }
+                lastRuntimeDiagnostic = enrichedDiag
                 return@withContext GeminiDiagnosticResult(
                     isSuccess = false,
                     text = null,
-                    diagnostic = primaryDiag,
+                    diagnostic = enrichedDiag,
                     modelUsed = primaryModel,
                     latencyMs = System.currentTimeMillis() - startedMs,
                     searchAttempted = enableSearch,

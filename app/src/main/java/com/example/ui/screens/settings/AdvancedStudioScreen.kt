@@ -341,6 +341,42 @@ fun AdvancedStudioScreen(
 
                 StudioRecentActivityCard(activities = summary.recentActivities)
 
+                val observabilitySnapshot = remember(
+                    latestDiagnostic,
+                    safeDiagnostics,
+                    teacherCouncilDiagnostics,
+                    researchDiagnostics,
+                    memoryStatus,
+                    modelAdaptationDiagnostics,
+                    personalizationEvalDev,
+                    personalizationEvalHeldOut,
+                    reasoningEvalDev,
+                    specializedEvalDev
+                ) {
+                    val activeTeachers = teacherCouncilDiagnostics.teachers.count {
+                        it.runtimeState == com.example.domain.orchestration.ProviderRuntimeState.AVAILABLE
+                    }
+                    val activeResearchAdapters = researchDiagnostics.adapters.count { it.available }
+                    com.example.domain.observability.IntelligenceObservabilityHub.buildSnapshot(
+                        geminiLiveVerified = latestDiagnostic?.isLiveVerified == true,
+                        geminiConfigured = safeDiagnostics.firebaseInitialized,
+                        groqConfigured = false,
+                        teacherCouncilActiveCount = activeTeachers,
+                        knowledgeEngineAvailable = true,
+                        researchAdapterAvailableCount = activeResearchAdapters,
+                        memoryEngineActive = memoryStatus.engineState == com.example.domain.memory.MemoryEngineState.ACTIVE,
+                        personalizationActive = true,
+                        realTrainingInfraConfigured = modelAdaptationDiagnostics.realWeightTrainingExecuted,
+                        evaluationExecuted = (personalizationEvalDev != null && personalizationEvalHeldOut != null) ||
+                            reasoningEvalDev != null || specializedEvalDev != null,
+                        schedulerActive = teacherCouncilDiagnostics.schedulerStatus.lifecycleState.name.equals("RUNNING", ignoreCase = true)
+                    )
+                }
+
+                com.example.ui.screens.studio.IntelligenceHealthPhase50Card(
+                    snapshot = observabilitySnapshot
+                )
+
                 com.example.ui.screens.studio.SpecializedIntelligencePhase44Card(
                     diagnostics = specializedDiagnostics,
                     devEval = specializedEvalDev,

@@ -5,7 +5,9 @@
     <exclude domain="database" path="yuzin_database-wal" />
     <exclude domain="database" path="yuzin_database-shm" />
 
-    <!-- Exclude device-bound identifiers, auth state, and wake/AppCheck/knowledge/training stores -->
+    <!-- Exclude device-bound identifiers, auth state, and wake/knowledge/training stores -->
+    <!-- Note: Firebase App Check debug store uses dynamic filename com.google.firebase.appcheck.debug.store.<persistenceKey>.xml;
+         Android backup XML does not support wildcards. Release builds use Play Integrity/reCAPTCHA (no debug secret). -->
     <exclude domain="sharedpref" path="yuzin_device_prefs.xml" />
     <exclude domain="sharedpref" path="yuzin_auth_prefs.xml" />
     <exclude domain="sharedpref" path="yuzin_wake_prefs.xml" />

@@ -31,3 +31,17 @@
 -keep class kotlinx.coroutines.android.AndroidDispatcherFactory {
     public <init>();
 }
+
+# Preserve Retrofit & OkHttp reflection signatures (prepared for future R8 release builds)
+-keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
+-keepclassmembers,allowshrinking,allowobfuscation interface * {
+    @retrofit2.http.* <methods>;
+}
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn retrofit2.**
+
+# Preserve AndroidX DataStore / Preferences Protobuf & metadata
+-keep class androidx.datastore.** { *; }
+-dontwarn androidx.datastore.**
+
